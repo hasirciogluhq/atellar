@@ -113,8 +113,9 @@ agent flag `--dns-domain`) as search path.
 ## Ingress
 
 The `ingress` system DaemonSet runs on nodes labeled `atellar.io/ingress=true` (set it with
-`agent join --label` or `atellar nodes label`). Containers have no public ports; everything public
-goes through ingress.
+`agent join --label` or `atellar nodes label`). Any node that clients can reach can be an ingress
+node; labeling a running node takes effect within seconds, without a restart. Containers have no
+public ports; everything public goes through ingress.
 
 ```bash
 atellar ingresses create web -n shop --host shop.example.com --service web --service-port 80
@@ -127,6 +128,9 @@ atellar ingresses create db -n shop --protocol tcp --port 5432 --service db --se
   `atellar ingresses get` shows when the certificate is ready.
 - TCP Ingresses open a public port on every ingress node, optionally with a PROXY protocol v2
   header. UDP is not supported.
+- To route public traffic with your own proxy, run it as a container and put a TCP Ingress in
+  front of its Service: ingress only carries the bytes, and the proxy reaches every Service and
+  container of its namespace by name.
 - Ingresses are global: any ingress node in any cluster serves every Ingress. It reaches backends
   through an origin tunnel (HTTP/2 over mutual TLS) to the backend node's agent on
   `<backbone ip>:7473`, which connects to the container through its VRF.
