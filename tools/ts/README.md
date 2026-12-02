@@ -1,9 +1,10 @@
 # Test topologies
 
 `tools/topology.json` defines the nodes of the CLAUDE.md test topology once. `local.ts` builds it
-as Docker containers on this machine; OpenTofu (`tools/tofu/aws`) and `aws.ts` build it as spot
-instances on AWS. The end-to-end checks (`scripts/ts/suite.ts`) run against either through the access functions
-of `local.ts` and `aws.ts`.
+as Docker containers on this machine and `lima.ts` as Lima VMs; OpenTofu (`tools/tofu/aws`) and
+`aws.ts` build it as spot instances on AWS. `deploy.ts` deploys Atellar over SSH on the Lima and
+AWS nodes. The end-to-end checks (`scripts/ts/suite.ts`) run against any of them through the
+access functions of `local.ts`, `lima.ts` and `aws.ts`.
 
 ## Local
 
@@ -33,6 +34,37 @@ bun tools/ts/local.ts down
   takes the port the other side's mapping needs.
 - Cluster c1's Manager uses Postgres, c2 and c3 the memory store.
 
+## Lima
+
+`lima.ts` runs the topology as nine Alpine VMs named `atl-e2e-*`, one kernel per node, cloned
+from the `atellar-template` VM (built on the first `up` by `lima/template.sh`, with every package
+any role needs, so a clone downloads nothing). It needs Lima 2 (`brew install lima`), Go, Docker
+(the image build) and Bun. Local files live in `.e2e/lima/` (gitignored).
+
+```sh
+bun tools/ts/lima.ts up                   # template (once), VMs, networks, routes, role setup (deploy/node.sh)
+bun tools/ts/lima.ts build                # operator CLI and arm64 image from the working tree
+bun tools/ts/lima.ts ship                 # binary and image onto the system VM and the workers
+bun tools/ts/lima.ts control-plane        # Postgres, Pebble, Hub, Managers (empty state)
+bun tools/ts/lima.ts join                 # workers into their clusters, waits until ready
+bun test scripts/ts/lima.test.ts          # end-to-end checks
+ssh -F .e2e/lima/ssh_config c1-w2         # any node by name
+ssh -F .e2e/lima/ssh_config nat-b sudo atellar-nat symmetric   # force relaying (back: cone)
+bun tools/ts/lima.ts down                 # deletes the VMs; the template and the networks stay
+```
+
+- Networks: three Lima `user-v2` networks (no root), added to `~/.lima/_config/networks.yaml` by
+  `up`: `atl-public` 192.168.110.0/24, `atl-seg-a` 192.168.111.0/24, `atl-seg-b` 192.168.112.0/24.
+  DHCP assigns the addresses; `up` reads them into `.e2e/lima/nodes.json`.
+- Every `user-v2` network has its own gateway to the internet, so a segment is isolated by
+  routing only: a node's default route is on the public network, and a worker without a public
+  address has a single interface in its segment with its default route at that segment's NAT VM.
+- The host does not reach VM addresses. Lima forwards the Hub to 127.0.0.1:7450 for the host CLI
+  and nothing else.
+- VMs have 1 CPU, 512 MiB and a 4 GiB disk; the system VM has 1 GiB.
+- `up` is idempotent. After the VMs restart, run it again (routes are not persistent) and
+  redeploy from `control-plane`, since the addresses may have changed.
+
 ## AWS
 
 OpenTofu creates the AWS resources (eu-north-1, the cheapest region near Turkey; arm64 spot
@@ -46,7 +78,7 @@ and config, the operator CLI and its config live in `.e2e/aws/` (gitignored).
 tofu -chdir=tools/tofu/aws init
 tofu -chdir=tools/tofu/aws apply                 # network and instances (~1 min)
 tofu -chdir=tools/tofu/aws apply -var min_kernel_worker=c3-w2   # that worker on Debian 11
-bun tools/ts/aws.ts setup                        # packages and interfaces on every node (aws/node.sh)
+bun tools/ts/aws.ts setup                        # packages and interfaces (aws/install.sh), role setup (deploy/node.sh)
 bun tools/ts/aws.ts build                        # operator CLI and arm64 image from the working tree
 bun tools/ts/aws.ts ship                         # binary and image onto the system VM and the workers
 bun tools/ts/aws.ts control-plane                # Postgres, Pebble, Hub, Managers (empty state)
@@ -115,7 +147,7 @@ All subnets of one VPC route to each other, so isolation is done with security g
 ### Images
 
 - **Alpine** (latest official `alpine-3.*-aarch64-uefi-tiny` AMI) on every node, set up
-  by `aws/node.sh`: containerd and runc on workers, Docker on the system
+  by `aws/install.sh`: containerd and runc on workers, Docker on the system
   VM, iptables and the `atellar-nat` script on NATs; wireguard-tools, nftables, conntrack and
   tcpdump are for debugging only. The agent needs cgroup v2, which current Alpine boots with.
 - **`min_kernel_worker=<worker>`** runs that worker on Debian 11 (kernel 5.10, the plan's minimum)

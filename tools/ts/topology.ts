@@ -1,6 +1,6 @@
 // The e2e topology, shared with the OpenTofu config (tools/tofu/aws) through tools/topology.json.
-// local.ts builds it as Docker containers; topology.test.ts checks its rules. tools/ts/README.md
-// explains the layout and how segments and NAT are modeled.
+// local.ts builds it as Docker containers, lima.ts as Lima VMs; topology.test.ts checks its rules.
+// tools/ts/README.md explains the layout and how segments and NAT are modeled.
 import topology from "../topology.json";
 
 export type Segment = keyof typeof topology.segments;

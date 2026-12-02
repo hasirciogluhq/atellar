@@ -45,7 +45,7 @@ sqlc code and fails on any diff.
 ## End-to-end tests
 
 The e2e checks are TypeScript on Bun (`scripts/ts`). The topology is defined once in
-`tools/topology.json`; `tools/ts` builds it locally in Docker; on AWS OpenTofu (`tools/tofu/aws`)
+`tools/topology.json`; `tools/ts` builds it locally in Docker or in Lima VMs; on AWS OpenTofu (`tools/tofu/aws`)
 creates the instances and `tools/ts/aws.ts` deploys on them. The topology has 3 clusters of 2 workers, segments that are independent of clusters,
 NATed workers and relays, so underlay, direct, hole punched and relayed paths all carry traffic.
 Run the unit tests first.
@@ -56,6 +56,18 @@ Local, with Docker:
 bun tools/ts/local.ts up                 # images, Postgres, Pebble (ACME), Hub, 3 Managers, NATs, 6 workers
 bun test scripts/ts/local.test.ts        # the checks
 bun tools/ts/local.ts down
+```
+
+Local, with Lima VMs (one kernel per node):
+
+```bash
+bun tools/ts/lima.ts up                  # template VM (once), 9 VMs, networks, routes
+bun tools/ts/lima.ts build               # CLI and image from the working tree
+bun tools/ts/lima.ts ship                # onto the system VM and the workers
+bun tools/ts/lima.ts control-plane       # Postgres, Pebble, Hub, Managers
+bun tools/ts/lima.ts join                # workers into their clusters
+bun test scripts/ts/lima.test.ts
+bun tools/ts/lima.ts down
 ```
 
 On AWS (spot instances, optionally a kernel 5.10 worker with `-var min_kernel_worker=c3-w2`):

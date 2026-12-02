@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs the control plane on the system VM; tools/ts/aws.ts runs it over SSH:
+# Runs the control plane on the system VM; tools/ts/deploy.ts runs it over SSH:
 #   control-plane.sh <image> <admin-token> <secret-key> <system-ip> <cluster>...
 # The Hub, the Managers, Postgres and Pebble share the VM's network (host networking), with the
 # node binary mounted over the image's so a new binary only needs a restart. Postgres backs the

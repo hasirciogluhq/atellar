@@ -1,5 +1,5 @@
 // The end-to-end checks, run against a topology through its access functions (tools/ts/local.ts,
-// tools/ts/aws.ts). Containers are pinned to workers by a node label, so every kind of path (same
+// tools/ts/lima.ts, tools/ts/aws.ts). Containers are pinned to workers by a node label, so every kind of path (same
 // node, same segment, direct WireGuard, hole punched, relayed, other cluster) carries real traffic.
 import { beforeAll, describe, expect, test } from "bun:test";
 import { NODES } from "../../tools/ts/topology";

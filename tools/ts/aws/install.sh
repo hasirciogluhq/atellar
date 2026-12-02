@@ -1,7 +1,8 @@
 #!/bin/sh
-# Sets up one AWS e2e node; tools/ts/aws.ts runs it as root over SSH: node.sh <role> <name> <nics> <vpc-cidr>
+# Installs the packages and brings up the interfaces of one AWS e2e node; tools/ts/aws.ts runs it
+# as root over SSH, before deploy/node.sh: install.sh <role> <name> <nics>
 set -eux
-role=$1 name=$2 nics=$3 vpc_cidr=$4
+role=$1 name=$2 nics=$3
 hostname "$name"
 echo "$name" > /etc/hostname
 
@@ -13,18 +14,12 @@ if command -v apk >/dev/null; then
   nat) apk add iptables conntrack-tools ;;
   system)
     apk add docker
-    rc-update add docker default
-    rc-service docker start
     # SSH to NATed workers jumps through this VM; Alpine's sshd forbids forwarding by default.
     sed -i 's/^AllowTcpForwarding no/AllowTcpForwarding yes/' /etc/ssh/sshd_config
     rc-service sshd reload
     ;;
-  worker)
-    # wireguard-tools, nftables, iptables, conntrack and tcpdump are for debugging: the agent uses netlink.
-    apk add containerd containerd-ctr runc iptables nftables wireguard-tools conntrack-tools tcpdump
-    rc-update add containerd default
-    rc-service containerd start
-    ;;
+  # wireguard-tools, nftables, iptables, conntrack and tcpdump are for debugging: the agent uses netlink.
+  worker) apk add containerd containerd-ctr runc iptables nftables wireguard-tools conntrack-tools tcpdump ;;
   esac
 else
   apt-get update
@@ -53,30 +48,3 @@ for mac in $(md); do
   ip addr replace $(md $mac/local-ipv4s | head -1)/$(md $mac/subnet-ipv4-cidr-block | cut -d/ -f2) dev $dev
   while ip route del default dev $dev 2>/dev/null; do :; done
 done
-
-if [ "$role" = worker ]; then
-  [ -f /sys/fs/cgroup/cgroup.controllers ] # the agent needs cgroup v2
-  modprobe -a wireguard vrf
-  mountpoint -q /sys/fs/bpf || mount -t bpf bpf /sys/fs/bpf
-fi
-
-if [ "$role" = nat ]; then
-  sysctl -qw net.ipv4.ip_forward=1
-  cat > /usr/local/bin/atellar-nat <<NAT
-#!/bin/sh
-# atellar-nat cone|symmetric. cone: MASQUERADE keeps the source port, so hole punching works.
-# symmetric: --random-fully picks a new port per destination, so the pair has to be relayed.
-# Like a home router, unsolicited UDP to the NAT itself is dropped before conntrack confirms it:
-# a confirmed entry would steal the port a hole punch is about to map (SSH stays open).
-# The NAT's own packets are not translated: a random port would break the SSH session to it.
-set -eu
-iptables -D INPUT ! -s $vpc_cidr -p udp -m conntrack --ctstate NEW -j DROP 2>/dev/null || true
-iptables -A INPUT ! -s $vpc_cidr -p udp -m conntrack --ctstate NEW -j DROP
-iptables -t nat -F POSTROUTING
-iptables -t nat -A POSTROUTING -s $vpc_cidr ! -d $vpc_cidr -m addrtype ! --src-type LOCAL -j MASQUERADE\$([ "\$1" = symmetric ] && echo " --random-fully")
-conntrack -F 2>/dev/null || true
-echo "nat: \$1"
-NAT
-  chmod 755 /usr/local/bin/atellar-nat
-  /usr/local/bin/atellar-nat cone
-fi
