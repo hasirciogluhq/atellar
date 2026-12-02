@@ -92,7 +92,7 @@ func TestCluster(t *testing.T) {
 		t.Fatal(err)
 	}
 	go func() { _ = h.Run(ctx) }()
-	client, err := httpClient(h.CAPEM(), nil)
+	client, err := pki.HTTPClient(h.CAPEM())
 	if err != nil {
 		t.Fatal(err)
 	}

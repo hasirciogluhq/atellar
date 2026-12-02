@@ -13,34 +13,10 @@ import (
 	"github.com/hasirciogluhq/atellar/internal/version"
 )
 
-const (
-	reportEvery = 10 * time.Second
-	maxBackoff  = 30 * time.Second
-)
+const reportEvery = 10 * time.Second
 
-// hubLoop keeps the stream to the Hub open. Losing it pauses only what
-// needs the Hub; the cluster keeps running on the last known state.
-func (m *Manager) hubLoop(ctx context.Context) {
-	backoff := time.Second
-	for ctx.Err() == nil {
-		start := m.now()
-		err := m.syncHub(ctx)
-		if ctx.Err() != nil {
-			return
-		}
-		m.log.Warn("hub stream ended", "err", err)
-		if m.now().Sub(start) > maxBackoff {
-			backoff = time.Second
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(backoff):
-		}
-		backoff = min(2*backoff, maxBackoff)
-	}
-}
-
+// syncHub holds one stream to the Hub (see stream.Follow). Losing it pauses
+// only what needs the Hub; the cluster keeps running on the last known state.
 func (m *Manager) syncHub(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

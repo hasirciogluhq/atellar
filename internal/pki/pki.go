@@ -26,10 +26,13 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/net/http2"
 )
 
 // ServerName is the DNS name every Hub and Manager certificate carries and
@@ -230,10 +233,11 @@ type KeyPair struct {
 // NewKeyPair starts with the given certificate and key.
 func NewKeyPair(certPEM, keyPEM, caPEM []byte, renew func() ([]byte, []byte, error)) (*KeyPair, error) {
 	kp := &KeyPair{Renew: renew}
-	return kp, kp.set(certPEM, keyPEM, caPEM)
+	return kp, kp.Set(certPEM, keyPEM, caPEM)
 }
 
-func (kp *KeyPair) set(certPEM, keyPEM, caPEM []byte) error {
+// Set replaces the certificate, e.g. after a renewal the holder started.
+func (kp *KeyPair) Set(certPEM, keyPEM, caPEM []byte) error {
 	// Serve the CA after the leaf so a client that only has a pin can check it.
 	cert, err := tls.X509KeyPair(append(append([]byte{}, certPEM...), caPEM...), keyPEM)
 	if err != nil {
@@ -259,7 +263,7 @@ func (kp *KeyPair) Current() *tls.Certificate {
 		if len(cert.Certificate) > 1 {
 			caPEM = encodeCert(cert.Certificate[len(cert.Certificate)-1])
 		}
-		if kp.set(certPEM, keyPEM, caPEM) == nil {
+		if kp.Set(certPEM, keyPEM, caPEM) == nil {
 			return kp.Current()
 		}
 	}
@@ -296,6 +300,15 @@ func ClientConfig(caPEM []byte, serverName string, kp *KeyPair) (*tls.Config, er
 		cfg.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return kp.Current(), nil }
 	}
 	return cfg, nil
+}
+
+// HTTPClient speaks HTTP/2 over TLS to a Hub or Manager (ServerName).
+func HTTPClient(caPEM []byte) (*http.Client, error) {
+	cfg, err := ClientConfig(caPEM, ServerName, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &http.Client{Transport: &http2.Transport{TLSClientConfig: cfg}}, nil
 }
 
 // Hash returns the pin of a CA certificate: "sha256:" and the hex SHA-256 of

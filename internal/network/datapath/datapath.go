@@ -29,6 +29,10 @@ const DefaultDomain = 1
 // Default domain packets are addressed to it when they re-enter the stack.
 var HostMAC = net.HardwareAddr{0x02, 0xa7, 0xe1, 0x00, 0x00, 0x01}
 
+// PinDir is where a node pins the datapath maps and links; the agent owns
+// them, DNS reads endpoints_local from there.
+const PinDir = "/sys/fs/bpf/atellar"
+
 // Datapath is the loaded data plane of a node.
 type Datapath struct {
 	container containerObjects

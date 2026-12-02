@@ -15,6 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/hasirciogluhq/atellar/client"
 	"github.com/hasirciogluhq/atellar/internal/host"
 	"github.com/hasirciogluhq/atellar/internal/version"
 )
@@ -23,6 +24,11 @@ import (
 type env struct {
 	out  io.Writer
 	host host.Host
+	// context and output are global flags; hub is the client, made on
+	// first use.
+	context string
+	output  string
+	hub     *client.Client
 }
 
 // NewRoot builds the command tree writing to out; h decides where machine
@@ -37,7 +43,12 @@ func NewRoot(out io.Writer, h host.Host) *cobra.Command {
 		SilenceErrors: true,
 	}
 	root.SetOut(out)
-	root.AddCommand(e.hubCmd(), e.managerCmd(), e.versionCmd())
+	root.PersistentFlags().StringVar(&e.context, "context", os.Getenv("ATELLAR_CONTEXT"), "saved Hub to use (ATELLAR_CONTEXT)")
+	root.PersistentFlags().StringVarP(&e.output, "output", "o", "table", "output format: table or json")
+	root.AddCommand(e.hubCmd(), e.managerCmd(), e.dnsCmd(), e.versionCmd(), e.loginCmd(), e.contextsCmd(), e.whoamiCmd(), e.flowsCmd(), e.auditCmd())
+	for _, k := range kinds {
+		root.AddCommand(e.kindCmd(k))
+	}
 	return root
 }
 

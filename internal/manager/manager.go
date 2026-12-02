@@ -236,7 +236,9 @@ func (m *Manager) isLeader() (bool, string) {
 
 func (m *Manager) notLeader() error {
 	_, leader := m.isLeader()
-	return connect.NewError(connect.CodeUnavailable, fmt.Errorf("not the leader; connect to %s", leader))
+	err := connect.NewError(connect.CodeUnavailable, fmt.Errorf("not the leader; connect to %s", leader))
+	err.Meta().Set(stream.LeaderHeader, leader)
+	return err
 }
 
 // Run serves until ctx ends or leadership is lost.
@@ -268,7 +270,7 @@ func (m *Manager) Run(ctx context.Context) error {
 	m.log.Info("leading cluster")
 	go m.keepLease(ctx, cancel)
 	go m.renewKey(ctx)
-	go m.hubLoop(ctx)
+	go stream.Follow(ctx, []string{m.creds.Hub}, m.log, func(ctx context.Context, _ string) error { return m.syncHub(ctx) })
 	go m.probeLoop(ctx)
 	m.loop(ctx)
 	if err := context.Cause(ctx); !errors.Is(err, context.Canceled) {

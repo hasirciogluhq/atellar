@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 
 	"connectrpc.com/connect"
-	"golang.org/x/net/http2"
 
 	v1 "github.com/hasirciogluhq/atellar/api/atellar/v1"
 	"github.com/hasirciogluhq/atellar/api/atellar/v1/atellarv1connect"
@@ -77,7 +76,7 @@ func Join(ctx context.Context, hub, token, caHash string) (*Credentials, error) 
 	if err != nil {
 		return nil, err
 	}
-	client, err := httpClient(caPEM, nil)
+	client, err := pki.HTTPClient(caPEM)
 	if err != nil {
 		return nil, err
 	}
@@ -93,18 +92,9 @@ func Join(ctx context.Context, hub, token, caHash string) (*Credentials, error) 
 	}, nil
 }
 
-// httpClient speaks HTTP/2 over TLS to a server with an Atellar certificate.
-func httpClient(caPEM []byte, kp *pki.KeyPair) (*http.Client, error) {
-	cfg, err := pki.ClientConfig(caPEM, pki.ServerName, kp)
-	if err != nil {
-		return nil, err
-	}
-	return &http.Client{Transport: &http2.Transport{TLSClientConfig: cfg}}, nil
-}
-
 // hubClient calls the Hub as this Manager.
 func (c *Credentials) hubClient(apiKey func() string) (*http.Client, connect.ClientOption, error) {
-	client, err := httpClient([]byte(c.CAPEM), nil)
+	client, err := pki.HTTPClient([]byte(c.CAPEM))
 	if err != nil {
 		return nil, nil, err
 	}
