@@ -33,25 +33,11 @@ data "aws_ssm_parameter" "debian11" {
 locals {
   image = {
     for k, n in local.nodes : k => k == var.min_kernel_worker
-    ? { id = nonsensitive(data.aws_ssm_parameter.debian11.value), user = "admin", os = "debian" }
-    : { id = data.aws_ami.alpine.id, user = "alpine", os = "alpine" }
+    ? { id = nonsensitive(data.aws_ssm_parameter.debian11.value), user = "admin" }
+    : { id = data.aws_ami.alpine.id, user = "alpine" }
   }
   # Public workers in a segment get a second interface there.
   segment_nic = { for k, n in local.workers : k => n if n.public && try(n.segment, null) != null }
-}
-
-# Interfaces are separate resources so the NAT's can turn off the source/destination check and
-# carry its segment's default route.
-resource "aws_network_interface" "primary" {
-  for_each  = local.nodes
-  subnet_id = each.value.public ? aws_subnet.public.id : aws_subnet.segment[each.value.segment].id
-  security_groups = (
-    !each.value.public ? [aws_security_group.segment[each.value.segment].id] :
-    each.value.role == "nat" ? [aws_security_group.public.id, aws_security_group.segment[each.value.segment].id] :
-    [aws_security_group.public.id]
-  )
-  source_dest_check = each.value.role != "nat"
-  tags              = { Name = "${local.name}-${each.key}" }
 }
 
 resource "aws_network_interface" "segment" {
@@ -73,9 +59,15 @@ resource "aws_instance" "node" {
       instance_interruption_behavior = "terminate"
     }
   }
-  primary_network_interface {
-    network_interface_id = aws_network_interface.primary[each.key].id
-  }
+  subnet_id                   = each.value.public ? aws_subnet.public.id : aws_subnet.segment[each.value.segment].id
+  associate_public_ip_address = each.value.public
+  vpc_security_group_ids = (
+    !each.value.public ? [aws_security_group.segment[each.value.segment].id] :
+    each.value.role == "nat" ? [aws_security_group.public.id, aws_security_group.segment[each.value.segment].id] :
+    [aws_security_group.public.id]
+  )
+  # A NAT forwards its segment's traffic.
+  source_dest_check = each.value.role != "nat"
   root_block_device {
     volume_type = "gp3"
     volume_size = each.value.disk
@@ -84,16 +76,8 @@ resource "aws_instance" "node" {
     http_tokens   = "required"
     http_endpoint = "enabled"
   }
-  user_data = templatefile("${path.module}/scripts/node.sh.tftpl", {
-    name     = each.key
-    role     = each.value.role
-    os       = local.image[each.key].os
-    nics     = contains(keys(local.segment_nic), each.key) ? 2 : 1
-    vpc_cidr = local.topology.vpc_cidr
-  })
-  user_data_replace_on_change = true
-  volume_tags                 = merge({ Name = "${local.name}-${each.key}" }, { (local.topology.tag.key) = local.topology.tag.value })
-  tags                        = { Name = "${local.name}-${each.key}" }
+  volume_tags = merge({ Name = "${local.name}-${each.key}" }, { (local.topology.tag.key) = local.topology.tag.value })
+  tags        = { Name = "${local.name}-${each.key}" }
 }
 
 resource "aws_network_interface_attachment" "segment" {
@@ -103,10 +87,21 @@ resource "aws_network_interface_attachment" "segment" {
   device_index         = 1
 }
 
-resource "aws_eip" "node" {
-  for_each          = { for k, n in local.nodes : k => n if n.public }
-  domain            = "vpc"
-  network_interface = aws_network_interface.primary[each.key].id
-  depends_on        = [aws_internet_gateway.e2e, aws_instance.node]
-  tags              = { Name = "${local.name}-${each.key}" }
+# SSH access for tools/ts/aws.ts: public nodes directly, NATed ones through the system VM.
+resource "local_file" "ssh_config" {
+  filename        = "${local.e2e_dir}/ssh_config"
+  file_permission = "0600"
+  content = join("\n", concat(
+    [for k, n in local.nodes : "Host ${k}\n  HostName ${n.public ? aws_instance.node[k].public_ip : aws_instance.node[k].private_ip}\n  User ${local.image[k].user}\n${n.public ? "" : "  ProxyJump system\n"}"],
+    [<<-EOT
+    Host *
+      IdentityFile ${local_sensitive_file.ssh_key.filename}
+      StrictHostKeyChecking no
+      UserKnownHostsFile /dev/null
+      LogLevel ERROR
+      ConnectTimeout 10
+      ServerAliveInterval 30
+    EOT
+    ]
+  ))
 }

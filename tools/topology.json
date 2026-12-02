@@ -5,14 +5,6 @@
   "public_subnet": "10.90.0.0/24",
   "segments": { "seg-a": "10.90.1.0/24", "seg-b": "10.90.2.0/24" },
   "public_cidrs": ["0.0.0.0/5", "8.0.0.0/7", "11.0.0.0/8", "12.0.0.0/6", "16.0.0.0/4", "32.0.0.0/3", "64.0.0.0/2", "128.0.0.0/1"],
-  "public_ports": [
-    { "proto": "udp", "from": 51820, "to": 51999 },
-    { "proto": "udp", "from": 7474, "to": 7474 },
-    { "proto": "tcp", "from": 80, "to": 80 },
-    { "proto": "tcp", "from": 443, "to": 443 },
-    { "proto": "tcp", "from": 9000, "to": 9000 },
-    { "proto": "tcp", "from": 7440, "to": 7449 }
-  ],
   "nodes": [
     { "name": "system", "role": "system", "type": "t4g.small", "disk": 8, "public": true },
     { "name": "nat-a", "role": "nat", "type": "t4g.nano", "disk": 4, "public": true, "segment": "seg-a" },

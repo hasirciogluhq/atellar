@@ -1,8 +1,8 @@
 # Test topologies
 
 `tools/topology.json` defines the nodes of the CLAUDE.md test topology once. `local.ts` builds it
-as Docker containers on this machine; OpenTofu (`tools/tofu/aws`) builds it as spot instances on
-AWS. The end-to-end checks (`scripts/ts/suite.ts`) run against either through the access functions
+as Docker containers on this machine; OpenTofu (`tools/tofu/aws`) and `aws.ts` build it as spot
+instances on AWS. The end-to-end checks (`scripts/ts/suite.ts`) run against either through the access functions
 of `local.ts` and `aws.ts`.
 
 ## Local
@@ -35,24 +35,28 @@ bun tools/ts/local.ts down
 
 ## AWS
 
-OpenTofu builds the topology on AWS (eu-north-1, the cheapest region near Turkey; arm64 spot
-instances in the zone where it costs least right now), sets every node up, deploys Atellar from the
-working tree and joins the workers. It needs `tofu`, Go, Docker (arm64 image builds), Bun and an
-authenticated `aws` CLI. State, SSH key and config, the operator CLI and its config live in
-`.e2e/aws/` (gitignored).
+OpenTofu creates the AWS resources (eu-north-1, the cheapest region near Turkey; arm64 spot
+instances in the zone where it costs least right now): network, instances, SSH key. `aws.ts` then
+sets every node up, deploys Atellar from the working tree and joins the workers, all over SSH. It
+needs `tofu`, Go, Docker (arm64 image builds), Bun and an authenticated `aws` CLI. State, SSH key
+and config, the operator CLI and its config live in `.e2e/aws/` (gitignored).
 
 ```sh
 tofu -chdir=tools/tofu/aws init
-tofu -chdir=tools/tofu/aws apply                 # network, nodes, setup, deploy, join (~10 min)
+tofu -chdir=tools/tofu/aws apply                 # network and instances (~1 min)
 tofu -chdir=tools/tofu/aws apply -var min_kernel_worker=c3-w2   # that worker on Debian 11
+bun tools/ts/aws.ts setup                        # packages and interfaces on every node (aws/node.sh)
+bun tools/ts/aws.ts deploy                       # build, control plane, join (~1 min; rerun after code changes)
 bun test scripts/ts/aws.test.ts                  # end-to-end checks
-tofu -chdir=tools/tofu/aws apply                 # after code changes: rebuild and redeploy only
 ssh -F .e2e/aws/ssh_config c1-w2                 # NATed workers jump through system
 ssh -F .e2e/aws/ssh_config nat-b sudo atellar-nat symmetric   # force relaying (back: cone)
 tofu -chdir=tools/tofu/aws output hourly_usd
 tofu -chdir=tools/tofu/aws destroy               # removes everything, also after a failed apply
 bun test tools/ts                                # topology rule checks
 ```
+
+`deploy` uploads only the compressed image, once, to the system VM; the workers fetch the binary
+and the image from there, so the upload speed of this machine hardly matters.
 
 Safety: every resource carries `Project=atellar-e2e` (provider default tags) and lives in its own
 VPC; `destroy` removes exactly what the state holds.
@@ -79,15 +83,14 @@ Paths this exercises:
 - relayed: the same pair after `nat nat-b symmetric`
 - cluster c1 spans two segments; seg-a is shared by c1, c2 and c3; c3-w2 has no underlay at all
 
-Ports open on public IPs are in `tools/topology.json` (`public_ports`): UDP 51820-51999 (WireGuard and
-relay ports), UDP 7474 (probes), TCP 80/443 (ingress), TCP 7440-7449 (Hub and Managers), SSH from the operator only.
+Public IPs are open to the internet on every port: this is a short lived test network.
 
 ### How segments and NAT are modeled
 
 All subnets of one VPC route to each other, so isolation is done with security groups:
 
 - **Public network**: public nodes have their primary interface in the public subnet with an
-  Elastic IP. The public security group only admits sources outside 10.0.0.0/8. Traffic between
+  auto-assigned public IP. The public security group admits everything from outside 10.0.0.0/8. Traffic between
   two nodes' public IPs goes through the internet gateway and arrives with a public source, so it
   passes; a node's private address in the public subnet is unreachable from inside the VPC.
 - **Segments**: one subnet and one security group per segment. The group admits all traffic only
@@ -103,23 +106,20 @@ All subnets of one VPC route to each other, so isolation is done with security g
 - The system VM is not a NAT: Docker owns its iptables FORWARD chain, and NATed workers reaching
   the Hub on the system VM's own public IP would have to hairpin through it.
 
-`up` ends with a check: NATed workers egress with their NAT's public IP, and every worker can ping
-another worker's private addresses only inside a shared segment.
-
 ### Images
 
-- **Alpine** (latest official `alpine-3.*-aarch64-uefi-tiny` AMI) on every node, set up at boot
-  by `scripts/node.sh.tftpl`: containerd, runc and gVisor `runsc` on workers, Docker on the system
+- **Alpine** (latest official `alpine-3.*-aarch64-uefi-tiny` AMI) on every node, set up
+  by `aws/node.sh`: containerd and runc on workers, Docker on the system
   VM, iptables and the `atellar-nat` script on NATs; wireguard-tools, nftables, conntrack and
   tcpdump are for debugging only. The agent needs cgroup v2, which current Alpine boots with.
 - **`min_kernel_worker=<worker>`** runs that worker on Debian 11 (kernel 5.10, the plan's minimum)
-  instead, provisioned at boot with upstream containerd and runc. Debian 11 rather than Amazon
+  instead, set up with upstream containerd and runc. Debian 11 rather than Amazon
   Linux 2: AL2's systemd 219 runs cgroup v1, so the cgroup v2 socket hooks the plan relies on
   could not be tested there, and AL2 is past end of support. Use a public worker (e.g. `c3-w2`).
 
 ### Cost
 
-About **$0.05/h** for the full topology in eu-north-1's cheapest zone (picked at `up` from
+About **$0.05/h** for the full topology in eu-north-1's cheapest zone (picked at `apply` from
 current spot prices; December 2026): system t4g.small ~$0.003, 6 x t4g.micro ~$0.007, 2 x t4g.nano
-~$0.001, 7 public IPv4 x $0.005 = $0.035, ~40 GB gp3 ~$0.004. Public IPv4 is the largest item. `cost` keeps a ledger across
-runs; with a $2 budget that is roughly 30 hours of uptime, so run `down` when idle.
+~$0.001, 7 public IPv4 x $0.005 = $0.035, ~40 GB gp3 ~$0.004. Public IPv4 is the largest item. With a $2
+budget that is roughly 30 hours of uptime, so run `destroy` when idle.

@@ -28,10 +28,6 @@ locals {
   zone = [for az, c in local.zone_cost : az if c == min(values(local.zone_cost)...)][0]
 }
 
-data "http" "operator_ip" {
-  url = "https://checkip.amazonaws.com"
-}
-
 resource "aws_vpc" "e2e" {
   cidr_block = local.topology.vpc_cidr
   tags       = { Name = "${local.name}-vpc" }
@@ -77,7 +73,7 @@ resource "aws_route_table" "segment" {
   vpc_id   = aws_vpc.e2e.id
   route {
     cidr_block           = "0.0.0.0/0"
-    network_interface_id = aws_network_interface.primary[local.nat_of[each.key]].id
+    network_interface_id = aws_instance.node[local.nat_of[each.key]].primary_network_interface_id
   }
   tags = { Name = "${local.name}-${each.key}" }
 }
@@ -88,30 +84,17 @@ resource "aws_route_table_association" "segment" {
   route_table_id = aws_route_table.segment[each.key].id
 }
 
+# Wide open to the internet (this is a short lived test network); only sources inside the VPC are
+# kept out, which is what isolates the segments.
 resource "aws_security_group" "public" {
   name        = "${local.name}-public"
   description = "atellar e2e public network"
   vpc_id      = aws_vpc.e2e.id
   ingress {
-    protocol    = "tcp"
-    from_port   = 22
-    to_port     = 22
-    cidr_blocks = ["${chomp(data.http.operator_ip.response_body)}/32"]
-  }
-  ingress {
-    protocol    = "icmp"
-    from_port   = -1
-    to_port     = -1
+    protocol    = "-1"
+    from_port   = 0
+    to_port     = 0
     cidr_blocks = local.topology.public_cidrs
-  }
-  dynamic "ingress" {
-    for_each = local.topology.public_ports
-    content {
-      protocol    = ingress.value.proto
-      from_port   = ingress.value.from
-      to_port     = ingress.value.to
-      cidr_blocks = local.topology.public_cidrs
-    }
   }
   egress {
     protocol    = "-1"

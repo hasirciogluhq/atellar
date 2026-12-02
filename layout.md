@@ -113,8 +113,8 @@ atellar/
 │   └── release/                  build, package, install scripts
 ├── tools/
 │   ├── topology.json             the e2e topology, read by tools/ts and tools/tofu
-│   ├── ts/                       local Docker topology, access to the AWS one (Bun)
-│   └── tofu/aws/                 AWS e2e topology: resources, node setup, deploy (OpenTofu)
+│   ├── ts/                       local Docker topology; node setup and deploy on the AWS one (Bun)
+│   └── tofu/aws/                 AWS resources of the e2e topology (OpenTofu)
 ├── docs/                         user documentation
 ├── buf.yaml, buf.gen.yaml        buf module config (module path: api)
 ├── sqlc.yaml
