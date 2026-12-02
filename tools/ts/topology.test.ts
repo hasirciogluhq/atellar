@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { NODES, PUBLIC_CIDRS, natFor } from "./topology";
+import topology from "../topology.json";
+import { NODES, natFor } from "./topology";
 
 const workers = NODES.filter((n) => n.role === "worker");
 const natted = workers.filter((n) => !n.public);
@@ -15,6 +16,7 @@ const rules: [string, () => boolean][] = [
   ["every NATed worker has its own NAT", () => natted.every((n) => natFor(n)) && new Set(natted.map((n) => natFor(n)!.name)).size === natted.length],
   ["one public relay per cluster", () => clusters.every((c) => workers.some((n) => n.cluster === c && n.relay && n.public))],
   ["relays are public", () => NODES.every((n) => !n.relay || n.public)],
+  ["two public ingress nodes in different clusters", () => new Set(workers.filter((n) => n.ingress && n.public).map((n) => n.cluster)).size >= 2],
   ["every segment has at least two workers", () => Object.values(Object.groupBy(workers.filter((n) => n.segment), (n) => n.segment!)).every((g) => g!.length >= 2)],
   ["a NATed worker without a shared underlay has a public node in its cluster", () => natted.every((n) => workers.some((p) => p.cluster === n.cluster && p.public))],
   ["unique names", () => new Set(NODES.map((n) => n.name)).size === NODES.length],
@@ -31,8 +33,8 @@ const range = (c: string) => {
   return [ip(a), ip(a) + size - 1, size];
 };
 
-describe("PUBLIC_CIDRS", () => {
-  const ranges = PUBLIC_CIDRS.map(range).sort((x, y) => x[0] - y[0]);
+describe("public_cidrs", () => {
+  const ranges = topology.public_cidrs.map(range).sort((x, y) => x[0] - y[0]);
   test("cover everything except 10.0.0.0/8, without overlap", () => {
     expect(ranges.reduce((s, r) => s + r[2], 0)).toBe(2 ** 32 - 2 ** 24);
     ranges.slice(1).forEach((r, i) => expect(r[0]).toBeGreaterThan(ranges[i][1]));

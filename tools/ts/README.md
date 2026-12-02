@@ -1,7 +1,9 @@
 # Test topologies
 
-`topology.ts` defines the nodes of the CLAUDE.md test topology once; `local.ts` builds it as Docker
-containers on this machine, `aws.ts` as spot instances.
+`tools/topology.json` defines the nodes of the CLAUDE.md test topology once. `local.ts` builds it
+as Docker containers on this machine; OpenTofu (`tools/tofu/aws`) builds it as spot instances on
+AWS. The end-to-end checks (`scripts/ts/suite.ts`) run against either through the access functions
+of `local.ts` and `aws.ts`.
 
 ## Local
 
@@ -33,28 +35,27 @@ bun tools/ts/local.ts down
 
 ## AWS
 
-`aws.ts` builds the CLAUDE.md test topology on AWS (eu-north-1, the cheapest region near Turkey; arm64 spot instances) and tears it
-down again. It only needs Bun and an authenticated `aws` CLI. Local files (key, ssh config, state,
-cost ledger) live in `.e2e/aws/` (gitignored).
+OpenTofu builds the topology on AWS (eu-north-1, the cheapest region near Turkey; arm64 spot
+instances in the zone where it costs least right now), sets every node up, deploys Atellar from the
+working tree and joins the workers. It needs `tofu`, Go, Docker (arm64 image builds), Bun and an
+authenticated `aws` CLI. State, SSH key and config, the operator CLI and its config live in
+`.e2e/aws/` (gitignored).
 
 ```sh
-bun tools/ts/aws.ts up [--min-kernel c3-w2]   # template AMI, network, all nodes, self check
-bun tools/ts/aws.ts status                    # node table, instance states, spend
-bun tools/ts/aws.ts push dist/atellar         # to system + workers, /usr/local/bin/atellar
-bun tools/ts/aws.ts push f --to c1 --dest /etc/atellar/f
-bun tools/ts/aws.ts run workers 'sudo rc-service containerd status'
-bun tools/ts/aws.ts ssh c1-w2                 # NATed workers jump through system
-bun tools/ts/aws.ts nat nat-b symmetric       # force relaying for NATed pairs (back: cone)
-bun tools/ts/aws.ts cost
-bun tools/ts/aws.ts down                      # also after a failed up
-bun test tools/ts                             # topology rule checks
+tofu -chdir=tools/tofu/aws init
+tofu -chdir=tools/tofu/aws apply                 # network, nodes, setup, deploy, join (~10 min)
+tofu -chdir=tools/tofu/aws apply -var min_kernel_worker=c3-w2   # that worker on Debian 11
+bun test scripts/ts/aws.test.ts                  # end-to-end checks
+tofu -chdir=tools/tofu/aws apply                 # after code changes: rebuild and redeploy only
+ssh -F .e2e/aws/ssh_config c1-w2                 # NATed workers jump through system
+ssh -F .e2e/aws/ssh_config nat-b sudo atellar-nat symmetric   # force relaying (back: cone)
+tofu -chdir=tools/tofu/aws output hourly_usd
+tofu -chdir=tools/tofu/aws destroy               # removes everything, also after a failed apply
+bun test tools/ts                                # topology rule checks
 ```
 
-Scripts in `scripts/ts` read node addresses from `.e2e/aws/state.json` and can use
-`ssh -F .e2e/aws/ssh_config <node>`.
-
-Safety: every resource carries `Project=atellar-e2e`; `down` selects only by that tag and re-reads
-the tag of each resource right before deleting it.
+Safety: every resource carries `Project=atellar-e2e` (provider default tags) and lives in its own
+VPC; `destroy` removes exactly what the state holds.
 
 ### Nodes
 
@@ -78,7 +79,7 @@ Paths this exercises:
 - relayed: the same pair after `nat nat-b symmetric`
 - cluster c1 spans two segments; seg-a is shared by c1, c2 and c3; c3-w2 has no underlay at all
 
-Ports open on public IPs are in `topology.ts` (`PUBLIC_PORTS`): UDP 51820-51999 (WireGuard and
+Ports open on public IPs are in `tools/topology.json` (`public_ports`): UDP 51820-51999 (WireGuard and
 relay ports), UDP 7474 (probes), TCP 80/443 (ingress), TCP 7440-7449 (Hub and Managers), SSH from the operator only.
 
 ### How segments and NAT are modeled
@@ -107,12 +108,11 @@ another worker's private addresses only inside a shared segment.
 
 ### Images
 
-- **Alpine** (latest official `alpine-3.*-aarch64-uefi-tiny` AMI) is the template: containerd, runc,
-  gVisor `runsc`, Docker (enabled on the system VM only), wireguard-tools, nftables, iptables,
-  conntrack, iproute2 and tcpdump (debugging only), cgroup v2 (`rc_cgroup_mode=unified`). The
-  template is reset (`tiny-cloud --bootstrap reset`), turned into an AMI and terminated; every node
-  is a one-time spot instance from that AMI.
-- **`--min-kernel <worker>`** runs that worker on Debian 11 (kernel 5.10, the plan's minimum)
+- **Alpine** (latest official `alpine-3.*-aarch64-uefi-tiny` AMI) on every node, set up at boot
+  by `scripts/node.sh.tftpl`: containerd, runc and gVisor `runsc` on workers, Docker on the system
+  VM, iptables and the `atellar-nat` script on NATs; wireguard-tools, nftables, conntrack and
+  tcpdump are for debugging only. The agent needs cgroup v2, which current Alpine boots with.
+- **`min_kernel_worker=<worker>`** runs that worker on Debian 11 (kernel 5.10, the plan's minimum)
   instead, provisioned at boot with upstream containerd and runc. Debian 11 rather than Amazon
   Linux 2: AL2's systemd 219 runs cgroup v1, so the cgroup v2 socket hooks the plan relies on
   could not be tested there, and AL2 is past end of support. Use a public worker (e.g. `c3-w2`).

@@ -30,8 +30,6 @@ const managerIP = (c: string) => ip(PUBLIC, 10 + CLUSTERS.indexOf(c));
 const nodeIndex = (n: Node) => 20 + NODES.indexOf(n);
 const publicIP = (n: Node) => ip(PUBLIC, nodeIndex(n));
 const segmentIP = (n: Node) => ip(SEG[n.segment!], nodeIndex(n));
-// Ingress nodes: the relays of the first two clusters.
-const INGRESS = new Set(["c1-w1", "c2-w1"]);
 
 // --- Docker ------------------------------------------------------------------------------------
 
@@ -152,7 +150,7 @@ async function up() {
 
   for (const n of workers) {
     const token = (await cli("join-tokens", "create", "--cluster", n.cluster!)).match(/--token (\S+)/)![1];
-    const labels = [n.relay && "atellar.io/relay=true", INGRESS.has(n.name) && "atellar.io/ingress=true"].filter(Boolean).map((l) => ` --label ${l}`).join("");
+    const labels = [n.relay && "atellar.io/relay=true", n.ingress && "atellar.io/ingress=true"].filter(Boolean).map((l) => ` --label ${l}`).join("");
     const r = await exec(n.name, `atellar agent join --manager ${managerIP(n.cluster!)}:7441 --token ${token} --ca-cert-hash ${caHash} --name ${n.name}${labels}`);
     if (r.code) throw new Error(`${n.name}: join: ${r.out}${r.err}`);
   }

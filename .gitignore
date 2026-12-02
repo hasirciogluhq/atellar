@@ -4,3 +4,4 @@
 *.out
 .env
 .e2e/
+tools/tofu/**/.terraform/

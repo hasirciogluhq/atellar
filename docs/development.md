@@ -44,8 +44,9 @@ sqlc code and fails on any diff.
 
 ## End-to-end tests
 
-The e2e suite is TypeScript on Bun: the topology tools are in `tools/ts`, the checks in
-`scripts/ts`. The topology has 3 clusters of 2 workers, segments that are independent of clusters,
+The e2e checks are TypeScript on Bun (`scripts/ts`). The topology is defined once in
+`tools/topology.json`; `tools/ts` builds it locally in Docker, OpenTofu (`tools/tofu/aws`) builds
+it on AWS. The topology has 3 clusters of 2 workers, segments that are independent of clusters,
 NATed workers and relays, so underlay, direct, hole punched and relayed paths all carry traffic.
 Run the unit tests first.
 
@@ -57,9 +58,16 @@ bun test scripts/ts/local.test.ts        # the checks
 bun tools/ts/local.ts down
 ```
 
-On AWS (spot instances, including a kernel 5.10 worker with `--min-kernel`):
-`bun tools/ts/aws.ts up` and `bun tools/ts/aws.ts down`. Every command, the node table and the
-cost are in [tools/ts/README.md](../tools/ts/README.md).
+On AWS (spot instances, optionally a kernel 5.10 worker with `-var min_kernel_worker=c3-w2`):
+
+```bash
+tofu -chdir=tools/tofu/aws init
+tofu -chdir=tools/tofu/aws apply         # network, nodes, setup, deploy, join
+bun test scripts/ts/aws.test.ts
+tofu -chdir=tools/tofu/aws destroy
+```
+
+The node table, NAT modes and cost are in [tools/ts/README.md](../tools/ts/README.md).
 
 ## Release
 
