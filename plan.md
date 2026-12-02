@@ -71,7 +71,7 @@ A cluster is not a process and not a set of special nodes. It is only a logical 
 | WebUI | separate app (`web/`) | Anywhere | Admin UI, talks only to the Hub API |
 | CLI | `atellar <verb>` | Operator machine | The one and only CLI |
 
-One `atellar` Go binary covers every role (subcommands under `cmd/atellar`). Hub and Manager run as service processes in production; Docker is only for the local test suite.
+One `atellar` Go binary covers every role (built from `cmd/atellar`, subcommands in `internal/cli`; see `layout.md`). Hub and Manager run as service processes in production; Docker is only for the local test suite.
 
 Rules:
 
@@ -104,7 +104,7 @@ Target: Manager restart + full cluster resync < 30s. The data plane has no timeo
 
 ## Transport
 
-gRPC everywhere, one schema: services and messages are defined in protobuf (`api/proto/`, generated with `buf`). No separate REST/JSON API.
+gRPC everywhere, one schema: services and messages are defined in protobuf (`api/atellar/v1/`, generated with `buf`). No separate REST/JSON API.
 
 | Link | Protocol | Shape |
 |------|----------|-------|
@@ -130,7 +130,7 @@ Atellar is the runtime; other software (a hosting panel, billing, CI) drives it 
 - Server-streaming watches (e.g. container status changes) work over all three, so an integration can follow what happens instead of polling.
 - An integration authenticates as an **Automation** identity with an API key, limited by role bindings (e.g. may create/delete namespaces and manage workloads, may not touch nodes or clusters).
 - `Create` calls accept an optional `request_id`; a retried call with the same ID returns the original result instead of creating a duplicate.
-- We publish an official Go client package (`pkg/client`) on top of the generated code; other languages use the generated stubs or plain JSON.
+- We publish an official Go client package (`client/`) on top of the generated code; other languages use the generated stubs or plain JSON.
 
 # API, storage and objects
 
@@ -142,7 +142,7 @@ Storage: PostgreSQL behind one Go storage interface, sqlc-generated queries, SQL
 - IDs: prefixed text IDs (`node_...`, `ctr_...`, `dep_...`), names unique per namespace.
 - `labels JSONB` (GIN index, used by selectors) and `annotations JSONB` (free-form notes for tools and humans, never interpreted; one column, keeps labels clean) on every user-facing table.
 - Optimistic concurrency: `resource_version BIGINT`, updated on every write; `Update` with a stale version returns `ErrConflict`.
-- Every write publishes on the event broker (`pkg/events`), which feeds watches.
+- Every write publishes on the event broker (`internal/events`), which feeds watches.
 
 | Kind (table) | Lives in | Purpose |
 |------|---------|---------|
@@ -241,12 +241,15 @@ Every current mainstream distro with its stock kernel: Ubuntu 22.04+, Debian 12+
 
 ### Code layout
 
+Full layout and package rules: `layout.md`. Networking parts:
+
 - `bpf/`: eBPF C sources and headers
-- `pkg/network/datapath/`: loader, maps, attach (`bpf2go` output)
-- `pkg/network/backbone/`: WireGuard, backbone routes, discovery, relay forwarder
-- `pkg/network/service/`, `pkg/network/policy/`: service LB maps, DNAT fallback, policy compiler
-- `pkg/network/nft/`: the one nftables table Atellar owns (zones, NAT, service fallback, policy)
-- `pkg/network/origin/`: the agent's origin listener for ingress tunnels
+- `internal/network/datapath/`: loader, maps (including socket LB maps), attach, committed `bpf2go` output
+- `internal/network/endpoint/`: container veth, addresses, routes, neighbors
+- `internal/network/backbone/`: WireGuard, backbone routes, discovery, relay forwarder
+- `internal/network/nft/`: the one nftables table Atellar owns (zones, NAT, service DNAT fallback, policy sets)
+- `internal/network/origin/`: ingress tunnel listener (agent) and dialer (ingress)
+- `internal/network/policy/`: NetworkPolicy compiler
 
 ### Routing domains (VRF)
 
@@ -406,7 +409,7 @@ client ─TLS─► ingress (edge, L7 or L4)
 ```
 
 - **Edge** (`atellar ingress`): TLS, HTTP routing, ACME. Holds only the route table pushed by its Manager; no VRFs, no `remote` map.
-- **Origin** (inside `atellar agent`, `pkg/network/origin`): accepts tunnels only from identities with the `ingress` workload scope and only to endpoints on its own node, then splices bytes to the container through the local VRF (present because the container runs there). Multiplexed: one HTTP/2 connection per edge↔node pair, one stream per client connection.
+- **Origin** (inside `atellar agent`, `internal/network/origin`): accepts tunnels only from identities with the `ingress` workload scope and only to endpoints on its own node, then splices bytes to the container through the local VRF (present because the container runs there). Multiplexed: one HTTP/2 connection per edge↔node pair, one stream per client connection.
 - Ingress objects (`host`, `path` → Service + port) are global like namespaces, so every ingress instance in every cluster knows every route. Traffic may enter any ingress node in any cluster; the Hub peers ingress nodes with the nodes hosting their backends.
 - **L4 ingress**: `Ingress{protocol: tcp, port: N}` maps a public port on ingress nodes to a Service over the same tunnel (databases, non-HTTP protocols). Optional PROXY protocol v2 header so the backend sees the client address. UDP is out of scope for now.
 - TLS: automatic Let's Encrypt (ACME HTTP-01 and TLS-ALPN-01). One instance per hostname (lease) runs the ACME order; challenge tokens are distributed so any instance can answer. Certificates are stored as Secrets in the system namespace.
