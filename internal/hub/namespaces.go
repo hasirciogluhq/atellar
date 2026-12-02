@@ -8,6 +8,7 @@ import (
 	"connectrpc.com/connect"
 
 	v1 "github.com/hasirciogluhq/atellar/api/atellar/v1"
+	"github.com/hasirciogluhq/atellar/internal/auth"
 	"github.com/hasirciogluhq/atellar/internal/store"
 )
 
@@ -86,7 +87,7 @@ func dualStack(field string, cidrs []string) error {
 
 // removeNamespace deletes everything inside the namespace first.
 func (h *Hub) removeNamespace(ctx context.Context, ns *v1.Namespace) error {
-	if ns.GetMeta().GetName() == SystemNamespace {
+	if ns.GetMeta().GetName() == auth.SystemNamespace {
 		return connect.NewError(connect.CodeFailedPrecondition, errSystem)
 	}
 	for _, k := range store.Kinds {

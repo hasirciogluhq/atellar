@@ -135,7 +135,7 @@ func TestNamespaces(t *testing.T) {
 	if _, err := c.UpdateNamespace(ctx, connect.NewRequest(ns)); code(err) != connect.CodeAborted {
 		t.Fatalf("stale update: %v", err)
 	}
-	if _, err := c.DeleteNamespace(ctx, connect.NewRequest(&v1.DeleteRequest{Name: SystemNamespace})); code(err) != connect.CodeFailedPrecondition {
+	if _, err := c.DeleteNamespace(ctx, connect.NewRequest(&v1.DeleteRequest{Name: auth.SystemNamespace})); code(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("deleting the system namespace: %v", err)
 	}
 	if _, err := atellarv1connect.NewNamespaceServiceClient(th.client, th.url).ListNamespaces(ctx, connect.NewRequest(&v1.ListRequest{})); code(err) != connect.CodeUnauthenticated {
@@ -169,7 +169,7 @@ func TestAuthorization(t *testing.T) {
 	if _, err := atellarv1connect.NewNamespaceServiceClient(th.client, th.url, viewer).CreateNamespace(ctx, connect.NewRequest(&v1.CreateNamespaceRequest{Namespace: &v1.Namespace{Meta: &v1.Meta{Name: "x"}}})); code(err) != connect.CodePermissionDenied {
 		t.Fatalf("viewer create: %v", err)
 	}
-	if _, err := atellarv1connect.NewSecretServiceClient(th.client, th.url, viewer).ListSecrets(ctx, connect.NewRequest(&v1.ListRequest{Namespace: SystemNamespace})); code(err) != connect.CodePermissionDenied {
+	if _, err := atellarv1connect.NewSecretServiceClient(th.client, th.url, viewer).ListSecrets(ctx, connect.NewRequest(&v1.ListRequest{Namespace: auth.SystemNamespace})); code(err) != connect.CodePermissionDenied {
 		t.Fatalf("viewer secrets: %v", err)
 	}
 	who, err := atellarv1connect.NewApiKeyServiceClient(th.client, th.url, viewer).WhoAmI(ctx, connect.NewRequest(&v1.WhoAmIRequest{}))
@@ -283,18 +283,18 @@ func TestSecretsAreSealed(t *testing.T) {
 	ctx := context.Background()
 	c := atellarv1connect.NewSecretServiceClient(th.client, th.url, th.opts(adminToken))
 	if _, err := c.CreateSecret(ctx, connect.NewRequest(&v1.CreateSecretRequest{Secret: &v1.Secret{
-		Meta: &v1.Meta{Name: "db", Namespace: SystemNamespace}, Data: map[string][]byte{"password": []byte("hunter2")},
+		Meta: &v1.Meta{Name: "db", Namespace: auth.SystemNamespace}, Data: map[string][]byte{"password": []byte("hunter2")},
 	}})); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := th.store.Get(ctx, store.Secrets, SystemNamespace, "db")
+	raw, err := th.store.Get(ctx, store.Secrets, auth.SystemNamespace, "db")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if bytes.Contains(raw.(*v1.Secret).GetData()["password"], []byte("hunter2")) {
 		t.Fatal("secret is stored in plain text")
 	}
-	got, err := c.GetSecret(ctx, connect.NewRequest(&v1.GetRequest{Namespace: SystemNamespace, Name: "db"}))
+	got, err := c.GetSecret(ctx, connect.NewRequest(&v1.GetRequest{Namespace: auth.SystemNamespace, Name: "db"}))
 	if err != nil || string(got.Msg.GetData()["password"]) != "hunter2" {
 		t.Fatalf("read back = %v, %v", got, err)
 	}
@@ -311,7 +311,7 @@ func TestDeploymentRollback(t *testing.T) {
 		return &v1.Template{Labels: map[string]string{"app": "web"}, Spec: &v1.ContainerSpec{Image: image}}
 	}
 	d, err := c.CreateDeployment(ctx, connect.NewRequest(&v1.CreateDeploymentRequest{Deployment: &v1.Deployment{
-		Meta: &v1.Meta{Name: "web", Namespace: SystemNamespace}, Template: tmpl("nginx:1"), Replicas: 2,
+		Meta: &v1.Meta{Name: "web", Namespace: auth.SystemNamespace}, Template: tmpl("nginx:1"), Replicas: 2,
 	}}))
 	if err != nil {
 		t.Fatal(err)
@@ -325,14 +325,14 @@ func TestDeploymentRollback(t *testing.T) {
 	if err != nil || up.Msg.GetStatus().GetRevision() != 2 {
 		t.Fatalf("update = %v, %v", up, err)
 	}
-	back, err := c.RollbackDeployment(ctx, connect.NewRequest(&v1.RollbackDeploymentRequest{Namespace: SystemNamespace, Name: "web"}))
+	back, err := c.RollbackDeployment(ctx, connect.NewRequest(&v1.RollbackDeploymentRequest{Namespace: auth.SystemNamespace, Name: "web"}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if back.Msg.GetTemplate().GetSpec().GetImage() != "nginx:1" || back.Msg.GetStatus().GetRevision() != 3 || len(back.Msg.GetHistory()) != 3 {
 		t.Fatalf("rollback = %v", back.Msg)
 	}
-	if _, err := c.RollbackDeployment(ctx, connect.NewRequest(&v1.RollbackDeploymentRequest{Namespace: SystemNamespace, Name: "web", Revision: 42})); code(err) != connect.CodeNotFound {
+	if _, err := c.RollbackDeployment(ctx, connect.NewRequest(&v1.RollbackDeploymentRequest{Namespace: auth.SystemNamespace, Name: "web", Revision: 42})); code(err) != connect.CodeNotFound {
 		t.Fatalf("rollback to a missing revision: %v", err)
 	}
 }

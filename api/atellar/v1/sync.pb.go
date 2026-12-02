@@ -974,6 +974,7 @@ type ServiceEntry struct {
 	Ipv6          string                 `protobuf:"bytes,6,opt,name=ipv6,proto3" json:"ipv6,omitempty"`
 	Ports         []*ServicePort         `protobuf:"bytes,7,rep,name=ports,proto3" json:"ports,omitempty"`
 	Backends      []*Backend             `protobuf:"bytes,8,rep,name=backends,proto3" json:"backends,omitempty"`
+	DomainId      uint32                 `protobuf:"varint,9,opt,name=domain_id,json=domainId,proto3" json:"domain_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1062,6 +1063,13 @@ func (x *ServiceEntry) GetBackends() []*Backend {
 		return x.Backends
 	}
 	return nil
+}
+
+func (x *ServiceEntry) GetDomainId() uint32 {
+	if x != nil {
+		return x.DomainId
+	}
+	return 0
 }
 
 type Backend struct {
@@ -1855,7 +1863,7 @@ const file_atellar_v1_sync_proto_rawDesc = "" +
 	"\tdomain_id\x18\x01 \x01(\rR\bdomainId\x12\x16\n" +
 	"\x06prefix\x18\x02 \x01(\tR\x06prefix\x12!\n" +
 	"\fnamespace_id\x18\x03 \x01(\rR\vnamespaceId\x12(\n" +
-	"\x10node_backbone_ip\x18\x04 \x01(\tR\x0enodeBackboneIp\"\x98\x02\n" +
+	"\x10node_backbone_ip\x18\x04 \x01(\tR\x0enodeBackboneIp\"\xb5\x02\n" +
 	"\fServiceEntry\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12!\n" +
 	"\fnamespace_id\x18\x02 \x01(\rR\vnamespaceId\x12\x12\n" +
@@ -1864,7 +1872,8 @@ const file_atellar_v1_sync_proto_rawDesc = "" +
 	"\x04ipv4\x18\x05 \x01(\tR\x04ipv4\x12\x12\n" +
 	"\x04ipv6\x18\x06 \x01(\tR\x04ipv6\x12-\n" +
 	"\x05ports\x18\a \x03(\v2\x17.atellar.v1.ServicePortR\x05ports\x12/\n" +
-	"\bbackends\x18\b \x03(\v2\x13.atellar.v1.BackendR\bbackends\"G\n" +
+	"\bbackends\x18\b \x03(\v2\x13.atellar.v1.BackendR\bbackends\x12\x1b\n" +
+	"\tdomain_id\x18\t \x01(\rR\bdomainId\"G\n" +
 	"\aBackend\x12\x12\n" +
 	"\x04ipv4\x18\x01 \x01(\tR\x04ipv4\x12\x12\n" +
 	"\x04ipv6\x18\x02 \x01(\tR\x04ipv6\x12\x14\n" +

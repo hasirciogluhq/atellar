@@ -27,9 +27,6 @@ import (
 	"github.com/hasirciogluhq/atellar/internal/store"
 )
 
-// SystemNamespace holds system workloads (DNS, ingress) and certificates.
-const SystemNamespace = "atellar-system"
-
 // Config of a Hub process.
 type Config struct {
 	// Listen address, e.g. ":7440".

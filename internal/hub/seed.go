@@ -22,13 +22,13 @@ func (h *Hub) seed(ctx context.Context) error {
 			return err
 		}
 	}
-	if _, err := h.store.Get(ctx, store.Namespaces, "", SystemNamespace); errors.Is(err, store.ErrNotFound) {
+	if _, err := h.store.Get(ctx, store.Namespaces, "", auth.SystemNamespace); errors.Is(err, store.ErrNotFound) {
 		id, err := h.store.Next(ctx, "namespace_id")
 		if err != nil {
 			return err
 		}
 		ns := &v1.Namespace{
-			Meta:           &v1.Meta{Name: SystemNamespace},
+			Meta:           &v1.Meta{Name: auth.SystemNamespace},
 			NetworkType:    v1.NetworkType_NETWORK_TYPE_DEFAULT,
 			NamespaceId:    uint32(id),
 			InternetEgress: true,
@@ -87,11 +87,11 @@ func (h *Hub) systemDaemonSets() []*v1.DaemonSet {
 	bpf := &v1.Mount{Path: "/sys/fs/bpf", Source: &v1.Mount_HostPath{HostPath: "/sys/fs/bpf"}, ReadOnly: true}
 	return []*v1.DaemonSet{
 		{
-			Meta:     &v1.Meta{Name: "dns", Namespace: SystemNamespace, Labels: map[string]string{"atellar.io/system": "dns"}},
+			Meta:     &v1.Meta{Name: "dns", Namespace: auth.SystemNamespace, Labels: map[string]string{"atellar.io/system": "dns"}},
 			Template: &v1.Template{Labels: map[string]string{"atellar.io/system": "dns"}, Spec: spec("dns", bpf)},
 		},
 		{
-			Meta:      &v1.Meta{Name: "ingress", Namespace: SystemNamespace, Labels: map[string]string{"atellar.io/system": "ingress"}},
+			Meta:      &v1.Meta{Name: "ingress", Namespace: auth.SystemNamespace, Labels: map[string]string{"atellar.io/system": "ingress"}},
 			Template:  &v1.Template{Labels: map[string]string{"atellar.io/system": "ingress"}, Spec: spec("ingress")},
 			Placement: &v1.Placement{NodeSelector: map[string]string{"atellar.io/ingress": "true"}},
 		},

@@ -121,6 +121,7 @@ message ServiceEntry {
   string ipv6 = 6;
   repeated ServicePort ports = 7;
   repeated Backend backends = 8;
+  uint32 domain_id = 9;
 }
 
 message Backend {

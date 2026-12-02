@@ -6,6 +6,7 @@ import (
 	"connectrpc.com/connect"
 
 	v1 "github.com/hasirciogluhq/atellar/api/atellar/v1"
+	"github.com/hasirciogluhq/atellar/internal/auth"
 	"github.com/hasirciogluhq/atellar/internal/store"
 )
 
@@ -26,14 +27,14 @@ func (h *Hub) daemonSets() kindAPI[v1.DaemonSet, *v1.DaemonSet, v1.CreateDaemonS
 			return validateSpec(d.GetMeta().GetNamespace(), d.GetTemplate().GetSpec())
 		},
 		update: func(_ context.Context, old, req *v1.DaemonSet) (*v1.DaemonSet, error) {
-			if old.GetMeta().GetNamespace() == SystemNamespace {
+			if old.GetMeta().GetNamespace() == auth.SystemNamespace {
 				return nil, connect.NewError(connect.CodeFailedPrecondition, errSystem)
 			}
 			req.Status = old.Status
 			return req, validateSpec(req.GetMeta().GetNamespace(), req.GetTemplate().GetSpec())
 		},
 		remove: func(_ context.Context, d *v1.DaemonSet) error {
-			if d.GetMeta().GetNamespace() == SystemNamespace {
+			if d.GetMeta().GetNamespace() == auth.SystemNamespace {
 				return connect.NewError(connect.CodeFailedPrecondition, errSystem)
 			}
 			return nil

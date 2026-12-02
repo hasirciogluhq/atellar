@@ -37,7 +37,7 @@ func NewRoot(out io.Writer, h host.Host) *cobra.Command {
 		SilenceErrors: true,
 	}
 	root.SetOut(out)
-	root.AddCommand(e.hubCmd(), e.versionCmd())
+	root.AddCommand(e.hubCmd(), e.managerCmd(), e.versionCmd())
 	return root
 }
 

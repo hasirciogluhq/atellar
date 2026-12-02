@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"sync"
 
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/proto"
@@ -279,6 +280,9 @@ func (s hubService) Sync(ctx context.Context, bidi *connect.BidiStream[v1.Manage
 		return err
 	}
 	ctx, cancel := context.WithCancel(ctx)
+	// The handler must outlive its writer: the stream is closed on return.
+	var writer sync.WaitGroup
+	defer writer.Wait()
 	defer cancel()
 	conn := &managerConn{cluster: cluster, feed: stream.NewFeed(), out: make(chan *v1.HubUpdate, 64), cancel: cancel, state: stream.NewMirror()}
 	h.mu.Lock()
@@ -315,7 +319,7 @@ func (s hubService) Sync(ctx context.Context, bidi *connect.BidiStream[v1.Manage
 			}
 		})
 	}()
-	go func() {
+	writer.Go(func() {
 		defer cancel()
 		for {
 			var msg *v1.HubUpdate
@@ -330,7 +334,7 @@ func (s hubService) Sync(ctx context.Context, bidi *connect.BidiStream[v1.Manage
 				return
 			}
 		}
-	}()
+	})
 
 	for {
 		msg, err := bidi.Receive()

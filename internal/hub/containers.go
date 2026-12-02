@@ -6,6 +6,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v1 "github.com/hasirciogluhq/atellar/api/atellar/v1"
+	"github.com/hasirciogluhq/atellar/internal/auth"
 	"github.com/hasirciogluhq/atellar/internal/store"
 )
 
@@ -63,16 +64,16 @@ func validateSpec(namespace string, s *v1.ContainerSpec) error {
 	if s.GetImage() == "" {
 		return invalid("image is required")
 	}
-	system := namespace == SystemNamespace
+	system := namespace == auth.SystemNamespace
 	if (s.GetHostNetwork() || s.GetPrivileged()) && !system {
-		return invalid("host network and privileged containers are only allowed in %s", SystemNamespace)
+		return invalid("host network and privileged containers are only allowed in %s", auth.SystemNamespace)
 	}
 	for _, m := range s.GetMounts() {
 		if m.GetPath() == "" || m.GetPath()[0] != '/' {
 			return invalid("mount path %q must be absolute", m.GetPath())
 		}
 		if m.GetHostPath() != "" && !system {
-			return invalid("hostPath mounts are only allowed in %s", SystemNamespace)
+			return invalid("hostPath mounts are only allowed in %s", auth.SystemNamespace)
 		}
 	}
 	for _, p := range []*v1.Probe{s.GetStartupProbe(), s.GetLivenessProbe(), s.GetReadinessProbe()} {

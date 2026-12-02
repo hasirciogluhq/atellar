@@ -22,6 +22,10 @@ const (
 	WorkloadEdge Action = "workload.ingress"
 )
 
+// SystemNamespace holds the system workloads; only its containers may use
+// host access, and only its DaemonSets get workload tokens.
+const SystemNamespace = "atellar-system"
+
 // Scopes of fixed principals.
 var (
 	AdminScopes   = []string{"admin"}
