@@ -10,7 +10,7 @@ CREATE TYPE container_phase AS ENUM ('unspecified', 'pending', 'creating', 'runn
 CREATE TYPE job_phase AS ENUM ('unspecified', 'running', 'succeeded', 'failed');
 CREATE TYPE service_mode AS ENUM ('unspecified', 'vip', 'dns');
 CREATE TYPE ingress_protocol AS ENUM ('unspecified', 'http', 'tcp');
-CREATE TYPE subject_type AS ENUM ('unspecified', 'user', 'automation', 'manager', 'node');
+CREATE TYPE subject_type AS ENUM ('unspecified', 'user', 'automation', 'manager', 'node', 'workload');
 CREATE TYPE join_token_kind AS ENUM ('unspecified', 'node', 'manager');
 
 CREATE TABLE namespaces (

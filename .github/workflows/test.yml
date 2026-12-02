@@ -47,11 +47,45 @@ jobs:
           cache: true
           cache-dependency-path: go.sum
 
+      - name: Format
+        run: test -z "$(gofmt -l api client cmd internal)"
+
       - name: Vet
-        run: go vet ./...
+        run: go vet ./... && GOOS=darwin go vet ./...
 
       - name: Test
         run: go test ./... -count=1
 
+      - name: Vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
       - name: Check install scripts
         run: bash -n scripts/release/install.sh && bash -n scripts/release/uninstall.sh
+
+  # Generated Go code is committed; regenerating must not change it. The eBPF
+  # objects are left out: their bytes depend on the clang version.
+  generated:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Setup buf
+        uses: bufbuild/buf-action@v1
+        with:
+          setup_only: true
+
+      - name: Regenerate
+        run: |
+          buf generate
+          go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate
+
+      - name: Diff
+        run: git diff --exit-code
