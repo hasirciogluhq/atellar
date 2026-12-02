@@ -6,6 +6,8 @@
 **/.DS_Store
 docs
 scripts
+!scripts/node-entrypoint.sh
+.e2e
 dist
 *.md
 .env

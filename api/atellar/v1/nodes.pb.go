@@ -168,7 +168,10 @@ type NodeStatus struct {
 	// Public address the Manager reached with a UDP probe, so other nodes can
 	// dial it directly; empty behind NAT. May differ from every interface
 	// address (1:1 NAT as on AWS).
-	PublicIp      string `protobuf:"bytes,14,opt,name=public_ip,json=publicIp,proto3" json:"public_ip,omitempty"`
+	PublicIp string `protobuf:"bytes,14,opt,name=public_ip,json=publicIp,proto3" json:"public_ip,omitempty"`
+	// WireGuard endpoints (ip:port) the node's direct peers see it at: its NAT
+	// mappings, for hole punching from any cluster. Set by its Manager.
+	NatEndpoints  []string `protobuf:"bytes,15,rep,name=nat_endpoints,json=natEndpoints,proto3" json:"nat_endpoints,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -299,6 +302,13 @@ func (x *NodeStatus) GetPublicIp() string {
 		return x.PublicIp
 	}
 	return ""
+}
+
+func (x *NodeStatus) GetNatEndpoints() []string {
+	if x != nil {
+		return x.NatEndpoints
+	}
+	return nil
 }
 
 type NodeResources struct {
@@ -467,7 +477,7 @@ const file_atellar_v1_nodes_proto_rawDesc = "" +
 	"\x04meta\x18\x01 \x01(\v2\x10.atellar.v1.MetaR\x04meta\x12\x18\n" +
 	"\acluster\x18\x02 \x01(\tR\acluster\x12$\n" +
 	"\runschedulable\x18\x03 \x01(\bR\runschedulable\x12.\n" +
-	"\x06status\x18\x04 \x01(\v2\x16.atellar.v1.NodeStatusR\x06status\"\xbf\x04\n" +
+	"\x06status\x18\x04 \x01(\v2\x16.atellar.v1.NodeStatusR\x06status\"\xe4\x04\n" +
 	"\n" +
 	"NodeStatus\x12+\n" +
 	"\x05state\x18\x01 \x01(\x0e2\x15.atellar.v1.NodeStateR\x05state\x12\x1f\n" +
@@ -486,7 +496,8 @@ const file_atellar_v1_nodes_proto_rawDesc = "" +
 	"\ragent_version\x18\v \x01(\tR\fagentVersion\x12A\n" +
 	"\x0elast_heartbeat\x18\f \x01(\v2\x1a.google.protobuf.TimestampR\rlastHeartbeat\x12A\n" +
 	"\x0fruntime_classes\x18\r \x03(\x0e2\x18.atellar.v1.RuntimeClassR\x0eruntimeClasses\x12\x1b\n" +
-	"\tpublic_ip\x18\x0e \x01(\tR\bpublicIp\"e\n" +
+	"\tpublic_ip\x18\x0e \x01(\tR\bpublicIp\x12#\n" +
+	"\rnat_endpoints\x18\x0f \x03(\tR\fnatEndpoints\"e\n" +
 	"\rNodeResources\x12\x1d\n" +
 	"\n" +
 	"cpu_millis\x18\x01 \x01(\x03R\tcpuMillis\x12!\n" +

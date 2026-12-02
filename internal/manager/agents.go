@@ -218,13 +218,20 @@ func (m *Manager) nodeReport(ctx context.Context, conn *agentConn, r *v1.NodeSta
 	m.mu.Lock()
 	m.heartbeat[conn.node] = now
 	public := m.public[conn.node]
+	var nat []string
+	for k, ep := range m.observed {
+		if k[1] == conn.node && !slices.Contains(nat, ep.String()) {
+			nat = append(nat, ep.String())
+		}
+	}
 	m.mu.Unlock()
+	slices.Sort(nat)
 	_, err := m.nodeTable().Mutate(ctx, "", conn.node, func(n *v1.Node) bool {
 		old := n.GetStatus()
 		st := proto.Clone(r).(*v1.NodeStatus)
 		st.State, st.BackboneIp, st.Allocated, st.LastHeartbeat = old.GetState(), old.GetBackboneIp(), old.GetAllocated(), old.GetLastHeartbeat()
 		st.ObservedIp = addrString(conn.observed)
-		st.PublicIp = addrString(public)
+		st.PublicIp, st.NatEndpoints = addrString(public), nat
 		stale := now.Sub(old.GetLastHeartbeat().AsTime()) > heartbeatWrite
 		if !stale && proto.Equal(st, old) {
 			return false
@@ -301,8 +308,14 @@ func (m *Manager) peerHealth(node string, ph *v1.PeerHealth) {
 		if h.Up {
 			m.peerSeen[p.GetNode()] = now
 		}
-		if ep, err := netip.ParseAddrPort(p.GetObservedEndpoint()); err == nil && !slices.Contains(m.mapped[p.GetNode()], ep) {
-			m.mapped[p.GetNode()] = []netip.AddrPort{ep}
+		// Agents report it for direct WireGuard paths only; without one the
+		// old observation is stale.
+		ep, err := netip.ParseAddrPort(p.GetObservedEndpoint())
+		if old, ok := m.observed[key]; err != nil && ok {
+			delete(m.observed, key)
+			changed = true
+		} else if err == nil && old != ep {
+			m.observed[key] = ep
 			changed = true
 		}
 		for _, r := range p.GetReachable() {

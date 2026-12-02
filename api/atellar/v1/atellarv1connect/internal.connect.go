@@ -48,6 +48,18 @@ const (
 	// HubServiceIssueCertificateProcedure is the fully-qualified name of the HubService's
 	// IssueCertificate RPC.
 	HubServiceIssueCertificateProcedure = "/atellar.v1.HubService/IssueCertificate"
+	// HubServiceAcquireAcmeLeaseProcedure is the fully-qualified name of the HubService's
+	// AcquireAcmeLease RPC.
+	HubServiceAcquireAcmeLeaseProcedure = "/atellar.v1.HubService/AcquireAcmeLease"
+	// HubServicePutAcmeChallengeProcedure is the fully-qualified name of the HubService's
+	// PutAcmeChallenge RPC.
+	HubServicePutAcmeChallengeProcedure = "/atellar.v1.HubService/PutAcmeChallenge"
+	// HubServiceDeleteAcmeChallengeProcedure is the fully-qualified name of the HubService's
+	// DeleteAcmeChallenge RPC.
+	HubServiceDeleteAcmeChallengeProcedure = "/atellar.v1.HubService/DeleteAcmeChallenge"
+	// HubServicePutCertificateProcedure is the fully-qualified name of the HubService's PutCertificate
+	// RPC.
+	HubServicePutCertificateProcedure = "/atellar.v1.HubService/PutCertificate"
 	// HubServiceSyncProcedure is the fully-qualified name of the HubService's Sync RPC.
 	HubServiceSyncProcedure = "/atellar.v1.HubService/Sync"
 	// ManagerServiceRegisterNodeProcedure is the fully-qualified name of the ManagerService's
@@ -73,6 +85,15 @@ type HubServiceClient interface {
 	RenewNode(context.Context, *connect.Request[v1.RenewNodeRequest]) (*connect.Response[v1.RenewNodeResponse], error)
 	AllocateBlock(context.Context, *connect.Request[v1.AllocateBlockRequest]) (*connect.Response[v1.IPBlock], error)
 	IssueCertificate(context.Context, *connect.Request[v1.IssueCertificateRequest]) (*connect.Response[v1.IssueCertificateResponse], error)
+	// ACME for Ingress hosts. One ingress instance per host holds a global
+	// lease (renewed by calling again within its TTL) and runs the order.
+	// Challenges and certificates are stored in the system namespace, so the
+	// feeds carry them to every ingress instance in every cluster.
+	AcquireAcmeLease(context.Context, *connect.Request[v1.AcquireAcmeLeaseRequest]) (*connect.Response[v1.AcquireAcmeLeaseResponse], error)
+	PutAcmeChallenge(context.Context, *connect.Request[v1.AcmeChallenge]) (*connect.Response[v1.PutAcmeChallengeResponse], error)
+	DeleteAcmeChallenge(context.Context, *connect.Request[v1.DeleteAcmeChallengeRequest]) (*connect.Response[v1.DeleteAcmeChallengeResponse], error)
+	// Stores the certificate of an Ingress host and marks its Ingresses ready.
+	PutCertificate(context.Context, *connect.Request[v1.Certificate]) (*connect.Response[v1.PutCertificateResponse], error)
 	Sync(context.Context) *connect.BidiStreamForClient[v1.ManagerMessage, v1.HubUpdate]
 }
 
@@ -117,6 +138,30 @@ func NewHubServiceClient(httpClient connect.HTTPClient, baseURL string, opts ...
 			connect.WithSchema(hubServiceMethods.ByName("IssueCertificate")),
 			connect.WithClientOptions(opts...),
 		),
+		acquireAcmeLease: connect.NewClient[v1.AcquireAcmeLeaseRequest, v1.AcquireAcmeLeaseResponse](
+			httpClient,
+			baseURL+HubServiceAcquireAcmeLeaseProcedure,
+			connect.WithSchema(hubServiceMethods.ByName("AcquireAcmeLease")),
+			connect.WithClientOptions(opts...),
+		),
+		putAcmeChallenge: connect.NewClient[v1.AcmeChallenge, v1.PutAcmeChallengeResponse](
+			httpClient,
+			baseURL+HubServicePutAcmeChallengeProcedure,
+			connect.WithSchema(hubServiceMethods.ByName("PutAcmeChallenge")),
+			connect.WithClientOptions(opts...),
+		),
+		deleteAcmeChallenge: connect.NewClient[v1.DeleteAcmeChallengeRequest, v1.DeleteAcmeChallengeResponse](
+			httpClient,
+			baseURL+HubServiceDeleteAcmeChallengeProcedure,
+			connect.WithSchema(hubServiceMethods.ByName("DeleteAcmeChallenge")),
+			connect.WithClientOptions(opts...),
+		),
+		putCertificate: connect.NewClient[v1.Certificate, v1.PutCertificateResponse](
+			httpClient,
+			baseURL+HubServicePutCertificateProcedure,
+			connect.WithSchema(hubServiceMethods.ByName("PutCertificate")),
+			connect.WithClientOptions(opts...),
+		),
 		sync: connect.NewClient[v1.ManagerMessage, v1.HubUpdate](
 			httpClient,
 			baseURL+HubServiceSyncProcedure,
@@ -128,12 +173,16 @@ func NewHubServiceClient(httpClient connect.HTTPClient, baseURL string, opts ...
 
 // hubServiceClient implements HubServiceClient.
 type hubServiceClient struct {
-	registerManager  *connect.Client[v1.RegisterManagerRequest, v1.RegisterManagerResponse]
-	registerNode     *connect.Client[v1.RegisterNodeRequest, v1.RegisterNodeResponse]
-	renewNode        *connect.Client[v1.RenewNodeRequest, v1.RenewNodeResponse]
-	allocateBlock    *connect.Client[v1.AllocateBlockRequest, v1.IPBlock]
-	issueCertificate *connect.Client[v1.IssueCertificateRequest, v1.IssueCertificateResponse]
-	sync             *connect.Client[v1.ManagerMessage, v1.HubUpdate]
+	registerManager     *connect.Client[v1.RegisterManagerRequest, v1.RegisterManagerResponse]
+	registerNode        *connect.Client[v1.RegisterNodeRequest, v1.RegisterNodeResponse]
+	renewNode           *connect.Client[v1.RenewNodeRequest, v1.RenewNodeResponse]
+	allocateBlock       *connect.Client[v1.AllocateBlockRequest, v1.IPBlock]
+	issueCertificate    *connect.Client[v1.IssueCertificateRequest, v1.IssueCertificateResponse]
+	acquireAcmeLease    *connect.Client[v1.AcquireAcmeLeaseRequest, v1.AcquireAcmeLeaseResponse]
+	putAcmeChallenge    *connect.Client[v1.AcmeChallenge, v1.PutAcmeChallengeResponse]
+	deleteAcmeChallenge *connect.Client[v1.DeleteAcmeChallengeRequest, v1.DeleteAcmeChallengeResponse]
+	putCertificate      *connect.Client[v1.Certificate, v1.PutCertificateResponse]
+	sync                *connect.Client[v1.ManagerMessage, v1.HubUpdate]
 }
 
 // RegisterManager calls atellar.v1.HubService.RegisterManager.
@@ -161,6 +210,26 @@ func (c *hubServiceClient) IssueCertificate(ctx context.Context, req *connect.Re
 	return c.issueCertificate.CallUnary(ctx, req)
 }
 
+// AcquireAcmeLease calls atellar.v1.HubService.AcquireAcmeLease.
+func (c *hubServiceClient) AcquireAcmeLease(ctx context.Context, req *connect.Request[v1.AcquireAcmeLeaseRequest]) (*connect.Response[v1.AcquireAcmeLeaseResponse], error) {
+	return c.acquireAcmeLease.CallUnary(ctx, req)
+}
+
+// PutAcmeChallenge calls atellar.v1.HubService.PutAcmeChallenge.
+func (c *hubServiceClient) PutAcmeChallenge(ctx context.Context, req *connect.Request[v1.AcmeChallenge]) (*connect.Response[v1.PutAcmeChallengeResponse], error) {
+	return c.putAcmeChallenge.CallUnary(ctx, req)
+}
+
+// DeleteAcmeChallenge calls atellar.v1.HubService.DeleteAcmeChallenge.
+func (c *hubServiceClient) DeleteAcmeChallenge(ctx context.Context, req *connect.Request[v1.DeleteAcmeChallengeRequest]) (*connect.Response[v1.DeleteAcmeChallengeResponse], error) {
+	return c.deleteAcmeChallenge.CallUnary(ctx, req)
+}
+
+// PutCertificate calls atellar.v1.HubService.PutCertificate.
+func (c *hubServiceClient) PutCertificate(ctx context.Context, req *connect.Request[v1.Certificate]) (*connect.Response[v1.PutCertificateResponse], error) {
+	return c.putCertificate.CallUnary(ctx, req)
+}
+
 // Sync calls atellar.v1.HubService.Sync.
 func (c *hubServiceClient) Sync(ctx context.Context) *connect.BidiStreamForClient[v1.ManagerMessage, v1.HubUpdate] {
 	return c.sync.CallBidiStream(ctx)
@@ -176,6 +245,15 @@ type HubServiceHandler interface {
 	RenewNode(context.Context, *connect.Request[v1.RenewNodeRequest]) (*connect.Response[v1.RenewNodeResponse], error)
 	AllocateBlock(context.Context, *connect.Request[v1.AllocateBlockRequest]) (*connect.Response[v1.IPBlock], error)
 	IssueCertificate(context.Context, *connect.Request[v1.IssueCertificateRequest]) (*connect.Response[v1.IssueCertificateResponse], error)
+	// ACME for Ingress hosts. One ingress instance per host holds a global
+	// lease (renewed by calling again within its TTL) and runs the order.
+	// Challenges and certificates are stored in the system namespace, so the
+	// feeds carry them to every ingress instance in every cluster.
+	AcquireAcmeLease(context.Context, *connect.Request[v1.AcquireAcmeLeaseRequest]) (*connect.Response[v1.AcquireAcmeLeaseResponse], error)
+	PutAcmeChallenge(context.Context, *connect.Request[v1.AcmeChallenge]) (*connect.Response[v1.PutAcmeChallengeResponse], error)
+	DeleteAcmeChallenge(context.Context, *connect.Request[v1.DeleteAcmeChallengeRequest]) (*connect.Response[v1.DeleteAcmeChallengeResponse], error)
+	// Stores the certificate of an Ingress host and marks its Ingresses ready.
+	PutCertificate(context.Context, *connect.Request[v1.Certificate]) (*connect.Response[v1.PutCertificateResponse], error)
 	Sync(context.Context, *connect.BidiStream[v1.ManagerMessage, v1.HubUpdate]) error
 }
 
@@ -216,6 +294,30 @@ func NewHubServiceHandler(svc HubServiceHandler, opts ...connect.HandlerOption) 
 		connect.WithSchema(hubServiceMethods.ByName("IssueCertificate")),
 		connect.WithHandlerOptions(opts...),
 	)
+	hubServiceAcquireAcmeLeaseHandler := connect.NewUnaryHandler(
+		HubServiceAcquireAcmeLeaseProcedure,
+		svc.AcquireAcmeLease,
+		connect.WithSchema(hubServiceMethods.ByName("AcquireAcmeLease")),
+		connect.WithHandlerOptions(opts...),
+	)
+	hubServicePutAcmeChallengeHandler := connect.NewUnaryHandler(
+		HubServicePutAcmeChallengeProcedure,
+		svc.PutAcmeChallenge,
+		connect.WithSchema(hubServiceMethods.ByName("PutAcmeChallenge")),
+		connect.WithHandlerOptions(opts...),
+	)
+	hubServiceDeleteAcmeChallengeHandler := connect.NewUnaryHandler(
+		HubServiceDeleteAcmeChallengeProcedure,
+		svc.DeleteAcmeChallenge,
+		connect.WithSchema(hubServiceMethods.ByName("DeleteAcmeChallenge")),
+		connect.WithHandlerOptions(opts...),
+	)
+	hubServicePutCertificateHandler := connect.NewUnaryHandler(
+		HubServicePutCertificateProcedure,
+		svc.PutCertificate,
+		connect.WithSchema(hubServiceMethods.ByName("PutCertificate")),
+		connect.WithHandlerOptions(opts...),
+	)
 	hubServiceSyncHandler := connect.NewBidiStreamHandler(
 		HubServiceSyncProcedure,
 		svc.Sync,
@@ -234,6 +336,14 @@ func NewHubServiceHandler(svc HubServiceHandler, opts ...connect.HandlerOption) 
 			hubServiceAllocateBlockHandler.ServeHTTP(w, r)
 		case HubServiceIssueCertificateProcedure:
 			hubServiceIssueCertificateHandler.ServeHTTP(w, r)
+		case HubServiceAcquireAcmeLeaseProcedure:
+			hubServiceAcquireAcmeLeaseHandler.ServeHTTP(w, r)
+		case HubServicePutAcmeChallengeProcedure:
+			hubServicePutAcmeChallengeHandler.ServeHTTP(w, r)
+		case HubServiceDeleteAcmeChallengeProcedure:
+			hubServiceDeleteAcmeChallengeHandler.ServeHTTP(w, r)
+		case HubServicePutCertificateProcedure:
+			hubServicePutCertificateHandler.ServeHTTP(w, r)
 		case HubServiceSyncProcedure:
 			hubServiceSyncHandler.ServeHTTP(w, r)
 		default:
@@ -263,6 +373,22 @@ func (UnimplementedHubServiceHandler) AllocateBlock(context.Context, *connect.Re
 
 func (UnimplementedHubServiceHandler) IssueCertificate(context.Context, *connect.Request[v1.IssueCertificateRequest]) (*connect.Response[v1.IssueCertificateResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("atellar.v1.HubService.IssueCertificate is not implemented"))
+}
+
+func (UnimplementedHubServiceHandler) AcquireAcmeLease(context.Context, *connect.Request[v1.AcquireAcmeLeaseRequest]) (*connect.Response[v1.AcquireAcmeLeaseResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("atellar.v1.HubService.AcquireAcmeLease is not implemented"))
+}
+
+func (UnimplementedHubServiceHandler) PutAcmeChallenge(context.Context, *connect.Request[v1.AcmeChallenge]) (*connect.Response[v1.PutAcmeChallengeResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("atellar.v1.HubService.PutAcmeChallenge is not implemented"))
+}
+
+func (UnimplementedHubServiceHandler) DeleteAcmeChallenge(context.Context, *connect.Request[v1.DeleteAcmeChallengeRequest]) (*connect.Response[v1.DeleteAcmeChallengeResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("atellar.v1.HubService.DeleteAcmeChallenge is not implemented"))
+}
+
+func (UnimplementedHubServiceHandler) PutCertificate(context.Context, *connect.Request[v1.Certificate]) (*connect.Response[v1.PutCertificateResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("atellar.v1.HubService.PutCertificate is not implemented"))
 }
 
 func (UnimplementedHubServiceHandler) Sync(context.Context, *connect.BidiStream[v1.ManagerMessage, v1.HubUpdate]) error {

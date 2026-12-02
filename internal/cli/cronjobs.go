@@ -47,7 +47,9 @@ var cronJobsKind = &kind{
 			return cmd
 		},
 		func(e *env, k *kind) *cobra.Command { return suspendCmd(e, k, "suspend", "Stop creating jobs", true) },
-		func(e *env, k *kind) *cobra.Command { return suspendCmd(e, k, "resume", "Create jobs on schedule again", false) },
+		func(e *env, k *kind) *cobra.Command {
+			return suspendCmd(e, k, "resume", "Create jobs on schedule again", false)
+		},
 	},
 }
 

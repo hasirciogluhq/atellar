@@ -52,12 +52,16 @@ func (w *Workload) Subscribe(ctx context.Context, log *slog.Logger, kinds []stri
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		bidi := atellarv1connect.NewManagerServiceClient(client, "https://"+addr, bearer).Subscribe(ctx)
-		defer func() { _ = bidi.CloseRequest() }()
 		if err := bidi.Send(&v1.WorkloadMessage{Msg: &v1.WorkloadMessage_Subscribe{Subscribe: &v1.Subscribe{Kinds: kinds, Node: w.Node}}}); err != nil {
+			_ = bidi.CloseRequest()
 			return err
 		}
+		// The writer owns the request side and closes it when ctx ends: the
+		// HTTP/2 transport does not see a canceled ctx while it waits for
+		// request data, so Receive would block forever.
 		go func() {
 			defer cancel()
+			defer func() { _ = bidi.CloseRequest() }()
 			for {
 				select {
 				case <-ctx.Done():

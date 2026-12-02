@@ -72,6 +72,28 @@ message IssueCertificateResponse {
   string cert_pem = 1;
 }
 
+message AcquireAcmeLeaseRequest {
+  // HTTP Ingress host to obtain a certificate for.
+  string host = 1;
+  // Ingress node of the calling Manager's cluster that runs the order; the
+  // lease holder is "<cluster>/<node>".
+  string node = 2;
+}
+
+message AcquireAcmeLeaseResponse {
+  bool granted = 1;
+}
+
+message PutAcmeChallengeResponse {}
+
+message DeleteAcmeChallengeRequest {
+  string token = 1;
+}
+
+message DeleteAcmeChallengeResponse {}
+
+message PutCertificateResponse {}
+
 // LogRequest asks the node running a container for its log; answered with LogData.
 message LogRequest {
   string id = 1;
@@ -175,20 +197,33 @@ service HubService {
   rpc RenewNode(RenewNodeRequest) returns (RenewNodeResponse);
   rpc AllocateBlock(AllocateBlockRequest) returns (IPBlock);
   rpc IssueCertificate(IssueCertificateRequest) returns (IssueCertificateResponse);
+  // ACME for Ingress hosts. One ingress instance per host holds a global
+  // lease (renewed by calling again within its TTL) and runs the order.
+  // Challenges and certificates are stored in the system namespace, so the
+  // feeds carry them to every ingress instance in every cluster.
+  rpc AcquireAcmeLease(AcquireAcmeLeaseRequest) returns (AcquireAcmeLeaseResponse);
+  rpc PutAcmeChallenge(AcmeChallenge) returns (PutAcmeChallengeResponse);
+  rpc DeleteAcmeChallenge(DeleteAcmeChallengeRequest) returns (DeleteAcmeChallengeResponse);
+  // Stores the certificate of an Ingress host and marks its Ingresses ready.
+  rpc PutCertificate(Certificate) returns (PutCertificateResponse);
   rpc Sync(stream ManagerMessage) returns (stream HubUpdate);
 }
 
 message WorkloadMessage {
   oneof msg {
-    // First message: resource kinds wanted (dns_record, ingress_route, ...).
+    // First message: resource kinds wanted (dns_records, ingress_routes, ...).
     Subscribe subscribe = 1;
     // Ingress: CSR for the tunnel client certificate.
     string csr_pem = 2;
     // Ingress: certificate obtained through ACME, stored as a Secret.
     Certificate certificate = 3;
+    // Ingress: publishes a challenge to every ingress instance.
     AcmeChallenge acme_challenge = 4;
-    // Ingress: ACME lease for a host; granted leases come back as `lease`.
+    // Ingress: ACME lease for a host, sent again to renew it; only granted
+    // leases come back as `lease`.
     string acquire_lease = 5;
+    // Ingress: token of a challenge to remove.
+    string delete_acme_challenge = 6;
   }
 }
 

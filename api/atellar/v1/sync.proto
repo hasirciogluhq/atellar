@@ -184,16 +184,20 @@ message IngressBackend {
   bool local = 5;
 }
 
+// Certificate is the TLS certificate (chain) and key of an Ingress host.
 message Certificate {
   string host = 1;
   string cert_pem = 2;
   string key_pem = 3;
 }
 
+// AcmeChallenge is a pending ACME challenge for host. HTTP-01 is answered
+// with key_authorization at /.well-known/acme-challenge/<token>; TLS-ALPN-01
+// challenges also carry the self-signed challenge certificate served for
+// host to clients offering acme-tls/1.
 message AcmeChallenge {
   string token = 1;
   string key_authorization = 2;
-  // TLS-ALPN-01: host the challenge certificate is for.
   string host = 3;
   string cert_pem = 4;
   string key_pem = 5;

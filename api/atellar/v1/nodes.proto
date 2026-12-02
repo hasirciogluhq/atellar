@@ -48,6 +48,9 @@ message NodeStatus {
   // dial it directly; empty behind NAT. May differ from every interface
   // address (1:1 NAT as on AWS).
   string public_ip = 14;
+  // WireGuard endpoints (ip:port) the node's direct peers see it at: its NAT
+  // mappings, for hole punching from any cluster. Set by its Manager.
+  repeated string nat_endpoints = 15;
 }
 
 message NodeResources {

@@ -1,4 +1,37 @@
-# AWS e2e topology
+# Test topologies
+
+`topology.ts` defines the nodes of the CLAUDE.md test topology once; `local.ts` builds it as Docker
+containers on this machine, `aws.ts` as spot instances.
+
+## Local
+
+`local.ts` runs the whole topology in containers, labeled `atellar-e2e=local` and named
+`atl-e2e-*`; `down` removes only those. Local files (host CLI, its config, the image tarball) live
+in `.e2e/local/` (gitignored).
+
+```sh
+bun tools/ts/local.ts up                  # build images, Postgres, Hub, 3 Managers, NATs, 6 workers
+bun test scripts/ts/local.test.ts         # end-to-end checks (setup is idempotent, rerun freely)
+bun tools/ts/local.ts status              # clusters and nodes
+bun tools/ts/local.ts exec c1-w2 'wg show'
+bun tools/ts/local.ts logs c2-w2          # agent log
+bun tools/ts/local.ts nat nat-b symmetric # force relaying (back: cone)
+bun tools/ts/local.ts down
+```
+
+- Networks: `public` 10.91.0.0/24 (every public address, Hub and Managers, internet through
+  Docker), `seg-a` 10.91.1.0/24 and `seg-b` 10.91.2.0/24 (internal, no route out). The Hub listens
+  on 127.0.0.1:7440 too, for the host CLI.
+- Workers are privileged containers from the Dockerfile's `node` stage (containerd, runc, the
+  agent). `/var/lib/containerd` is a volume, since overlay snapshots fail on the container's own
+  overlay. The system image for the DNS and ingress DaemonSets is imported into each worker's
+  containerd, so no registry is needed.
+- NATs are Alpine containers with iptables MASQUERADE. Like a home router they drop unsolicited
+  UDP to themselves before conntrack confirms it; otherwise a hole punch packet that arrives first
+  takes the port the other side's mapping needs.
+- Cluster c1's Manager uses Postgres, c2 and c3 the memory store.
+
+## AWS
 
 `aws.ts` builds the CLAUDE.md test topology on AWS (us-east-1, arm64 spot instances) and tears it
 down again. It only needs Bun and an authenticated `aws` CLI. Local files (key, ssh config, state,
@@ -23,7 +56,7 @@ Scripts in `scripts/ts` read node addresses from `.e2e/aws/state.json` and can u
 Safety: every resource carries `Project=atellar-e2e`; `down` selects only by that tag and re-reads
 the tag of each resource right before deleting it.
 
-## Nodes
+### Nodes
 
 | node   | role                    | cluster | segment | public IP | egress       | relay |
 |--------|-------------------------|---------|---------|-----------|--------------|-------|
@@ -48,7 +81,7 @@ Paths this exercises:
 Ports open on public IPs are in `topology.ts` (`PUBLIC_PORTS`): UDP 51820-51999 (WireGuard and
 relay ports), TCP 80/443 (ingress), TCP 7440-7449 (Hub and Managers), SSH from the operator only.
 
-## How segments and NAT are modeled
+### How segments and NAT are modeled
 
 All subnets of one VPC route to each other, so isolation is done with security groups:
 
@@ -72,7 +105,7 @@ All subnets of one VPC route to each other, so isolation is done with security g
 `up` ends with a check: NATed workers egress with their NAT's public IP, and every worker can ping
 another worker's private addresses only inside a shared segment.
 
-## Images
+### Images
 
 - **Alpine** (latest official `alpine-3.*-aarch64-uefi-tiny` AMI) is the template: containerd, runc,
   gVisor `runsc`, Docker (enabled on the system VM only), wireguard-tools, nftables, iptables,
@@ -84,7 +117,7 @@ another worker's private addresses only inside a shared segment.
   Linux 2: AL2's systemd 219 runs cgroup v1, so the cgroup v2 socket hooks the plan relies on
   could not be tested there, and AL2 is past end of support. Use a public worker (e.g. `c3-w2`).
 
-## Cost
+### Cost
 
 About **$0.065/h** for the full topology in the cheapest zone (picked at `up` from current spot
 prices): system t4g.small ~$0.006, 6 x t4g.micro ~$0.015, 2 x t4g.nano ~$0.003, 7 public IPv4 x

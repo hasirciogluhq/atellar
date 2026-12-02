@@ -21,7 +21,6 @@ func (m *Manager) syncHub(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	bidi := m.hub.Sync(ctx)
-	defer func() { _ = bidi.CloseRequest() }()
 	m.mu.Lock()
 	m.mirror.Reset()
 	m.mu.Unlock()
@@ -45,6 +44,10 @@ func (m *Manager) syncHub(ctx context.Context) error {
 	}()
 	go func() {
 		defer cancel()
+		// The writer owns the request side and closes it when ctx ends: the
+		// HTTP/2 transport does not see a canceled ctx while it waits for
+		// request data, so Receive would block forever.
+		defer func() { _ = bidi.CloseRequest() }()
 		report := &v1.ManagerMessage{Msg: &v1.ManagerMessage_Report{Report: &v1.ClusterReport{Version: version.Version}}}
 		if bidi.Send(report) != nil {
 			return

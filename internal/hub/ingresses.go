@@ -20,11 +20,17 @@ func (h *Hub) ingresses() kindAPI[v1.Ingress, *v1.Ingress, v1.CreateIngressReque
 		event:      func(t v1.EventType, o *v1.Ingress) *v1.IngressEvent { return &v1.IngressEvent{Type: t, Object: o} },
 		prepare: func(ctx context.Context, i *v1.Ingress) error {
 			i.Status = nil
-			return h.validateIngress(ctx, i)
+			if err := h.validateIngress(ctx, i); err != nil {
+				return err
+			}
+			return h.setCertificateReady(ctx, i)
 		},
 		update: func(ctx context.Context, old, req *v1.Ingress) (*v1.Ingress, error) {
 			req.Status = old.Status
-			return req, h.validateIngress(ctx, req)
+			if err := h.validateIngress(ctx, req); err != nil {
+				return nil, err
+			}
+			return req, h.setCertificateReady(ctx, req)
 		},
 	}
 }

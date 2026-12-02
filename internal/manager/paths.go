@@ -2,16 +2,19 @@ package manager
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"maps"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
 	v1 "github.com/hasirciogluhq/atellar/api/atellar/v1"
 	"github.com/hasirciogluhq/atellar/internal/manager/topology"
+	"github.com/hasirciogluhq/atellar/internal/network/backbone"
 	"github.com/hasirciogluhq/atellar/internal/network/datapath"
 	"github.com/hasirciogluhq/atellar/internal/store"
 )
@@ -19,22 +22,10 @@ import (
 const (
 	probeEvery   = 15 * time.Second
 	probeTimeout = 2 * time.Second
-	// ProbeMagic starts every probe; agents echo such packets unchanged.
-	ProbeMagic = "ATLP"
 	// Node labels with a meaning.
 	LabelRelay   = "atellar.io/relay"
 	LabelIngress = "atellar.io/ingress"
 )
-
-// domainID is the routing domain of a namespace: one shared domain for
-// every Default namespace, and the namespace ID for a Private one (never
-// equal to DefaultDomain, which is the system namespace's own ID).
-func domainID(ns *v1.Namespace) uint32 {
-	if ns.GetNetworkType() == v1.NetworkType_NETWORK_TYPE_PRIVATE {
-		return ns.GetNamespaceId()
-	}
-	return datapath.DefaultDomain
-}
 
 // planPaths decides how every needed node pair talks.
 func (m *Manager) planPaths(st *state) {
@@ -44,7 +35,16 @@ func (m *Manager) planPaths(st *state) {
 	}
 	m.mu.Lock()
 	public := maps.Clone(m.public)
-	mapped := maps.Clone(m.mapped)
+	// NAT mappings of each node as its direct peers observed them: those
+	// reported here, and through its status those reported to its own
+	// Manager (added below), counted per observer.
+	mapped := map[string]map[netip.AddrPort]int{}
+	for k, ep := range m.observed {
+		if mapped[k[1]] == nil {
+			mapped[k[1]] = map[netip.AddrPort]int{}
+		}
+		mapped[k[1]][ep]++
+	}
 	in.Health = maps.Clone(m.health)
 	for k, a := range m.reach {
 		in.Reach = append(in.Reach, topology.Reach{From: k[0], To: k[1], Addr: a})
@@ -56,7 +56,7 @@ func (m *Manager) planPaths(st *state) {
 		s := n.GetStatus()
 		tn := topology.Node{
 			Name: n.GetMeta().GetName(), Cluster: n.GetCluster(), PublicKey: s.GetWireguardPublicKey(),
-			Public: pub, Mapped: mapped[n.GetMeta().GetName()], Relay: n.GetMeta().GetLabels()[LabelRelay] == "true",
+			Public: pub, Mapped: natEndpoints(mapped[n.GetMeta().GetName()], s.GetNatEndpoints()), Relay: n.GetMeta().GetLabels()[LabelRelay] == "true",
 		}
 		tn.BackboneIP, _ = netip.ParseAddr(s.GetBackboneIp())
 		tn.ObservedIP, _ = netip.ParseAddr(s.GetObservedIp())
@@ -103,7 +103,7 @@ func (m *Manager) crossPairs(st *state) [][2]string {
 		if domains[node] == nil {
 			domains[node] = map[uint32]bool{}
 		}
-		domains[node][domainID(ns)] = true
+		domains[node][datapath.DomainID(ns)] = true
 	}
 	for _, c := range st.containers {
 		if !c.GetSpec().GetHostNetwork() {
@@ -195,15 +195,15 @@ func probe(ctx context.Context, addr netip.Addr) bool {
 		return false
 	}
 	defer conn.Close()
-	msg := make([]byte, len(ProbeMagic)+8)
-	copy(msg, ProbeMagic)
-	_, _ = rand.Read(msg[len(ProbeMagic):])
+	msg := make([]byte, len(backbone.ProbeMagic)+8)
+	copy(msg, backbone.ProbeMagic)
+	_, _ = rand.Read(msg[len(backbone.ProbeMagic):])
 	deadline := time.Now().Add(probeTimeout)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
 	}
 	_ = conn.SetDeadline(deadline)
-	dst := net.UDPAddrFromAddrPort(netip.AddrPortFrom(addr, ProbePort))
+	dst := net.UDPAddrFromAddrPort(netip.AddrPortFrom(addr, backbone.ProbePort))
 	buf := make([]byte, 64)
 	for range 3 {
 		if _, err := conn.WriteToUDP(msg, dst); err != nil {
@@ -288,5 +288,25 @@ func (st *state) backends(cluster string, svc *v1.Service) []backend {
 			out = append(out, backend{e.GetNode(), e.GetIpv4(), e.GetIpv6(), false})
 		}
 	}
+	return out
+}
+
+// natEndpoints merges a node's NAT mappings seen here with those in its
+// status, the one most peers see first: a NAT that ran out of its port for
+// one destination maps others elsewhere.
+func natEndpoints(seen map[netip.AddrPort]int, status []string) []netip.AddrPort {
+	counts := maps.Clone(seen)
+	if counts == nil {
+		counts = map[netip.AddrPort]int{}
+	}
+	for _, e := range status {
+		if ep, err := netip.ParseAddrPort(e); err == nil {
+			counts[ep]++
+		}
+	}
+	out := slices.Collect(maps.Keys(counts))
+	slices.SortFunc(out, func(a, b netip.AddrPort) int {
+		return cmp.Or(counts[b]-counts[a], a.Compare(b))
+	})
 	return out
 }

@@ -3,8 +3,12 @@ package manager
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
 	"io"
 	"log/slog"
+	"math/big"
 	"net"
 	"net/netip"
 	"os"
@@ -222,4 +226,107 @@ func TestCluster(t *testing.T) {
 		_, err := ctrs.GetContainer(ctx, connect.NewRequest(&v1.GetRequest{Namespace: "web", Name: placed.GetMeta().GetName()}))
 		return !onNode && connect.CodeOf(err) == connect.CodeNotFound
 	})
+
+	testIngressWorkload(ctx, t, client, hubURL, mgrURL, admin, creds)
+}
+
+// testIngressWorkload subscribes as the ingress workload: it gets the
+// routes, takes the ACME lease of a host (another holder is refused), and
+// its challenge and certificate come back through its feed.
+func testIngressWorkload(ctx context.Context, t *testing.T, client connect.HTTPClient, hubURL, mgrURL string, admin connect.ClientOption, creds *Credentials) {
+	const host = "shop.example.com"
+	ings := atellarv1connect.NewIngressServiceClient(client, hubURL, admin)
+	if _, err := ings.CreateIngress(ctx, connect.NewRequest(&v1.CreateIngressRequest{Ingress: &v1.Ingress{
+		Meta: &v1.Meta{Name: "site", Namespace: "web"}, Host: host, Service: "api", ServicePort: 80,
+	}})); err != nil {
+		t.Fatal(err)
+	}
+	token := auth.WorkloadToken(creds.ClusterKey, "ingress", "eu", time.Now())
+	bidi := atellarv1connect.NewManagerServiceClient(client, mgrURL, connect.WithInterceptors(auth.Bearer(func() string { return token }))).Subscribe(ctx)
+	if err := bidi.Send(&v1.WorkloadMessage{Msg: &v1.WorkloadMessage_Subscribe{Subscribe: &v1.Subscribe{
+		Kinds: []string{"ingress_routes", "certificates", "acme_challenges"}, Node: "n1",
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	mirror := stream.NewMirror()
+	leases := make(chan string, 4)
+	go func() {
+		for {
+			u, err := bidi.Receive()
+			if err != nil {
+				return
+			}
+			if l := u.GetLease(); l != "" {
+				leases <- l
+			}
+			mu.Lock()
+			mirror.Apply(u.GetChanges())
+			mu.Unlock()
+		}
+	}()
+	find := func(match func(proto.Message) bool) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, r := range mirror.Items() {
+			if match(stream.Unwrap(r)) {
+				return true
+			}
+		}
+		return false
+	}
+	send := func(msg *v1.WorkloadMessage) {
+		t.Helper()
+		if err := bidi.Send(msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor(t, "ingress route", func() bool {
+		return find(func(m proto.Message) bool { r, ok := m.(*v1.IngressRoute); return ok && r.GetHost() == host })
+	})
+
+	send(&v1.WorkloadMessage{Msg: &v1.WorkloadMessage_AcquireLease{AcquireLease: host}})
+	select {
+	case l := <-leases:
+		if l != host {
+			t.Fatalf("lease for %q", l)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("lease not granted")
+	}
+	hubAPI := atellarv1connect.NewHubServiceClient(client, hubURL, connect.WithInterceptors(auth.Bearer(func() string { return creds.APIKey })))
+	for node, want := range map[string]bool{"n2": false, "n1": true} {
+		res, err := hubAPI.AcquireAcmeLease(ctx, connect.NewRequest(&v1.AcquireAcmeLeaseRequest{Host: host, Node: node}))
+		if err != nil || res.Msg.GetGranted() != want {
+			t.Fatalf("lease for %s: %v, %v; want granted=%v", node, res, err, want)
+		}
+	}
+
+	hasChallenge := func(m proto.Message) bool {
+		c, ok := m.(*v1.AcmeChallenge)
+		return ok && c.GetKeyAuthorization() == "tok.thumb"
+	}
+	send(&v1.WorkloadMessage{Msg: &v1.WorkloadMessage_AcmeChallenge{AcmeChallenge: &v1.AcmeChallenge{Token: "tok", KeyAuthorization: "tok.thumb", Host: host}}})
+	waitFor(t, "challenge in the feed", func() bool { return find(hasChallenge) })
+	send(&v1.WorkloadMessage{Msg: &v1.WorkloadMessage_DeleteAcmeChallenge{DeleteAcmeChallenge: "tok"}})
+	waitFor(t, "challenge removed", func() bool { return !find(hasChallenge) })
+
+	key, keyPEM, _ := pki.NewKey()
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{host}, NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	send(&v1.WorkloadMessage{Msg: &v1.WorkloadMessage_Certificate{Certificate: &v1.Certificate{Host: host, CertPem: certPEM, KeyPem: string(keyPEM)}}})
+	waitFor(t, "certificate in the feed", func() bool {
+		return find(func(m proto.Message) bool {
+			c, ok := m.(*v1.Certificate)
+			return ok && c.GetHost() == host && c.GetCertPem() == certPEM && c.GetKeyPem() == string(keyPEM)
+		})
+	})
+	ing, err := ings.GetIngress(ctx, connect.NewRequest(&v1.GetRequest{Namespace: "web", Name: "site"}))
+	if err != nil || !ing.Msg.GetStatus().GetCertificateReady() {
+		t.Fatalf("ingress = %v, %v; want certificate_ready", ing, err)
+	}
 }

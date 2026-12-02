@@ -35,9 +35,6 @@ import (
 const (
 	leaseName = "manager"
 	leaseTTL  = 15 * time.Second
-	// ProbePort is the UDP echo port of every agent: underlay probes between
-	// nodes and the Manager's check whether a node is publicly reachable.
-	ProbePort = 7474
 )
 
 // Config of one Manager replica.
@@ -78,11 +75,13 @@ type Manager struct {
 	peerSeen  map[string]time.Time
 	health    map[[2]string]topology.Health
 	reach     map[[2]string]netip.Addr
-	mapped    map[string][]netip.AddrPort
-	public    map[string]netip.Addr
-	planner   topology.Planner
-	plan      topology.Output
-	pools     map[poolKey]*ipam.Allocator
+	// observed is the WireGuard endpoint of a node (second) as one of
+	// its direct peers (first) sees it: its NAT mapping.
+	observed map[[2]string]netip.AddrPort
+	public   map[string]netip.Addr
+	planner  topology.Planner
+	plan     topology.Output
+	pools    map[poolKey]*ipam.Allocator
 
 	// up is this cluster's state streamed to the Hub; hubOut carries the
 	// other messages to it.
@@ -110,7 +109,7 @@ func New(cfg Config, s store.Store, log *slog.Logger) (*Manager, error) {
 		cfg: cfg, store: s, log: log.With("cluster", creds.Cluster), now: time.Now, creds: creds,
 		mirror: stream.NewMirror(), agents: map[string]*agentConn{}, workloads: map[*workloadConn]struct{}{},
 		logRoutes: map[string]string{}, heartbeat: map[string]time.Time{}, peerSeen: map[string]time.Time{},
-		health: map[[2]string]topology.Health{}, reach: map[[2]string]netip.Addr{}, mapped: map[string][]netip.AddrPort{},
+		health: map[[2]string]topology.Health{}, reach: map[[2]string]netip.Addr{}, observed: map[[2]string]netip.AddrPort{},
 		public: map[string]netip.Addr{}, pools: map[poolKey]*ipam.Allocator{},
 		up: stream.NewFeed(), hubOut: make(chan *v1.ManagerMessage, 256), kick: make(chan struct{}, 1),
 		started: time.Now(), upReady: make(chan struct{}),

@@ -568,6 +568,257 @@ func (x *IssueCertificateResponse) GetCertPem() string {
 	return ""
 }
 
+type AcquireAcmeLeaseRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// HTTP Ingress host to obtain a certificate for.
+	Host string `protobuf:"bytes,1,opt,name=host,proto3" json:"host,omitempty"`
+	// Ingress node of the calling Manager's cluster that runs the order; the
+	// lease holder is "<cluster>/<node>".
+	Node          string `protobuf:"bytes,2,opt,name=node,proto3" json:"node,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AcquireAcmeLeaseRequest) Reset() {
+	*x = AcquireAcmeLeaseRequest{}
+	mi := &file_atellar_v1_internal_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AcquireAcmeLeaseRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AcquireAcmeLeaseRequest) ProtoMessage() {}
+
+func (x *AcquireAcmeLeaseRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_atellar_v1_internal_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AcquireAcmeLeaseRequest.ProtoReflect.Descriptor instead.
+func (*AcquireAcmeLeaseRequest) Descriptor() ([]byte, []int) {
+	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *AcquireAcmeLeaseRequest) GetHost() string {
+	if x != nil {
+		return x.Host
+	}
+	return ""
+}
+
+func (x *AcquireAcmeLeaseRequest) GetNode() string {
+	if x != nil {
+		return x.Node
+	}
+	return ""
+}
+
+type AcquireAcmeLeaseResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Granted       bool                   `protobuf:"varint,1,opt,name=granted,proto3" json:"granted,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AcquireAcmeLeaseResponse) Reset() {
+	*x = AcquireAcmeLeaseResponse{}
+	mi := &file_atellar_v1_internal_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AcquireAcmeLeaseResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AcquireAcmeLeaseResponse) ProtoMessage() {}
+
+func (x *AcquireAcmeLeaseResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_atellar_v1_internal_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AcquireAcmeLeaseResponse.ProtoReflect.Descriptor instead.
+func (*AcquireAcmeLeaseResponse) Descriptor() ([]byte, []int) {
+	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *AcquireAcmeLeaseResponse) GetGranted() bool {
+	if x != nil {
+		return x.Granted
+	}
+	return false
+}
+
+type PutAcmeChallengeResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PutAcmeChallengeResponse) Reset() {
+	*x = PutAcmeChallengeResponse{}
+	mi := &file_atellar_v1_internal_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PutAcmeChallengeResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PutAcmeChallengeResponse) ProtoMessage() {}
+
+func (x *PutAcmeChallengeResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_atellar_v1_internal_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PutAcmeChallengeResponse.ProtoReflect.Descriptor instead.
+func (*PutAcmeChallengeResponse) Descriptor() ([]byte, []int) {
+	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{11}
+}
+
+type DeleteAcmeChallengeRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Token         string                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteAcmeChallengeRequest) Reset() {
+	*x = DeleteAcmeChallengeRequest{}
+	mi := &file_atellar_v1_internal_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteAcmeChallengeRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteAcmeChallengeRequest) ProtoMessage() {}
+
+func (x *DeleteAcmeChallengeRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_atellar_v1_internal_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteAcmeChallengeRequest.ProtoReflect.Descriptor instead.
+func (*DeleteAcmeChallengeRequest) Descriptor() ([]byte, []int) {
+	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *DeleteAcmeChallengeRequest) GetToken() string {
+	if x != nil {
+		return x.Token
+	}
+	return ""
+}
+
+type DeleteAcmeChallengeResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteAcmeChallengeResponse) Reset() {
+	*x = DeleteAcmeChallengeResponse{}
+	mi := &file_atellar_v1_internal_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteAcmeChallengeResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteAcmeChallengeResponse) ProtoMessage() {}
+
+func (x *DeleteAcmeChallengeResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_atellar_v1_internal_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteAcmeChallengeResponse.ProtoReflect.Descriptor instead.
+func (*DeleteAcmeChallengeResponse) Descriptor() ([]byte, []int) {
+	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{13}
+}
+
+type PutCertificateResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PutCertificateResponse) Reset() {
+	*x = PutCertificateResponse{}
+	mi := &file_atellar_v1_internal_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PutCertificateResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PutCertificateResponse) ProtoMessage() {}
+
+func (x *PutCertificateResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_atellar_v1_internal_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PutCertificateResponse.ProtoReflect.Descriptor instead.
+func (*PutCertificateResponse) Descriptor() ([]byte, []int) {
+	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{14}
+}
+
 // LogRequest asks the node running a container for its log; answered with LogData.
 type LogRequest struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
@@ -584,7 +835,7 @@ type LogRequest struct {
 
 func (x *LogRequest) Reset() {
 	*x = LogRequest{}
-	mi := &file_atellar_v1_internal_proto_msgTypes[9]
+	mi := &file_atellar_v1_internal_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -596,7 +847,7 @@ func (x *LogRequest) String() string {
 func (*LogRequest) ProtoMessage() {}
 
 func (x *LogRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_atellar_v1_internal_proto_msgTypes[9]
+	mi := &file_atellar_v1_internal_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -609,7 +860,7 @@ func (x *LogRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogRequest.ProtoReflect.Descriptor instead.
 func (*LogRequest) Descriptor() ([]byte, []int) {
-	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{9}
+	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *LogRequest) GetId() string {
@@ -667,7 +918,7 @@ type LogData struct {
 
 func (x *LogData) Reset() {
 	*x = LogData{}
-	mi := &file_atellar_v1_internal_proto_msgTypes[10]
+	mi := &file_atellar_v1_internal_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -679,7 +930,7 @@ func (x *LogData) String() string {
 func (*LogData) ProtoMessage() {}
 
 func (x *LogData) ProtoReflect() protoreflect.Message {
-	mi := &file_atellar_v1_internal_proto_msgTypes[10]
+	mi := &file_atellar_v1_internal_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -692,7 +943,7 @@ func (x *LogData) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogData.ProtoReflect.Descriptor instead.
 func (*LogData) Descriptor() ([]byte, []int) {
-	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{10}
+	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *LogData) GetId() string {
@@ -733,7 +984,7 @@ type PeerHealth struct {
 
 func (x *PeerHealth) Reset() {
 	*x = PeerHealth{}
-	mi := &file_atellar_v1_internal_proto_msgTypes[11]
+	mi := &file_atellar_v1_internal_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -745,7 +996,7 @@ func (x *PeerHealth) String() string {
 func (*PeerHealth) ProtoMessage() {}
 
 func (x *PeerHealth) ProtoReflect() protoreflect.Message {
-	mi := &file_atellar_v1_internal_proto_msgTypes[11]
+	mi := &file_atellar_v1_internal_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -758,7 +1009,7 @@ func (x *PeerHealth) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PeerHealth.ProtoReflect.Descriptor instead.
 func (*PeerHealth) Descriptor() ([]byte, []int) {
-	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{11}
+	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *PeerHealth) GetPeers() []*PeerState {
@@ -783,7 +1034,7 @@ type PeerState struct {
 
 func (x *PeerState) Reset() {
 	*x = PeerState{}
-	mi := &file_atellar_v1_internal_proto_msgTypes[12]
+	mi := &file_atellar_v1_internal_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -795,7 +1046,7 @@ func (x *PeerState) String() string {
 func (*PeerState) ProtoMessage() {}
 
 func (x *PeerState) ProtoReflect() protoreflect.Message {
-	mi := &file_atellar_v1_internal_proto_msgTypes[12]
+	mi := &file_atellar_v1_internal_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -808,7 +1059,7 @@ func (x *PeerState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PeerState.ProtoReflect.Descriptor instead.
 func (*PeerState) Descriptor() ([]byte, []int) {
-	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{12}
+	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *PeerState) GetNode() string {
@@ -855,7 +1106,7 @@ type FlowBatch struct {
 
 func (x *FlowBatch) Reset() {
 	*x = FlowBatch{}
-	mi := &file_atellar_v1_internal_proto_msgTypes[13]
+	mi := &file_atellar_v1_internal_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -867,7 +1118,7 @@ func (x *FlowBatch) String() string {
 func (*FlowBatch) ProtoMessage() {}
 
 func (x *FlowBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_atellar_v1_internal_proto_msgTypes[13]
+	mi := &file_atellar_v1_internal_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -880,7 +1131,7 @@ func (x *FlowBatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FlowBatch.ProtoReflect.Descriptor instead.
 func (*FlowBatch) Descriptor() ([]byte, []int) {
-	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{13}
+	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *FlowBatch) GetFlows() []*Flow {
@@ -900,7 +1151,7 @@ type ContainerGone struct {
 
 func (x *ContainerGone) Reset() {
 	*x = ContainerGone{}
-	mi := &file_atellar_v1_internal_proto_msgTypes[14]
+	mi := &file_atellar_v1_internal_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -912,7 +1163,7 @@ func (x *ContainerGone) String() string {
 func (*ContainerGone) ProtoMessage() {}
 
 func (x *ContainerGone) ProtoReflect() protoreflect.Message {
-	mi := &file_atellar_v1_internal_proto_msgTypes[14]
+	mi := &file_atellar_v1_internal_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -925,7 +1176,7 @@ func (x *ContainerGone) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ContainerGone.ProtoReflect.Descriptor instead.
 func (*ContainerGone) Descriptor() ([]byte, []int) {
-	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{14}
+	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *ContainerGone) GetNamespace() string {
@@ -958,7 +1209,7 @@ type AgentMessage struct {
 
 func (x *AgentMessage) Reset() {
 	*x = AgentMessage{}
-	mi := &file_atellar_v1_internal_proto_msgTypes[15]
+	mi := &file_atellar_v1_internal_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -970,7 +1221,7 @@ func (x *AgentMessage) String() string {
 func (*AgentMessage) ProtoMessage() {}
 
 func (x *AgentMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_atellar_v1_internal_proto_msgTypes[15]
+	mi := &file_atellar_v1_internal_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -983,7 +1234,7 @@ func (x *AgentMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentMessage.ProtoReflect.Descriptor instead.
 func (*AgentMessage) Descriptor() ([]byte, []int) {
-	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{15}
+	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *AgentMessage) GetMsg() isAgentMessage_Msg {
@@ -1090,7 +1341,7 @@ type AgentUpdate struct {
 
 func (x *AgentUpdate) Reset() {
 	*x = AgentUpdate{}
-	mi := &file_atellar_v1_internal_proto_msgTypes[16]
+	mi := &file_atellar_v1_internal_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1102,7 +1353,7 @@ func (x *AgentUpdate) String() string {
 func (*AgentUpdate) ProtoMessage() {}
 
 func (x *AgentUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_atellar_v1_internal_proto_msgTypes[16]
+	mi := &file_atellar_v1_internal_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1115,7 +1366,7 @@ func (x *AgentUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentUpdate.ProtoReflect.Descriptor instead.
 func (*AgentUpdate) Descriptor() ([]byte, []int) {
-	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{16}
+	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *AgentUpdate) GetMsg() isAgentUpdate_Msg {
@@ -1175,7 +1426,7 @@ type ManagerMessage struct {
 
 func (x *ManagerMessage) Reset() {
 	*x = ManagerMessage{}
-	mi := &file_atellar_v1_internal_proto_msgTypes[17]
+	mi := &file_atellar_v1_internal_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1187,7 +1438,7 @@ func (x *ManagerMessage) String() string {
 func (*ManagerMessage) ProtoMessage() {}
 
 func (x *ManagerMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_atellar_v1_internal_proto_msgTypes[17]
+	mi := &file_atellar_v1_internal_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1200,7 +1451,7 @@ func (x *ManagerMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ManagerMessage.ProtoReflect.Descriptor instead.
 func (*ManagerMessage) Descriptor() ([]byte, []int) {
-	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{17}
+	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *ManagerMessage) GetMsg() isManagerMessage_Msg {
@@ -1303,7 +1554,7 @@ type ClusterReport struct {
 
 func (x *ClusterReport) Reset() {
 	*x = ClusterReport{}
-	mi := &file_atellar_v1_internal_proto_msgTypes[18]
+	mi := &file_atellar_v1_internal_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1315,7 +1566,7 @@ func (x *ClusterReport) String() string {
 func (*ClusterReport) ProtoMessage() {}
 
 func (x *ClusterReport) ProtoReflect() protoreflect.Message {
-	mi := &file_atellar_v1_internal_proto_msgTypes[18]
+	mi := &file_atellar_v1_internal_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1328,7 +1579,7 @@ func (x *ClusterReport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClusterReport.ProtoReflect.Descriptor instead.
 func (*ClusterReport) Descriptor() ([]byte, []int) {
-	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{18}
+	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *ClusterReport) GetVersion() string {
@@ -1352,7 +1603,7 @@ type HubUpdate struct {
 
 func (x *HubUpdate) Reset() {
 	*x = HubUpdate{}
-	mi := &file_atellar_v1_internal_proto_msgTypes[19]
+	mi := &file_atellar_v1_internal_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1364,7 +1615,7 @@ func (x *HubUpdate) String() string {
 func (*HubUpdate) ProtoMessage() {}
 
 func (x *HubUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_atellar_v1_internal_proto_msgTypes[19]
+	mi := &file_atellar_v1_internal_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1377,7 +1628,7 @@ func (x *HubUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HubUpdate.ProtoReflect.Descriptor instead.
 func (*HubUpdate) Descriptor() ([]byte, []int) {
-	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{19}
+	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *HubUpdate) GetMsg() isHubUpdate_Msg {
@@ -1446,6 +1697,7 @@ type WorkloadMessage struct {
 	//	*WorkloadMessage_Certificate
 	//	*WorkloadMessage_AcmeChallenge
 	//	*WorkloadMessage_AcquireLease
+	//	*WorkloadMessage_DeleteAcmeChallenge
 	Msg           isWorkloadMessage_Msg `protobuf_oneof:"msg"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1453,7 +1705,7 @@ type WorkloadMessage struct {
 
 func (x *WorkloadMessage) Reset() {
 	*x = WorkloadMessage{}
-	mi := &file_atellar_v1_internal_proto_msgTypes[20]
+	mi := &file_atellar_v1_internal_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1465,7 +1717,7 @@ func (x *WorkloadMessage) String() string {
 func (*WorkloadMessage) ProtoMessage() {}
 
 func (x *WorkloadMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_atellar_v1_internal_proto_msgTypes[20]
+	mi := &file_atellar_v1_internal_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1478,7 +1730,7 @@ func (x *WorkloadMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkloadMessage.ProtoReflect.Descriptor instead.
 func (*WorkloadMessage) Descriptor() ([]byte, []int) {
-	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{20}
+	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *WorkloadMessage) GetMsg() isWorkloadMessage_Msg {
@@ -1533,12 +1785,21 @@ func (x *WorkloadMessage) GetAcquireLease() string {
 	return ""
 }
 
+func (x *WorkloadMessage) GetDeleteAcmeChallenge() string {
+	if x != nil {
+		if x, ok := x.Msg.(*WorkloadMessage_DeleteAcmeChallenge); ok {
+			return x.DeleteAcmeChallenge
+		}
+	}
+	return ""
+}
+
 type isWorkloadMessage_Msg interface {
 	isWorkloadMessage_Msg()
 }
 
 type WorkloadMessage_Subscribe struct {
-	// First message: resource kinds wanted (dns_record, ingress_route, ...).
+	// First message: resource kinds wanted (dns_records, ingress_routes, ...).
 	Subscribe *Subscribe `protobuf:"bytes,1,opt,name=subscribe,proto3,oneof"`
 }
 
@@ -1553,12 +1814,19 @@ type WorkloadMessage_Certificate struct {
 }
 
 type WorkloadMessage_AcmeChallenge struct {
+	// Ingress: publishes a challenge to every ingress instance.
 	AcmeChallenge *AcmeChallenge `protobuf:"bytes,4,opt,name=acme_challenge,json=acmeChallenge,proto3,oneof"`
 }
 
 type WorkloadMessage_AcquireLease struct {
-	// Ingress: ACME lease for a host; granted leases come back as `lease`.
+	// Ingress: ACME lease for a host, sent again to renew it; only granted
+	// leases come back as `lease`.
 	AcquireLease string `protobuf:"bytes,5,opt,name=acquire_lease,json=acquireLease,proto3,oneof"`
+}
+
+type WorkloadMessage_DeleteAcmeChallenge struct {
+	// Ingress: token of a challenge to remove.
+	DeleteAcmeChallenge string `protobuf:"bytes,6,opt,name=delete_acme_challenge,json=deleteAcmeChallenge,proto3,oneof"`
 }
 
 func (*WorkloadMessage_Subscribe) isWorkloadMessage_Msg() {}
@@ -1571,6 +1839,8 @@ func (*WorkloadMessage_AcmeChallenge) isWorkloadMessage_Msg() {}
 
 func (*WorkloadMessage_AcquireLease) isWorkloadMessage_Msg() {}
 
+func (*WorkloadMessage_DeleteAcmeChallenge) isWorkloadMessage_Msg() {}
+
 type Subscribe struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Kinds         []string               `protobuf:"bytes,1,rep,name=kinds,proto3" json:"kinds,omitempty"`
@@ -1581,7 +1851,7 @@ type Subscribe struct {
 
 func (x *Subscribe) Reset() {
 	*x = Subscribe{}
-	mi := &file_atellar_v1_internal_proto_msgTypes[21]
+	mi := &file_atellar_v1_internal_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1593,7 +1863,7 @@ func (x *Subscribe) String() string {
 func (*Subscribe) ProtoMessage() {}
 
 func (x *Subscribe) ProtoReflect() protoreflect.Message {
-	mi := &file_atellar_v1_internal_proto_msgTypes[21]
+	mi := &file_atellar_v1_internal_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1606,7 +1876,7 @@ func (x *Subscribe) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Subscribe.ProtoReflect.Descriptor instead.
 func (*Subscribe) Descriptor() ([]byte, []int) {
-	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{21}
+	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *Subscribe) GetKinds() []string {
@@ -1637,7 +1907,7 @@ type WorkloadUpdate struct {
 
 func (x *WorkloadUpdate) Reset() {
 	*x = WorkloadUpdate{}
-	mi := &file_atellar_v1_internal_proto_msgTypes[22]
+	mi := &file_atellar_v1_internal_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1649,7 +1919,7 @@ func (x *WorkloadUpdate) String() string {
 func (*WorkloadUpdate) ProtoMessage() {}
 
 func (x *WorkloadUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_atellar_v1_internal_proto_msgTypes[22]
+	mi := &file_atellar_v1_internal_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1662,7 +1932,7 @@ func (x *WorkloadUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkloadUpdate.ProtoReflect.Descriptor instead.
 func (*WorkloadUpdate) Descriptor() ([]byte, []int) {
-	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{22}
+	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *WorkloadUpdate) GetMsg() isWorkloadUpdate_Msg {
@@ -1767,7 +2037,17 @@ const file_atellar_v1_internal_proto_rawDesc = "" +
 	"\acsr_pem\x18\x01 \x01(\tR\x06csrPem\x12\x1a\n" +
 	"\bworkload\x18\x02 \x01(\tR\bworkload\"5\n" +
 	"\x18IssueCertificateResponse\x12\x19\n" +
-	"\bcert_pem\x18\x01 \x01(\tR\acertPem\"\x92\x01\n" +
+	"\bcert_pem\x18\x01 \x01(\tR\acertPem\"A\n" +
+	"\x17AcquireAcmeLeaseRequest\x12\x12\n" +
+	"\x04host\x18\x01 \x01(\tR\x04host\x12\x12\n" +
+	"\x04node\x18\x02 \x01(\tR\x04node\"4\n" +
+	"\x18AcquireAcmeLeaseResponse\x12\x18\n" +
+	"\agranted\x18\x01 \x01(\bR\agranted\"\x1a\n" +
+	"\x18PutAcmeChallengeResponse\"2\n" +
+	"\x1aDeleteAcmeChallengeRequest\x12\x14\n" +
+	"\x05token\x18\x01 \x01(\tR\x05token\"\x1d\n" +
+	"\x1bDeleteAcmeChallengeResponse\"\x18\n" +
+	"\x16PutCertificateResponse\"\x92\x01\n" +
 	"\n" +
 	"LogRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1c\n" +
@@ -1821,13 +2101,14 @@ const file_atellar_v1_internal_proto_rawDesc = "" +
 	"\achanges\x18\x01 \x01(\v2\x13.atellar.v1.ChangesH\x00R\achanges\x12*\n" +
 	"\x03log\x18\x02 \x01(\v2\x16.atellar.v1.LogRequestH\x00R\x03log\x12F\n" +
 	"\x10delete_container\x18\x03 \x01(\v2\x19.atellar.v1.ContainerGoneH\x00R\x0fdeleteContainerB\x05\n" +
-	"\x03msg\"\x92\x02\n" +
+	"\x03msg\"\xc8\x02\n" +
 	"\x0fWorkloadMessage\x125\n" +
 	"\tsubscribe\x18\x01 \x01(\v2\x15.atellar.v1.SubscribeH\x00R\tsubscribe\x12\x19\n" +
 	"\acsr_pem\x18\x02 \x01(\tH\x00R\x06csrPem\x12;\n" +
 	"\vcertificate\x18\x03 \x01(\v2\x17.atellar.v1.CertificateH\x00R\vcertificate\x12B\n" +
 	"\x0eacme_challenge\x18\x04 \x01(\v2\x19.atellar.v1.AcmeChallengeH\x00R\racmeChallenge\x12%\n" +
-	"\racquire_lease\x18\x05 \x01(\tH\x00R\facquireLeaseB\x05\n" +
+	"\racquire_lease\x18\x05 \x01(\tH\x00R\facquireLease\x124\n" +
+	"\x15delete_acme_challenge\x18\x06 \x01(\tH\x00R\x13deleteAcmeChallengeB\x05\n" +
 	"\x03msg\"5\n" +
 	"\tSubscribe\x12\x14\n" +
 	"\x05kinds\x18\x01 \x03(\tR\x05kinds\x12\x12\n" +
@@ -1836,14 +2117,18 @@ const file_atellar_v1_internal_proto_rawDesc = "" +
 	"\achanges\x18\x01 \x01(\v2\x13.atellar.v1.ChangesH\x00R\achanges\x12\x1b\n" +
 	"\bcert_pem\x18\x02 \x01(\tH\x00R\acertPem\x12\x16\n" +
 	"\x05lease\x18\x03 \x01(\tH\x00R\x05leaseB\x05\n" +
-	"\x03msg2\xeb\x03\n" +
+	"\x03msg2\xd6\x06\n" +
 	"\n" +
 	"HubService\x12Z\n" +
 	"\x0fRegisterManager\x12\".atellar.v1.RegisterManagerRequest\x1a#.atellar.v1.RegisterManagerResponse\x12Q\n" +
 	"\fRegisterNode\x12\x1f.atellar.v1.RegisterNodeRequest\x1a .atellar.v1.RegisterNodeResponse\x12H\n" +
 	"\tRenewNode\x12\x1c.atellar.v1.RenewNodeRequest\x1a\x1d.atellar.v1.RenewNodeResponse\x12F\n" +
 	"\rAllocateBlock\x12 .atellar.v1.AllocateBlockRequest\x1a\x13.atellar.v1.IPBlock\x12]\n" +
-	"\x10IssueCertificate\x12#.atellar.v1.IssueCertificateRequest\x1a$.atellar.v1.IssueCertificateResponse\x12=\n" +
+	"\x10IssueCertificate\x12#.atellar.v1.IssueCertificateRequest\x1a$.atellar.v1.IssueCertificateResponse\x12]\n" +
+	"\x10AcquireAcmeLease\x12#.atellar.v1.AcquireAcmeLeaseRequest\x1a$.atellar.v1.AcquireAcmeLeaseResponse\x12S\n" +
+	"\x10PutAcmeChallenge\x12\x19.atellar.v1.AcmeChallenge\x1a$.atellar.v1.PutAcmeChallengeResponse\x12f\n" +
+	"\x13DeleteAcmeChallenge\x12&.atellar.v1.DeleteAcmeChallengeRequest\x1a'.atellar.v1.DeleteAcmeChallengeResponse\x12M\n" +
+	"\x0ePutCertificate\x12\x17.atellar.v1.Certificate\x1a\".atellar.v1.PutCertificateResponse\x12=\n" +
 	"\x04Sync\x12\x1a.atellar.v1.ManagerMessage\x1a\x15.atellar.v1.HubUpdate(\x010\x012\xb6\x02\n" +
 	"\x0eManagerService\x12Q\n" +
 	"\fRegisterNode\x12\x1f.atellar.v1.RegisterNodeRequest\x1a .atellar.v1.RegisterNodeResponse\x12H\n" +
@@ -1863,86 +2148,100 @@ func file_atellar_v1_internal_proto_rawDescGZIP() []byte {
 	return file_atellar_v1_internal_proto_rawDescData
 }
 
-var file_atellar_v1_internal_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
+var file_atellar_v1_internal_proto_msgTypes = make([]protoimpl.MessageInfo, 30)
 var file_atellar_v1_internal_proto_goTypes = []any{
-	(*RegisterNodeRequest)(nil),      // 0: atellar.v1.RegisterNodeRequest
-	(*RegisterNodeResponse)(nil),     // 1: atellar.v1.RegisterNodeResponse
-	(*RenewNodeRequest)(nil),         // 2: atellar.v1.RenewNodeRequest
-	(*RenewNodeResponse)(nil),        // 3: atellar.v1.RenewNodeResponse
-	(*RegisterManagerRequest)(nil),   // 4: atellar.v1.RegisterManagerRequest
-	(*RegisterManagerResponse)(nil),  // 5: atellar.v1.RegisterManagerResponse
-	(*AllocateBlockRequest)(nil),     // 6: atellar.v1.AllocateBlockRequest
-	(*IssueCertificateRequest)(nil),  // 7: atellar.v1.IssueCertificateRequest
-	(*IssueCertificateResponse)(nil), // 8: atellar.v1.IssueCertificateResponse
-	(*LogRequest)(nil),               // 9: atellar.v1.LogRequest
-	(*LogData)(nil),                  // 10: atellar.v1.LogData
-	(*PeerHealth)(nil),               // 11: atellar.v1.PeerHealth
-	(*PeerState)(nil),                // 12: atellar.v1.PeerState
-	(*FlowBatch)(nil),                // 13: atellar.v1.FlowBatch
-	(*ContainerGone)(nil),            // 14: atellar.v1.ContainerGone
-	(*AgentMessage)(nil),             // 15: atellar.v1.AgentMessage
-	(*AgentUpdate)(nil),              // 16: atellar.v1.AgentUpdate
-	(*ManagerMessage)(nil),           // 17: atellar.v1.ManagerMessage
-	(*ClusterReport)(nil),            // 18: atellar.v1.ClusterReport
-	(*HubUpdate)(nil),                // 19: atellar.v1.HubUpdate
-	(*WorkloadMessage)(nil),          // 20: atellar.v1.WorkloadMessage
-	(*Subscribe)(nil),                // 21: atellar.v1.Subscribe
-	(*WorkloadUpdate)(nil),           // 22: atellar.v1.WorkloadUpdate
-	nil,                              // 23: atellar.v1.RegisterNodeRequest.LabelsEntry
-	(*LogLine)(nil),                  // 24: atellar.v1.LogLine
-	(*Flow)(nil),                     // 25: atellar.v1.Flow
-	(*Changes)(nil),                  // 26: atellar.v1.Changes
-	(*Event)(nil),                    // 27: atellar.v1.Event
-	(*Certificate)(nil),              // 28: atellar.v1.Certificate
-	(*AcmeChallenge)(nil),            // 29: atellar.v1.AcmeChallenge
-	(*IPBlock)(nil),                  // 30: atellar.v1.IPBlock
+	(*RegisterNodeRequest)(nil),         // 0: atellar.v1.RegisterNodeRequest
+	(*RegisterNodeResponse)(nil),        // 1: atellar.v1.RegisterNodeResponse
+	(*RenewNodeRequest)(nil),            // 2: atellar.v1.RenewNodeRequest
+	(*RenewNodeResponse)(nil),           // 3: atellar.v1.RenewNodeResponse
+	(*RegisterManagerRequest)(nil),      // 4: atellar.v1.RegisterManagerRequest
+	(*RegisterManagerResponse)(nil),     // 5: atellar.v1.RegisterManagerResponse
+	(*AllocateBlockRequest)(nil),        // 6: atellar.v1.AllocateBlockRequest
+	(*IssueCertificateRequest)(nil),     // 7: atellar.v1.IssueCertificateRequest
+	(*IssueCertificateResponse)(nil),    // 8: atellar.v1.IssueCertificateResponse
+	(*AcquireAcmeLeaseRequest)(nil),     // 9: atellar.v1.AcquireAcmeLeaseRequest
+	(*AcquireAcmeLeaseResponse)(nil),    // 10: atellar.v1.AcquireAcmeLeaseResponse
+	(*PutAcmeChallengeResponse)(nil),    // 11: atellar.v1.PutAcmeChallengeResponse
+	(*DeleteAcmeChallengeRequest)(nil),  // 12: atellar.v1.DeleteAcmeChallengeRequest
+	(*DeleteAcmeChallengeResponse)(nil), // 13: atellar.v1.DeleteAcmeChallengeResponse
+	(*PutCertificateResponse)(nil),      // 14: atellar.v1.PutCertificateResponse
+	(*LogRequest)(nil),                  // 15: atellar.v1.LogRequest
+	(*LogData)(nil),                     // 16: atellar.v1.LogData
+	(*PeerHealth)(nil),                  // 17: atellar.v1.PeerHealth
+	(*PeerState)(nil),                   // 18: atellar.v1.PeerState
+	(*FlowBatch)(nil),                   // 19: atellar.v1.FlowBatch
+	(*ContainerGone)(nil),               // 20: atellar.v1.ContainerGone
+	(*AgentMessage)(nil),                // 21: atellar.v1.AgentMessage
+	(*AgentUpdate)(nil),                 // 22: atellar.v1.AgentUpdate
+	(*ManagerMessage)(nil),              // 23: atellar.v1.ManagerMessage
+	(*ClusterReport)(nil),               // 24: atellar.v1.ClusterReport
+	(*HubUpdate)(nil),                   // 25: atellar.v1.HubUpdate
+	(*WorkloadMessage)(nil),             // 26: atellar.v1.WorkloadMessage
+	(*Subscribe)(nil),                   // 27: atellar.v1.Subscribe
+	(*WorkloadUpdate)(nil),              // 28: atellar.v1.WorkloadUpdate
+	nil,                                 // 29: atellar.v1.RegisterNodeRequest.LabelsEntry
+	(*LogLine)(nil),                     // 30: atellar.v1.LogLine
+	(*Flow)(nil),                        // 31: atellar.v1.Flow
+	(*Changes)(nil),                     // 32: atellar.v1.Changes
+	(*Event)(nil),                       // 33: atellar.v1.Event
+	(*Certificate)(nil),                 // 34: atellar.v1.Certificate
+	(*AcmeChallenge)(nil),               // 35: atellar.v1.AcmeChallenge
+	(*IPBlock)(nil),                     // 36: atellar.v1.IPBlock
 }
 var file_atellar_v1_internal_proto_depIdxs = []int32{
-	23, // 0: atellar.v1.RegisterNodeRequest.labels:type_name -> atellar.v1.RegisterNodeRequest.LabelsEntry
-	24, // 1: atellar.v1.LogData.lines:type_name -> atellar.v1.LogLine
-	12, // 2: atellar.v1.PeerHealth.peers:type_name -> atellar.v1.PeerState
-	25, // 3: atellar.v1.FlowBatch.flows:type_name -> atellar.v1.Flow
-	26, // 4: atellar.v1.AgentMessage.state:type_name -> atellar.v1.Changes
-	11, // 5: atellar.v1.AgentMessage.peer_health:type_name -> atellar.v1.PeerHealth
-	27, // 6: atellar.v1.AgentMessage.event:type_name -> atellar.v1.Event
-	13, // 7: atellar.v1.AgentMessage.flows:type_name -> atellar.v1.FlowBatch
-	10, // 8: atellar.v1.AgentMessage.log:type_name -> atellar.v1.LogData
-	26, // 9: atellar.v1.AgentUpdate.changes:type_name -> atellar.v1.Changes
-	9,  // 10: atellar.v1.AgentUpdate.log:type_name -> atellar.v1.LogRequest
-	18, // 11: atellar.v1.ManagerMessage.report:type_name -> atellar.v1.ClusterReport
-	26, // 12: atellar.v1.ManagerMessage.state:type_name -> atellar.v1.Changes
-	27, // 13: atellar.v1.ManagerMessage.event:type_name -> atellar.v1.Event
-	13, // 14: atellar.v1.ManagerMessage.flows:type_name -> atellar.v1.FlowBatch
-	10, // 15: atellar.v1.ManagerMessage.log:type_name -> atellar.v1.LogData
-	26, // 16: atellar.v1.HubUpdate.changes:type_name -> atellar.v1.Changes
-	9,  // 17: atellar.v1.HubUpdate.log:type_name -> atellar.v1.LogRequest
-	14, // 18: atellar.v1.HubUpdate.delete_container:type_name -> atellar.v1.ContainerGone
-	21, // 19: atellar.v1.WorkloadMessage.subscribe:type_name -> atellar.v1.Subscribe
-	28, // 20: atellar.v1.WorkloadMessage.certificate:type_name -> atellar.v1.Certificate
-	29, // 21: atellar.v1.WorkloadMessage.acme_challenge:type_name -> atellar.v1.AcmeChallenge
-	26, // 22: atellar.v1.WorkloadUpdate.changes:type_name -> atellar.v1.Changes
+	29, // 0: atellar.v1.RegisterNodeRequest.labels:type_name -> atellar.v1.RegisterNodeRequest.LabelsEntry
+	30, // 1: atellar.v1.LogData.lines:type_name -> atellar.v1.LogLine
+	18, // 2: atellar.v1.PeerHealth.peers:type_name -> atellar.v1.PeerState
+	31, // 3: atellar.v1.FlowBatch.flows:type_name -> atellar.v1.Flow
+	32, // 4: atellar.v1.AgentMessage.state:type_name -> atellar.v1.Changes
+	17, // 5: atellar.v1.AgentMessage.peer_health:type_name -> atellar.v1.PeerHealth
+	33, // 6: atellar.v1.AgentMessage.event:type_name -> atellar.v1.Event
+	19, // 7: atellar.v1.AgentMessage.flows:type_name -> atellar.v1.FlowBatch
+	16, // 8: atellar.v1.AgentMessage.log:type_name -> atellar.v1.LogData
+	32, // 9: atellar.v1.AgentUpdate.changes:type_name -> atellar.v1.Changes
+	15, // 10: atellar.v1.AgentUpdate.log:type_name -> atellar.v1.LogRequest
+	24, // 11: atellar.v1.ManagerMessage.report:type_name -> atellar.v1.ClusterReport
+	32, // 12: atellar.v1.ManagerMessage.state:type_name -> atellar.v1.Changes
+	33, // 13: atellar.v1.ManagerMessage.event:type_name -> atellar.v1.Event
+	19, // 14: atellar.v1.ManagerMessage.flows:type_name -> atellar.v1.FlowBatch
+	16, // 15: atellar.v1.ManagerMessage.log:type_name -> atellar.v1.LogData
+	32, // 16: atellar.v1.HubUpdate.changes:type_name -> atellar.v1.Changes
+	15, // 17: atellar.v1.HubUpdate.log:type_name -> atellar.v1.LogRequest
+	20, // 18: atellar.v1.HubUpdate.delete_container:type_name -> atellar.v1.ContainerGone
+	27, // 19: atellar.v1.WorkloadMessage.subscribe:type_name -> atellar.v1.Subscribe
+	34, // 20: atellar.v1.WorkloadMessage.certificate:type_name -> atellar.v1.Certificate
+	35, // 21: atellar.v1.WorkloadMessage.acme_challenge:type_name -> atellar.v1.AcmeChallenge
+	32, // 22: atellar.v1.WorkloadUpdate.changes:type_name -> atellar.v1.Changes
 	4,  // 23: atellar.v1.HubService.RegisterManager:input_type -> atellar.v1.RegisterManagerRequest
 	0,  // 24: atellar.v1.HubService.RegisterNode:input_type -> atellar.v1.RegisterNodeRequest
 	2,  // 25: atellar.v1.HubService.RenewNode:input_type -> atellar.v1.RenewNodeRequest
 	6,  // 26: atellar.v1.HubService.AllocateBlock:input_type -> atellar.v1.AllocateBlockRequest
 	7,  // 27: atellar.v1.HubService.IssueCertificate:input_type -> atellar.v1.IssueCertificateRequest
-	17, // 28: atellar.v1.HubService.Sync:input_type -> atellar.v1.ManagerMessage
-	0,  // 29: atellar.v1.ManagerService.RegisterNode:input_type -> atellar.v1.RegisterNodeRequest
-	2,  // 30: atellar.v1.ManagerService.RenewNode:input_type -> atellar.v1.RenewNodeRequest
-	15, // 31: atellar.v1.ManagerService.Sync:input_type -> atellar.v1.AgentMessage
-	20, // 32: atellar.v1.ManagerService.Subscribe:input_type -> atellar.v1.WorkloadMessage
-	5,  // 33: atellar.v1.HubService.RegisterManager:output_type -> atellar.v1.RegisterManagerResponse
-	1,  // 34: atellar.v1.HubService.RegisterNode:output_type -> atellar.v1.RegisterNodeResponse
-	3,  // 35: atellar.v1.HubService.RenewNode:output_type -> atellar.v1.RenewNodeResponse
-	30, // 36: atellar.v1.HubService.AllocateBlock:output_type -> atellar.v1.IPBlock
-	8,  // 37: atellar.v1.HubService.IssueCertificate:output_type -> atellar.v1.IssueCertificateResponse
-	19, // 38: atellar.v1.HubService.Sync:output_type -> atellar.v1.HubUpdate
-	1,  // 39: atellar.v1.ManagerService.RegisterNode:output_type -> atellar.v1.RegisterNodeResponse
-	3,  // 40: atellar.v1.ManagerService.RenewNode:output_type -> atellar.v1.RenewNodeResponse
-	16, // 41: atellar.v1.ManagerService.Sync:output_type -> atellar.v1.AgentUpdate
-	22, // 42: atellar.v1.ManagerService.Subscribe:output_type -> atellar.v1.WorkloadUpdate
-	33, // [33:43] is the sub-list for method output_type
-	23, // [23:33] is the sub-list for method input_type
+	9,  // 28: atellar.v1.HubService.AcquireAcmeLease:input_type -> atellar.v1.AcquireAcmeLeaseRequest
+	35, // 29: atellar.v1.HubService.PutAcmeChallenge:input_type -> atellar.v1.AcmeChallenge
+	12, // 30: atellar.v1.HubService.DeleteAcmeChallenge:input_type -> atellar.v1.DeleteAcmeChallengeRequest
+	34, // 31: atellar.v1.HubService.PutCertificate:input_type -> atellar.v1.Certificate
+	23, // 32: atellar.v1.HubService.Sync:input_type -> atellar.v1.ManagerMessage
+	0,  // 33: atellar.v1.ManagerService.RegisterNode:input_type -> atellar.v1.RegisterNodeRequest
+	2,  // 34: atellar.v1.ManagerService.RenewNode:input_type -> atellar.v1.RenewNodeRequest
+	21, // 35: atellar.v1.ManagerService.Sync:input_type -> atellar.v1.AgentMessage
+	26, // 36: atellar.v1.ManagerService.Subscribe:input_type -> atellar.v1.WorkloadMessage
+	5,  // 37: atellar.v1.HubService.RegisterManager:output_type -> atellar.v1.RegisterManagerResponse
+	1,  // 38: atellar.v1.HubService.RegisterNode:output_type -> atellar.v1.RegisterNodeResponse
+	3,  // 39: atellar.v1.HubService.RenewNode:output_type -> atellar.v1.RenewNodeResponse
+	36, // 40: atellar.v1.HubService.AllocateBlock:output_type -> atellar.v1.IPBlock
+	8,  // 41: atellar.v1.HubService.IssueCertificate:output_type -> atellar.v1.IssueCertificateResponse
+	10, // 42: atellar.v1.HubService.AcquireAcmeLease:output_type -> atellar.v1.AcquireAcmeLeaseResponse
+	11, // 43: atellar.v1.HubService.PutAcmeChallenge:output_type -> atellar.v1.PutAcmeChallengeResponse
+	13, // 44: atellar.v1.HubService.DeleteAcmeChallenge:output_type -> atellar.v1.DeleteAcmeChallengeResponse
+	14, // 45: atellar.v1.HubService.PutCertificate:output_type -> atellar.v1.PutCertificateResponse
+	25, // 46: atellar.v1.HubService.Sync:output_type -> atellar.v1.HubUpdate
+	1,  // 47: atellar.v1.ManagerService.RegisterNode:output_type -> atellar.v1.RegisterNodeResponse
+	3,  // 48: atellar.v1.ManagerService.RenewNode:output_type -> atellar.v1.RenewNodeResponse
+	22, // 49: atellar.v1.ManagerService.Sync:output_type -> atellar.v1.AgentUpdate
+	28, // 50: atellar.v1.ManagerService.Subscribe:output_type -> atellar.v1.WorkloadUpdate
+	37, // [37:51] is the sub-list for method output_type
+	23, // [23:37] is the sub-list for method input_type
 	23, // [23:23] is the sub-list for extension type_name
 	23, // [23:23] is the sub-list for extension extendee
 	0,  // [0:23] is the sub-list for field type_name
@@ -1957,37 +2256,38 @@ func file_atellar_v1_internal_proto_init() {
 	file_atellar_v1_events_proto_init()
 	file_atellar_v1_flows_proto_init()
 	file_atellar_v1_sync_proto_init()
-	file_atellar_v1_internal_proto_msgTypes[15].OneofWrappers = []any{
+	file_atellar_v1_internal_proto_msgTypes[21].OneofWrappers = []any{
 		(*AgentMessage_State)(nil),
 		(*AgentMessage_PeerHealth)(nil),
 		(*AgentMessage_Event)(nil),
 		(*AgentMessage_Flows)(nil),
 		(*AgentMessage_Log)(nil),
 	}
-	file_atellar_v1_internal_proto_msgTypes[16].OneofWrappers = []any{
+	file_atellar_v1_internal_proto_msgTypes[22].OneofWrappers = []any{
 		(*AgentUpdate_Changes)(nil),
 		(*AgentUpdate_Log)(nil),
 	}
-	file_atellar_v1_internal_proto_msgTypes[17].OneofWrappers = []any{
+	file_atellar_v1_internal_proto_msgTypes[23].OneofWrappers = []any{
 		(*ManagerMessage_Report)(nil),
 		(*ManagerMessage_State)(nil),
 		(*ManagerMessage_Event)(nil),
 		(*ManagerMessage_Flows)(nil),
 		(*ManagerMessage_Log)(nil),
 	}
-	file_atellar_v1_internal_proto_msgTypes[19].OneofWrappers = []any{
+	file_atellar_v1_internal_proto_msgTypes[25].OneofWrappers = []any{
 		(*HubUpdate_Changes)(nil),
 		(*HubUpdate_Log)(nil),
 		(*HubUpdate_DeleteContainer)(nil),
 	}
-	file_atellar_v1_internal_proto_msgTypes[20].OneofWrappers = []any{
+	file_atellar_v1_internal_proto_msgTypes[26].OneofWrappers = []any{
 		(*WorkloadMessage_Subscribe)(nil),
 		(*WorkloadMessage_CsrPem)(nil),
 		(*WorkloadMessage_Certificate)(nil),
 		(*WorkloadMessage_AcmeChallenge)(nil),
 		(*WorkloadMessage_AcquireLease)(nil),
+		(*WorkloadMessage_DeleteAcmeChallenge)(nil),
 	}
-	file_atellar_v1_internal_proto_msgTypes[22].OneofWrappers = []any{
+	file_atellar_v1_internal_proto_msgTypes[28].OneofWrappers = []any{
 		(*WorkloadUpdate_Changes)(nil),
 		(*WorkloadUpdate_CertPem)(nil),
 		(*WorkloadUpdate_Lease)(nil),
@@ -1998,7 +2298,7 @@ func file_atellar_v1_internal_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_atellar_v1_internal_proto_rawDesc), len(file_atellar_v1_internal_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   24,
+			NumMessages:   30,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

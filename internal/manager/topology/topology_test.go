@@ -187,6 +187,11 @@ func TestPaths(t *testing.T) {
 			want: map[string]string{"c1-w2--c2-w2": "WIREGUARD_RELAY c1-w1:51900"},
 		},
 		{
+			name: "one side's mapping alone cannot punch",
+			mod:  func(in *Input) { node(in, "c2-w2").Mapped = nil },
+			want: map[string]string{"c1-w2--c2-w2": "WIREGUARD_RELAY c1-w1:51900"},
+		},
+		{
 			name: "no relay: unreachable",
 			mod: func(in *Input) {
 				noMapped(in)

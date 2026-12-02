@@ -137,7 +137,7 @@ client ─► api        (client never imports internal/)
 
 - Roles never import each other. Something two roles need moves down into a shared package.
 - Shared packages never import roles or `cli`.
-- `internal/network/*` is node-side code: imported by `agent`, `dns`, `ingress`; the Manager imports only `network/policy` (the compiler is pure Go).
+- `internal/network/*` is node-side code: imported by `agent`, `dns`, `ingress`. The Manager imports `network/policy` (the compiler is pure Go) and only wire constants from `network/datapath` (`DefaultDomain`) and `network/backbone` (ports, probe magic), so both sides of the protocol share one definition.
 - `api/` imports nothing from this repo. `client/` imports only `api/`.
 - No import cycles are "solved" with interfaces in a third package; move the code instead.
 

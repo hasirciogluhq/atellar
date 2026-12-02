@@ -148,7 +148,12 @@ done`;
 // cone: plain MASQUERADE keeps the source port, so hole punching works.
 // symmetric: --random-fully picks a new port per destination, so hole punching fails and the
 // pair has to be relayed.
+// Like a home router's firewall, unsolicited UDP to the NAT itself is dropped before conntrack
+// confirms it; a confirmed entry would steal the port of the mapping a hole punch is about to
+// create (SSH to the NAT stays open).
 const natScript = (mode: string) => `sysctl -qw net.ipv4.ip_forward=1
+iptables -D INPUT ! -s ${VPC_CIDR} -p udp -m conntrack --ctstate NEW -j DROP 2>/dev/null || true
+iptables -A INPUT ! -s ${VPC_CIDR} -p udp -m conntrack --ctstate NEW -j DROP
 iptables -t nat -F POSTROUTING
 iptables -t nat -A POSTROUTING -s ${VPC_CIDR} ! -d ${VPC_CIDR} -j MASQUERADE${mode === "symmetric" ? " --random-fully" : ""}
 conntrack -F 2>/dev/null || true`;

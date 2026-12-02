@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"connectrpc.com/connect"
 	"context"
 	"fmt"
 	"io"
@@ -276,19 +277,26 @@ func (e *env) create(ctx context.Context, k *kind, req proto.Message) error {
 
 // update reads an object, changes it and writes it back; the server
 // rejects the write if someone else changed it in between.
+// update reads, changes and writes an object; a write that lost a race
+// with another writer (status updates are frequent) starts over.
 func update[T proto.Message](e *env, ctx context.Context, k *kind, ns, name string, change func(T) error) error {
-	obj, err := k.call(e, ctx, "Get"+k.singular, &v1.GetRequest{Namespace: ns, Name: name})
-	if err != nil {
-		return err
+	for {
+		obj, err := k.call(e, ctx, "Get"+k.singular, &v1.GetRequest{Namespace: ns, Name: name})
+		if err != nil {
+			return err
+		}
+		if err := change(obj.(T)); err != nil {
+			return err
+		}
+		res, err := k.call(e, ctx, "Update"+k.singular, obj)
+		if connect.CodeOf(err) == connect.CodeAborted {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		return e.print(k, res)
 	}
-	if err := change(obj.(T)); err != nil {
-		return err
-	}
-	res, err := k.call(e, ctx, "Update"+k.singular, obj)
-	if err != nil {
-		return err
-	}
-	return e.print(k, res)
 }
 
 func fmtInt[T ~int32 | ~int64 | ~uint32](v T) string { return strconv.FormatInt(int64(v), 10) }

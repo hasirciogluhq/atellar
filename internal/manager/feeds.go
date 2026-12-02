@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"strings"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -131,7 +132,7 @@ func (m *Manager) agentItems(st *state, node string) map[string]*v1.Resource {
 		}
 		put(stream.ObjectKey("namespaces", ns), ns)
 		if !c.GetSpec().GetHostNetwork() {
-			domains[domainID(ns)] = true
+			domains[datapath.DomainID(ns)] = true
 		}
 		put(stream.ObjectKey("containers", c), m.withWorkloadEnv(c, node, backbone[node]))
 		for _, ref := range refs(c.GetSpec()) {
@@ -156,10 +157,10 @@ func (m *Manager) agentItems(st *state, node string) map[string]*v1.Resource {
 	m.mu.Unlock()
 
 	route := func(ns *v1.Namespace, onNode string, ips ...string) {
-		if ns == nil || onNode == node || !domains[domainID(ns)] {
+		if ns == nil || onNode == node || !domains[datapath.DomainID(ns)] {
 			return
 		}
-		d := domainID(ns)
+		d := datapath.DomainID(ns)
 		for _, ip := range ips {
 			a, err := netip.ParseAddr(ip)
 			if err != nil {
@@ -180,13 +181,13 @@ func (m *Manager) agentItems(st *state, node string) map[string]*v1.Resource {
 
 	for _, svc := range st.v.services {
 		ns := st.v.namespaces[svc.GetMeta().GetNamespace()]
-		if ns == nil || svc.GetMode() != v1.ServiceMode_SERVICE_MODE_VIP || !domains[domainID(ns)] {
+		if ns == nil || svc.GetMode() != v1.ServiceMode_SERVICE_MODE_VIP || !domains[datapath.DomainID(ns)] {
 			continue
 		}
 		e := &v1.ServiceEntry{
 			Namespace: ns.GetMeta().GetName(), NamespaceId: ns.GetNamespaceId(), Name: svc.GetMeta().GetName(),
 			Mode: svc.GetMode(), Ipv4: svc.GetStatus().GetIpv4(), Ipv6: svc.GetStatus().GetIpv6(),
-			Ports: svc.GetPorts(), DomainId: domainID(ns),
+			Ports: svc.GetPorts(), DomainId: datapath.DomainID(ns),
 		}
 		for _, b := range st.backends(m.cluster(), svc) {
 			e.Backends = append(e.Backends, &v1.Backend{Ipv4: b.ipv4, Ipv6: b.ipv6, Local: b.local})
@@ -257,9 +258,11 @@ func (m *Manager) withWorkloadEnv(c *v1.Container, node, backbone string) *v1.Co
 
 // Workload feed kinds and the workload allowed to subscribe to each.
 var workloadKinds = map[string]string{
-	"namespaces":     "dns",
-	"dns_records":    "dns",
-	"ingress_routes": "ingress",
+	"namespaces":      "dns",
+	"dns_records":     "dns",
+	"ingress_routes":  "ingress",
+	"certificates":    "ingress",
+	"acme_challenges": "ingress",
 }
 
 // workloadItems is what a system workload subscribed to.
@@ -313,6 +316,25 @@ func (m *Manager) workloadItems(st *state, w *workloadConn) map[string]*v1.Resou
 			}
 			for name, r := range routes {
 				put(stream.Key("ingress_routes", name), r)
+			}
+		// The Hub keeps ACME state in the system namespace (see hub/acme.go):
+		// Secrets "tls-..." hold host certificates, Configs "acme-..."
+		// pending challenges.
+		case "certificates":
+			for _, s := range st.v.secrets {
+				if s.GetMeta().GetNamespace() == auth.SystemNamespace && strings.HasPrefix(s.GetMeta().GetName(), "tls-") {
+					d := s.GetData()
+					put(stream.ObjectKey("certificates", s), &v1.Certificate{Host: string(d["host"]), CertPem: string(d["cert.pem"]), KeyPem: string(d["key.pem"])})
+				}
+			}
+		case "acme_challenges":
+			for _, c := range st.v.configs {
+				if c.GetMeta().GetNamespace() == auth.SystemNamespace && strings.HasPrefix(c.GetMeta().GetName(), "acme-") {
+					d := c.GetData()
+					put(stream.ObjectKey("acme_challenges", c), &v1.AcmeChallenge{
+						Token: d["token"], KeyAuthorization: d["key_authorization"], Host: d["host"], CertPem: d["cert.pem"], KeyPem: d["key.pem"],
+					})
+				}
 			}
 		}
 	}

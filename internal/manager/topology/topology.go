@@ -11,11 +11,10 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "github.com/hasirciogluhq/atellar/api/atellar/v1"
+	"github.com/hasirciogluhq/atellar/internal/network/backbone"
 )
 
 const (
-	wgPort       = 51820
-	probePort    = 7474
 	relayPortMin = 51900
 	relayPortMax = 51999
 
@@ -208,7 +207,8 @@ func (p *Planner) choose(t *plan, path *v1.Path, next map[string]punch) v1.PathT
 	// only the owner decides.
 	sameCluster := b.Cluster == t.Cluster
 	public := a.Public.IsValid() || b.Public.IsValid()
-	mapped := len(a.Mapped)+len(b.Mapped) > 0
+	// Punching needs both NAT mappings: each side sends to the other's.
+	mapped := len(a.Mapped) > 0 && len(b.Mapped) > 0
 	relay := slices.ContainsFunc(t.Nodes, func(n Node) bool { return t.eligible(n.Name, path) })
 
 	feasible := map[v1.PathType]bool{
@@ -368,7 +368,7 @@ func (t *plan) peer(local, peer *Node, path *v1.Path) *v1.Peer {
 			(!local.Public.IsValid() || path.Type == v1.PathType_PATH_TYPE_WIREGUARD_RELAY),
 	}
 	for _, p := range peer.Underlay {
-		pr.Candidates = append(pr.Candidates, netip.AddrPortFrom(p.Addr(), probePort).String())
+		pr.Candidates = append(pr.Candidates, netip.AddrPortFrom(p.Addr(), backbone.ProbePort).String())
 	}
 	for _, m := range peer.Mapped {
 		pr.Candidates = append(pr.Candidates, m.String())
@@ -388,11 +388,11 @@ func (t *plan) peer(local, peer *Node, path *v1.Path) *v1.Peer {
 		pr.Endpoint = ip.String()
 	case v1.PathType_PATH_TYPE_WIREGUARD_UNDERLAY:
 		if ip := t.underlayIP(local, peer); ip.IsValid() {
-			pr.Endpoint = netip.AddrPortFrom(ip, wgPort).String()
+			pr.Endpoint = netip.AddrPortFrom(ip, backbone.WireGuardPort).String()
 		}
 	case v1.PathType_PATH_TYPE_WIREGUARD_DIRECT:
 		if peer.Public.IsValid() {
-			pr.Endpoint = netip.AddrPortFrom(peer.Public, wgPort).String()
+			pr.Endpoint = netip.AddrPortFrom(peer.Public, backbone.WireGuardPort).String()
 		} else if len(peer.Mapped) > 0 {
 			pr.Endpoint = peer.Mapped[0].String()
 		}

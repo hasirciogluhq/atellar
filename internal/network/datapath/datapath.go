@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 
 	"github.com/cilium/ebpf"
+
+	v1 "github.com/hasirciogluhq/atellar/api/atellar/v1"
 )
 
 //go:generate go tool bpf2go -cflags "-O2 -g -Wall -Werror -mcpu=v3" -target bpfel -no-global-types -type endpoint -type flow_record -type reason -type flow_kind container ../../../bpf/container.c -- -I../../../bpf/include
@@ -24,6 +26,16 @@ const mapsVersion = 1
 
 // DefaultDomain is the routing domain shared by all Default namespaces.
 const DefaultDomain = 1
+
+// DomainID is the routing domain of a namespace: DefaultDomain for every
+// Default namespace, the namespace ID for a Private one (never equal to
+// DefaultDomain, which is the system namespace's own ID).
+func DomainID(ns *v1.Namespace) uint32 {
+	if ns.GetNetworkType() == v1.NetworkType_NETWORK_TYPE_PRIVATE {
+		return ns.GetNamespaceId()
+	}
+	return DefaultDomain
+}
 
 // HostMAC is the MAC of every host veth and atl-tx device. Decapsulated
 // Default domain packets are addressed to it when they re-enter the stack.

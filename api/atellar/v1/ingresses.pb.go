@@ -86,7 +86,9 @@ type Ingress struct {
 	ServicePort int32  `protobuf:"varint,7,opt,name=service_port,json=servicePort,proto3" json:"service_port,omitempty"`
 	// TCP: send a PROXY protocol v2 header to the backend.
 	ProxyProtocol bool `protobuf:"varint,8,opt,name=proxy_protocol,json=proxyProtocol,proto3" json:"proxy_protocol,omitempty"`
-	// HTTP: per-request timeout, 0 = default (60s).
+	// HTTP: time the backend has to send the response headers, 0 = default
+	// (60s); bodies and upgraded connections (WebSocket) are not cut.
+	// TCP: idle timeout of a connection, 0 = default (1h).
 	TimeoutSeconds int32          `protobuf:"varint,9,opt,name=timeout_seconds,json=timeoutSeconds,proto3" json:"timeout_seconds,omitempty"`
 	Status         *IngressStatus `protobuf:"bytes,10,opt,name=status,proto3" json:"status,omitempty"`
 	unknownFields  protoimpl.UnknownFields

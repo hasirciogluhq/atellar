@@ -27,7 +27,9 @@ message Ingress {
   int32 service_port = 7;
   // TCP: send a PROXY protocol v2 header to the backend.
   bool proxy_protocol = 8;
-  // HTTP: per-request timeout, 0 = default (60s).
+  // HTTP: time the backend has to send the response headers, 0 = default
+  // (60s); bodies and upgraded connections (WebSocket) are not cut.
+  // TCP: idle timeout of a connection, 0 = default (1h).
   int32 timeout_seconds = 9;
   IngressStatus status = 10;
 }

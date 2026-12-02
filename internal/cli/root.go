@@ -45,7 +45,7 @@ func NewRoot(out io.Writer, h host.Host) *cobra.Command {
 	root.SetOut(out)
 	root.PersistentFlags().StringVar(&e.context, "context", os.Getenv("ATELLAR_CONTEXT"), "saved Hub to use (ATELLAR_CONTEXT)")
 	root.PersistentFlags().StringVarP(&e.output, "output", "o", "table", "output format: table or json")
-	root.AddCommand(e.hubCmd(), e.managerCmd(), e.dnsCmd(), e.versionCmd(), e.loginCmd(), e.contextsCmd(), e.whoamiCmd(), e.flowsCmd(), e.auditCmd())
+	root.AddCommand(e.hubCmd(), e.managerCmd(), e.agentCmd(), e.dnsCmd(), e.ingressCmd(), e.versionCmd(), e.loginCmd(), e.contextsCmd(), e.whoamiCmd(), e.flowsCmd(), e.auditCmd())
 	for _, k := range kinds {
 		root.AddCommand(e.kindCmd(k))
 	}

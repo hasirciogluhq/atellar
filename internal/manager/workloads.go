@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"connectrpc.com/connect"
 
@@ -25,7 +26,9 @@ type workloadConn struct {
 }
 
 // Subscribe serves a system workload: it names the kinds it needs first,
-// then gets a snapshot and changes, and may ask for its certificate.
+// then gets a snapshot and changes, and may ask for its certificate. The
+// ingress also runs ACME through it: leases, challenges and certificates
+// go to the Hub and come back to every ingress through the feeds.
 func (s managerService) Subscribe(ctx context.Context, bidi *connect.BidiStream[v1.WorkloadMessage, v1.WorkloadUpdate]) error {
 	m := s.m
 	p := auth.From(ctx)
@@ -73,6 +76,9 @@ func (s managerService) Subscribe(ctx context.Context, bidi *connect.BidiStream[
 			}
 			return err
 		}
+		if _, csr := msg.Msg.(*v1.WorkloadMessage_CsrPem); !csr && w.name != "ingress" {
+			return connect.NewError(connect.CodePermissionDenied, fmt.Errorf("%s may only request its certificate", w.name))
+		}
 		switch msg := msg.Msg.(type) {
 		case *v1.WorkloadMessage_CsrPem:
 			res, err := m.hub.IssueCertificate(ctx, connect.NewRequest(&v1.IssueCertificateRequest{CsrPem: msg.CsrPem, Workload: w.name}))
@@ -84,9 +90,50 @@ func (s managerService) Subscribe(ctx context.Context, bidi *connect.BidiStream[
 			case <-ctx.Done():
 				return nil
 			}
+		case *v1.WorkloadMessage_AcquireLease:
+			var granted bool
+			m.forwardACME(ctx, "acquire lease", func(ctx context.Context) error {
+				res, err := m.hub.AcquireAcmeLease(ctx, connect.NewRequest(&v1.AcquireAcmeLeaseRequest{Host: msg.AcquireLease, Node: sub.GetNode()}))
+				granted = err == nil && res.Msg.GetGranted()
+				return err
+			})
+			if !granted {
+				continue
+			}
+			select {
+			case w.out <- &v1.WorkloadUpdate{Msg: &v1.WorkloadUpdate_Lease{Lease: msg.AcquireLease}}:
+			case <-ctx.Done():
+				return nil
+			}
+		case *v1.WorkloadMessage_AcmeChallenge:
+			m.forwardACME(ctx, "put challenge", func(ctx context.Context) error {
+				_, err := m.hub.PutAcmeChallenge(ctx, connect.NewRequest(msg.AcmeChallenge))
+				return err
+			})
+		case *v1.WorkloadMessage_DeleteAcmeChallenge:
+			m.forwardACME(ctx, "delete challenge", func(ctx context.Context) error {
+				_, err := m.hub.DeleteAcmeChallenge(ctx, connect.NewRequest(&v1.DeleteAcmeChallengeRequest{Token: msg.DeleteAcmeChallenge}))
+				return err
+			})
+		case *v1.WorkloadMessage_Certificate:
+			m.forwardACME(ctx, "put certificate", func(ctx context.Context) error {
+				_, err := m.hub.PutCertificate(ctx, connect.NewRequest(msg.Certificate))
+				return err
+			})
 		default:
 			return connect.NewError(connect.CodeUnimplemented, fmt.Errorf("unsupported message %T", msg))
 		}
+	}
+}
+
+// forwardACME makes one ACME call of the ingress to the Hub. A failure
+// only logs: the ingress sees the outcome in its feed (or gets no lease)
+// and retries.
+func (m *Manager) forwardACME(ctx context.Context, what string, call func(context.Context) error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := call(ctx); err != nil {
+		m.log.Warn("ingress acme: "+what, "err", err)
 	}
 }
 

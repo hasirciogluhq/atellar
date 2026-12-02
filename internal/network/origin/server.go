@@ -102,7 +102,7 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "target is not on this node", http.StatusForbidden)
 		return
 	}
-	c, err := dial(r.Context(), route, netip.AddrPortFrom(t.IP, t.Port))
+	c, err := route.DialContext(r.Context(), "tcp", netip.AddrPortFrom(t.IP, t.Port).String())
 	if err != nil {
 		s.Log.Debug("origin: dial container", "namespace", t.NamespaceID, "addr", r.Host, "err", err)
 		http.Error(w, "container unreachable", http.StatusBadGateway)
@@ -145,12 +145,13 @@ func parseTarget(r *http.Request) (Target, error) {
 	return Target{NamespaceID: uint32(ns), IP: ap.Addr(), Port: ap.Port()}, nil
 }
 
-func dial(ctx context.Context, route Route, addr netip.AddrPort) (net.Conn, error) {
+// DialContext connects from the host into the route's domain.
+func (r Route) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 	d := net.Dialer{}
-	if route.VRF != "" {
-		d.Control = bindControl(route)
+	if r.VRF != "" {
+		d.Control = bindControl(r)
 	}
-	return d.DialContext(ctx, "tcp", addr.String())
+	return d.DialContext(ctx, network, addr)
 }
 
 // flushWriter sends every write to the client at once.

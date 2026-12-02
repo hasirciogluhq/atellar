@@ -41,8 +41,8 @@ var namespacesKind = &kind{
 		}
 		f := cmd.Flags()
 		f.StringVar(&typ, "type", "default", "network type: default (shared, policies apply) or private (own routing domain)")
-		f.StringSliceVar(&cidrs, "cidr", nil, "Private only: container CIDRs (default from the Hub)")
-		f.StringSliceVar(&serviceCIDRs, "service-cidr", nil, "Private only: service CIDRs")
+		f.StringSliceVar(&cidrs, "cidr", nil, "Private only, required: one IPv4 and one IPv6 container CIDR")
+		f.StringSliceVar(&serviceCIDRs, "service-cidr", nil, "Private only, required: one IPv4 and one IPv6 Service CIDR")
 		f.BoolVar(&egress, "egress", true, "allow internet egress")
 		f.StringVar(&runtime, "runtime-class", "", "runc or gvisor (default runc)")
 		f.StringSliceVar(&labels, "label", nil, "labels k=v")

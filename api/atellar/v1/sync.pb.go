@@ -1587,6 +1587,7 @@ func (x *IngressBackend) GetLocal() bool {
 	return false
 }
 
+// Certificate is the TLS certificate (chain) and key of an Ingress host.
 type Certificate struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Host          string                 `protobuf:"bytes,1,opt,name=host,proto3" json:"host,omitempty"`
@@ -1647,16 +1648,19 @@ func (x *Certificate) GetKeyPem() string {
 	return ""
 }
 
+// AcmeChallenge is a pending ACME challenge for host. HTTP-01 is answered
+// with key_authorization at /.well-known/acme-challenge/<token>; TLS-ALPN-01
+// challenges also carry the self-signed challenge certificate served for
+// host to clients offering acme-tls/1.
 type AcmeChallenge struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
 	Token            string                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
 	KeyAuthorization string                 `protobuf:"bytes,2,opt,name=key_authorization,json=keyAuthorization,proto3" json:"key_authorization,omitempty"`
-	// TLS-ALPN-01: host the challenge certificate is for.
-	Host          string `protobuf:"bytes,3,opt,name=host,proto3" json:"host,omitempty"`
-	CertPem       string `protobuf:"bytes,4,opt,name=cert_pem,json=certPem,proto3" json:"cert_pem,omitempty"`
-	KeyPem        string `protobuf:"bytes,5,opt,name=key_pem,json=keyPem,proto3" json:"key_pem,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Host             string                 `protobuf:"bytes,3,opt,name=host,proto3" json:"host,omitempty"`
+	CertPem          string                 `protobuf:"bytes,4,opt,name=cert_pem,json=certPem,proto3" json:"cert_pem,omitempty"`
+	KeyPem           string                 `protobuf:"bytes,5,opt,name=key_pem,json=keyPem,proto3" json:"key_pem,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *AcmeChallenge) Reset() {
