@@ -28,6 +28,7 @@ All of these files are mode 0600. Service logs go to the journal (systemd) or to
 | `--admin-token` | required | Bootstrap and break-glass credential, full access |
 | `--secret-key` | required | Base64 32-byte keys, comma-separated; the first encrypts, the others only decrypt |
 | `--listen` | `:7440` | API and Manager address |
+| `--advertise` | | `host:port` other Hubs reach this one on; required when several Hubs share the database |
 | `--san` | | Extra names or IPs in the Hub's certificate, comma-separated |
 | `--default-pool-v4`, `--default-pool-v6`, `--service-pool-v4`, `--service-pool-v6`, `--backbone-pool` | see [networking.md](networking.md#namespaces) | Address pools |
 | `--system-image` | `ghcr.io/hasirciogluhq/atellar:<hub version>` | Image of the `dns` and `ingress` DaemonSets |
@@ -37,6 +38,10 @@ All of these files are mode 0600. Service logs go to the journal (systemd) or to
   matters for other clients such as `curl`.
 - To rotate the secret key, put the new key first and keep the old one after it; on start every
   value under an old key is re-encrypted, after which the old key can be dropped.
+- Several Hubs can share one database behind a load balancer, all serving the API. Give each its
+  own `--advertise` and the same `--admin-token` and `--secret-key`. A Manager streams to one of
+  them; the others send it Manager messages and container logs through that Hub, and flow
+  watches gather the flows of every Hub.
 - On start the Hub creates the CA (once) and the `atellar-system` namespace if missing, and brings
   the built-in roles and the `dns` and `ingress` DaemonSets back to their built-in form.
 

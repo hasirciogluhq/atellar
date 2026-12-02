@@ -47,9 +47,9 @@ func (h *Hub) containers() kindAPI[v1.Container, *v1.Container, v1.CreateContain
 			return req, nil
 		},
 		// Deleting a workload's container makes its Manager replace it.
-		remove: func(_ context.Context, c *v1.Container) error {
+		remove: func(ctx context.Context, c *v1.Container) error {
 			if c.GetOwner() != "" {
-				h.sendToManager(c.GetStatus().GetCluster(), &v1.HubUpdate{Msg: &v1.HubUpdate_DeleteContainer{
+				h.deliver(ctx, c.GetStatus().GetCluster(), &v1.HubUpdate{Msg: &v1.HubUpdate_DeleteContainer{
 					DeleteContainer: &v1.ContainerGone{Namespace: c.GetMeta().GetNamespace(), Name: c.GetMeta().GetName()},
 				}})
 			}

@@ -7,6 +7,7 @@ import (
 	"connectrpc.com/connect"
 
 	v1 "github.com/hasirciogluhq/atellar/api/atellar/v1"
+	"github.com/hasirciogluhq/atellar/api/atellar/v1/atellarv1connect"
 	"github.com/hasirciogluhq/atellar/internal/auth"
 	"github.com/hasirciogluhq/atellar/internal/store"
 )
@@ -57,18 +58,47 @@ func (h *Hub) mountFlows(mux *http.ServeMux) {
 		}
 		sub := h.flows.Subscribe(func(f *v1.Flow) bool { return store.FlowMatches(f, req.Msg) })
 		defer sub.Cancel()
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		remote := make(chan *v1.Flow)
+		if req.Header().Get(forwardedHeader) == "" {
+			for _, addr := range h.peers(ctx) {
+				go h.peerFlows(ctx, addr, req, remote)
+			}
+		}
 		for {
+			var f *v1.Flow
 			select {
 			case <-ctx.Done():
 				return nil
-			case f, ok := <-sub.C():
+			case f = <-remote:
+			case local, ok := <-sub.C():
 				if !ok {
 					return connect.NewError(connect.CodeUnavailable, errSlow)
 				}
-				if err := s.Send(f); err != nil {
-					return err
-				}
+				f = local
+			}
+			if err := s.Send(f); err != nil {
+				return err
 			}
 		}
 	}, opts...))
+}
+
+// peerFlows passes on the flows the Managers of another Hub send, until ctx
+// ends or that Hub goes away (flows of Hubs started later are not watched).
+func (h *Hub) peerFlows(ctx context.Context, addr string, req *connect.Request[v1.FlowsRequest], out chan<- *v1.Flow) {
+	res, err := atellarv1connect.NewFlowServiceClient(h.peerClient(), "https://"+addr).WatchFlows(ctx, forward(req, req.Msg))
+	if err != nil {
+		h.log.Warn("watch flows of hub", "hub", addr, "err", err)
+		return
+	}
+	defer res.Close()
+	for res.Receive() {
+		select {
+		case out <- res.Msg():
+		case <-ctx.Done():
+			return
+		}
+	}
 }

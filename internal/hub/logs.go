@@ -9,6 +9,7 @@ import (
 	"connectrpc.com/connect"
 
 	v1 "github.com/hasirciogluhq/atellar/api/atellar/v1"
+	"github.com/hasirciogluhq/atellar/api/atellar/v1/atellarv1connect"
 	"github.com/hasirciogluhq/atellar/internal/auth"
 	"github.com/hasirciogluhq/atellar/internal/store"
 )
@@ -31,6 +32,12 @@ func (h *Hub) mountLogs(mux *http.ServeMux) {
 		if err != nil {
 			return storeErr(err)
 		}
+		cluster := c.GetStatus().GetCluster()
+		if !h.holds(cluster) && req.Header().Get(forwardedHeader) == "" {
+			if addr := h.holder(ctx, cluster); addr != "" {
+				return h.forwardLogs(ctx, addr, req, s)
+			}
+		}
 		id := store.NewID("log")
 		ch := make(chan *v1.LogData, 64)
 		h.mu.Lock()
@@ -41,7 +48,6 @@ func (h *Hub) mountLogs(mux *http.ServeMux) {
 			delete(h.logs, id)
 			h.mu.Unlock()
 		}()
-		cluster := c.GetStatus().GetCluster()
 		lr := &v1.LogRequest{Id: id, Namespace: m.GetNamespace(), Name: m.GetName(), Follow: m.GetFollow(), Tail: m.GetTail()}
 		if !h.sendToManager(cluster, &v1.HubUpdate{Msg: &v1.HubUpdate_Log{Log: lr}}) {
 			return connect.NewError(connect.CodeUnavailable, errors.New("the container's cluster is not connected"))
@@ -72,4 +78,20 @@ func (h *Hub) mountLogs(mux *http.ServeMux) {
 			}
 		}
 	}, h.handlerOptions()...))
+}
+
+// forwardLogs serves a logs call through the Hub holding the container's
+// cluster stream.
+func (h *Hub) forwardLogs(ctx context.Context, addr string, req *connect.Request[v1.LogsRequest], s *connect.ServerStream[v1.LogLine]) error {
+	res, err := atellarv1connect.NewContainerServiceClient(h.peerClient(), "https://"+addr).Logs(ctx, forward(req, req.Msg))
+	if err != nil {
+		return err
+	}
+	defer res.Close()
+	for res.Receive() {
+		if err := s.Send(res.Msg()); err != nil {
+			return err
+		}
+	}
+	return res.Err()
 }

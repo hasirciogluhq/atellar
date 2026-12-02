@@ -62,6 +62,8 @@ const (
 	HubServicePutCertificateProcedure = "/atellar.v1.HubService/PutCertificate"
 	// HubServiceSyncProcedure is the fully-qualified name of the HubService's Sync RPC.
 	HubServiceSyncProcedure = "/atellar.v1.HubService/Sync"
+	// HubServiceRelayProcedure is the fully-qualified name of the HubService's Relay RPC.
+	HubServiceRelayProcedure = "/atellar.v1.HubService/Relay"
 	// ManagerServiceRegisterNodeProcedure is the fully-qualified name of the ManagerService's
 	// RegisterNode RPC.
 	ManagerServiceRegisterNodeProcedure = "/atellar.v1.ManagerService/RegisterNode"
@@ -95,6 +97,9 @@ type HubServiceClient interface {
 	// Stores the certificate of an Ingress host and marks its Ingresses ready.
 	PutCertificate(context.Context, *connect.Request[v1.Certificate]) (*connect.Response[v1.PutCertificateResponse], error)
 	Sync(context.Context) *connect.BidiStreamForClient[v1.ManagerMessage, v1.HubUpdate]
+	// Hub to Hub: delivers a message to a cluster's Manager through the Hub
+	// holding its stream. Authenticated with the admin token all Hubs share.
+	Relay(context.Context, *connect.Request[v1.RelayRequest]) (*connect.Response[v1.RelayResponse], error)
 }
 
 // NewHubServiceClient constructs a client for the atellar.v1.HubService service. By default, it
@@ -168,6 +173,12 @@ func NewHubServiceClient(httpClient connect.HTTPClient, baseURL string, opts ...
 			connect.WithSchema(hubServiceMethods.ByName("Sync")),
 			connect.WithClientOptions(opts...),
 		),
+		relay: connect.NewClient[v1.RelayRequest, v1.RelayResponse](
+			httpClient,
+			baseURL+HubServiceRelayProcedure,
+			connect.WithSchema(hubServiceMethods.ByName("Relay")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -183,6 +194,7 @@ type hubServiceClient struct {
 	deleteAcmeChallenge *connect.Client[v1.DeleteAcmeChallengeRequest, v1.DeleteAcmeChallengeResponse]
 	putCertificate      *connect.Client[v1.Certificate, v1.PutCertificateResponse]
 	sync                *connect.Client[v1.ManagerMessage, v1.HubUpdate]
+	relay               *connect.Client[v1.RelayRequest, v1.RelayResponse]
 }
 
 // RegisterManager calls atellar.v1.HubService.RegisterManager.
@@ -235,6 +247,11 @@ func (c *hubServiceClient) Sync(ctx context.Context) *connect.BidiStreamForClien
 	return c.sync.CallBidiStream(ctx)
 }
 
+// Relay calls atellar.v1.HubService.Relay.
+func (c *hubServiceClient) Relay(ctx context.Context, req *connect.Request[v1.RelayRequest]) (*connect.Response[v1.RelayResponse], error) {
+	return c.relay.CallUnary(ctx, req)
+}
+
 // HubServiceHandler is an implementation of the atellar.v1.HubService service.
 type HubServiceHandler interface {
 	// Token-authenticated: turns a Manager join token into the cluster's credentials.
@@ -255,6 +272,9 @@ type HubServiceHandler interface {
 	// Stores the certificate of an Ingress host and marks its Ingresses ready.
 	PutCertificate(context.Context, *connect.Request[v1.Certificate]) (*connect.Response[v1.PutCertificateResponse], error)
 	Sync(context.Context, *connect.BidiStream[v1.ManagerMessage, v1.HubUpdate]) error
+	// Hub to Hub: delivers a message to a cluster's Manager through the Hub
+	// holding its stream. Authenticated with the admin token all Hubs share.
+	Relay(context.Context, *connect.Request[v1.RelayRequest]) (*connect.Response[v1.RelayResponse], error)
 }
 
 // NewHubServiceHandler builds an HTTP handler from the service implementation. It returns the path
@@ -324,6 +344,12 @@ func NewHubServiceHandler(svc HubServiceHandler, opts ...connect.HandlerOption) 
 		connect.WithSchema(hubServiceMethods.ByName("Sync")),
 		connect.WithHandlerOptions(opts...),
 	)
+	hubServiceRelayHandler := connect.NewUnaryHandler(
+		HubServiceRelayProcedure,
+		svc.Relay,
+		connect.WithSchema(hubServiceMethods.ByName("Relay")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/atellar.v1.HubService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case HubServiceRegisterManagerProcedure:
@@ -346,6 +372,8 @@ func NewHubServiceHandler(svc HubServiceHandler, opts ...connect.HandlerOption) 
 			hubServicePutCertificateHandler.ServeHTTP(w, r)
 		case HubServiceSyncProcedure:
 			hubServiceSyncHandler.ServeHTTP(w, r)
+		case HubServiceRelayProcedure:
+			hubServiceRelayHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -393,6 +421,10 @@ func (UnimplementedHubServiceHandler) PutCertificate(context.Context, *connect.R
 
 func (UnimplementedHubServiceHandler) Sync(context.Context, *connect.BidiStream[v1.ManagerMessage, v1.HubUpdate]) error {
 	return connect.NewError(connect.CodeUnimplemented, errors.New("atellar.v1.HubService.Sync is not implemented"))
+}
+
+func (UnimplementedHubServiceHandler) Relay(context.Context, *connect.Request[v1.RelayRequest]) (*connect.Response[v1.RelayResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("atellar.v1.HubService.Relay is not implemented"))
 }
 
 // ManagerServiceClient is a client for the atellar.v1.ManagerService service.

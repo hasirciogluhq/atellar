@@ -291,6 +291,7 @@ func (s hubService) Sync(ctx context.Context, bidi *connect.BidiStream[v1.Manage
 	}
 	h.managers[cluster] = conn
 	h.mu.Unlock()
+	h.hold(ctx, cluster)
 	defer func() {
 		h.mu.Lock()
 		current := h.managers[cluster] == conn
@@ -298,8 +299,8 @@ func (s hubService) Sync(ctx context.Context, bidi *connect.BidiStream[v1.Manage
 			delete(h.managers, cluster)
 		}
 		h.mu.Unlock()
-		if current {
-			h.setConnected(context.WithoutCancel(ctx), cluster, false, "")
+		if ctx := context.WithoutCancel(ctx); current && h.release(ctx, cluster) {
+			h.setConnected(ctx, cluster, false, "")
 		}
 	}()
 	if err := h.rebuild(ctx, conn); err != nil {
@@ -348,6 +349,13 @@ func (s hubService) Sync(ctx context.Context, bidi *connect.BidiStream[v1.Manage
 			h.log.Warn("manager message", "cluster", cluster, "err", err)
 		}
 	}
+}
+
+// holds reports whether this Hub holds the cluster's Manager stream.
+func (h *Hub) holds(cluster string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.managers[cluster] != nil
 }
 
 // sendToManager queues a message for a cluster's Manager; it is dropped

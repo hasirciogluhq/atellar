@@ -31,6 +31,7 @@ type hubFlags struct {
 func newHubFlags(f *pflag.FlagSet) *hubFlags {
 	h := &hubFlags{cfg: hub.DefaultConfig(), pools: map[*netip.Prefix]*string{}}
 	envFlag(f, &h.cfg.Listen, "listen", h.cfg.Listen, "listen address")
+	envFlag(f, &h.cfg.Advertise, "advertise", "", "host:port other Hubs sharing the database reach this one at; required for several Hubs, which also need the same admin token and secret keys")
 	envFlag(f, &h.dbURL, "database-url", "", "PostgreSQL URL")
 	envFlag(f, &h.cfg.AdminToken, "admin-token", "", "bootstrap admin token")
 	envFlag(f, &h.secretKeys, "secret-key", "", "secret encryption keys, base64, comma-separated")

@@ -31,12 +31,15 @@ type testHub struct {
 	client *http.Client
 }
 
-func newTestHub(t *testing.T) *testHub {
+func newTestHub(t *testing.T) *testHub { return newTestHubOn(t, memory.New()) }
+
+// newTestHubOn starts a Hub on s; Hubs started on the same store share it
+// like replicas sharing a database.
+func newTestHubOn(t *testing.T, s store.Store) *testHub {
 	t.Helper()
 	cfg := DefaultConfig()
 	cfg.AdminToken = adminToken
 	cfg.SecretKeys = [][]byte{bytes.Repeat([]byte{7}, 32)}
-	s := memory.New()
 	h, err := New(context.Background(), cfg, s, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
@@ -46,6 +49,7 @@ func newTestHub(t *testing.T) *testHub {
 	srv.TLS = pki.ServerConfig(h.cert, nil)
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
+	h.cfg.Advertise = srv.Listener.Addr().String()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go h.background(ctx)

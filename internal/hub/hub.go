@@ -41,6 +41,10 @@ type Config struct {
 	SANs []string
 	// Address pools.
 	DefaultPool4, DefaultPool6, ServicePool4, ServicePool6, BackbonePool netip.Prefix
+	// Advertise is the address (host:port) other Hubs sharing the database
+	// reach this one at; empty for a single Hub. Hubs sharing a database
+	// need the same AdminToken and SecretKeys.
+	Advertise string
 	// SystemImage runs the DNS and ingress DaemonSets.
 	SystemImage string
 	// ACME settings of the ingress: directory URL (empty: Let's Encrypt),
@@ -87,6 +91,9 @@ type Hub struct {
 	mu       sync.Mutex
 	managers map[string]*managerConn // by cluster
 	logs     map[string]chan *v1.LogData
+
+	peerOnce sync.Once
+	peerHTTP *http.Client
 }
 
 // New loads or creates the CA and seeds built-in objects.

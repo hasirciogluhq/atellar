@@ -1688,6 +1688,103 @@ func (*HubUpdate_Log) isHubUpdate_Msg() {}
 
 func (*HubUpdate_DeleteContainer) isHubUpdate_Msg() {}
 
+type RelayRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Cluster       string                 `protobuf:"bytes,1,opt,name=cluster,proto3" json:"cluster,omitempty"`
+	Update        *HubUpdate             `protobuf:"bytes,2,opt,name=update,proto3" json:"update,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RelayRequest) Reset() {
+	*x = RelayRequest{}
+	mi := &file_atellar_v1_internal_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RelayRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RelayRequest) ProtoMessage() {}
+
+func (x *RelayRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_atellar_v1_internal_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RelayRequest.ProtoReflect.Descriptor instead.
+func (*RelayRequest) Descriptor() ([]byte, []int) {
+	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *RelayRequest) GetCluster() string {
+	if x != nil {
+		return x.Cluster
+	}
+	return ""
+}
+
+func (x *RelayRequest) GetUpdate() *HubUpdate {
+	if x != nil {
+		return x.Update
+	}
+	return nil
+}
+
+type RelayResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// False when this Hub does not hold the cluster's Manager stream.
+	Delivered     bool `protobuf:"varint,1,opt,name=delivered,proto3" json:"delivered,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RelayResponse) Reset() {
+	*x = RelayResponse{}
+	mi := &file_atellar_v1_internal_proto_msgTypes[27]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RelayResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RelayResponse) ProtoMessage() {}
+
+func (x *RelayResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_atellar_v1_internal_proto_msgTypes[27]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RelayResponse.ProtoReflect.Descriptor instead.
+func (*RelayResponse) Descriptor() ([]byte, []int) {
+	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{27}
+}
+
+func (x *RelayResponse) GetDelivered() bool {
+	if x != nil {
+		return x.Delivered
+	}
+	return false
+}
+
 type WorkloadMessage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Msg:
@@ -1705,7 +1802,7 @@ type WorkloadMessage struct {
 
 func (x *WorkloadMessage) Reset() {
 	*x = WorkloadMessage{}
-	mi := &file_atellar_v1_internal_proto_msgTypes[26]
+	mi := &file_atellar_v1_internal_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1717,7 +1814,7 @@ func (x *WorkloadMessage) String() string {
 func (*WorkloadMessage) ProtoMessage() {}
 
 func (x *WorkloadMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_atellar_v1_internal_proto_msgTypes[26]
+	mi := &file_atellar_v1_internal_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1730,7 +1827,7 @@ func (x *WorkloadMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkloadMessage.ProtoReflect.Descriptor instead.
 func (*WorkloadMessage) Descriptor() ([]byte, []int) {
-	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{26}
+	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *WorkloadMessage) GetMsg() isWorkloadMessage_Msg {
@@ -1851,7 +1948,7 @@ type Subscribe struct {
 
 func (x *Subscribe) Reset() {
 	*x = Subscribe{}
-	mi := &file_atellar_v1_internal_proto_msgTypes[27]
+	mi := &file_atellar_v1_internal_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1863,7 +1960,7 @@ func (x *Subscribe) String() string {
 func (*Subscribe) ProtoMessage() {}
 
 func (x *Subscribe) ProtoReflect() protoreflect.Message {
-	mi := &file_atellar_v1_internal_proto_msgTypes[27]
+	mi := &file_atellar_v1_internal_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1876,7 +1973,7 @@ func (x *Subscribe) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Subscribe.ProtoReflect.Descriptor instead.
 func (*Subscribe) Descriptor() ([]byte, []int) {
-	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{27}
+	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *Subscribe) GetKinds() []string {
@@ -1907,7 +2004,7 @@ type WorkloadUpdate struct {
 
 func (x *WorkloadUpdate) Reset() {
 	*x = WorkloadUpdate{}
-	mi := &file_atellar_v1_internal_proto_msgTypes[28]
+	mi := &file_atellar_v1_internal_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1919,7 +2016,7 @@ func (x *WorkloadUpdate) String() string {
 func (*WorkloadUpdate) ProtoMessage() {}
 
 func (x *WorkloadUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_atellar_v1_internal_proto_msgTypes[28]
+	mi := &file_atellar_v1_internal_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1932,7 +2029,7 @@ func (x *WorkloadUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkloadUpdate.ProtoReflect.Descriptor instead.
 func (*WorkloadUpdate) Descriptor() ([]byte, []int) {
-	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{28}
+	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *WorkloadUpdate) GetMsg() isWorkloadUpdate_Msg {
@@ -2101,7 +2198,12 @@ const file_atellar_v1_internal_proto_rawDesc = "" +
 	"\achanges\x18\x01 \x01(\v2\x13.atellar.v1.ChangesH\x00R\achanges\x12*\n" +
 	"\x03log\x18\x02 \x01(\v2\x16.atellar.v1.LogRequestH\x00R\x03log\x12F\n" +
 	"\x10delete_container\x18\x03 \x01(\v2\x19.atellar.v1.ContainerGoneH\x00R\x0fdeleteContainerB\x05\n" +
-	"\x03msg\"\xc8\x02\n" +
+	"\x03msg\"W\n" +
+	"\fRelayRequest\x12\x18\n" +
+	"\acluster\x18\x01 \x01(\tR\acluster\x12-\n" +
+	"\x06update\x18\x02 \x01(\v2\x15.atellar.v1.HubUpdateR\x06update\"-\n" +
+	"\rRelayResponse\x12\x1c\n" +
+	"\tdelivered\x18\x01 \x01(\bR\tdelivered\"\xc8\x02\n" +
 	"\x0fWorkloadMessage\x125\n" +
 	"\tsubscribe\x18\x01 \x01(\v2\x15.atellar.v1.SubscribeH\x00R\tsubscribe\x12\x19\n" +
 	"\acsr_pem\x18\x02 \x01(\tH\x00R\x06csrPem\x12;\n" +
@@ -2117,7 +2219,7 @@ const file_atellar_v1_internal_proto_rawDesc = "" +
 	"\achanges\x18\x01 \x01(\v2\x13.atellar.v1.ChangesH\x00R\achanges\x12\x1b\n" +
 	"\bcert_pem\x18\x02 \x01(\tH\x00R\acertPem\x12\x16\n" +
 	"\x05lease\x18\x03 \x01(\tH\x00R\x05leaseB\x05\n" +
-	"\x03msg2\xd6\x06\n" +
+	"\x03msg2\x94\a\n" +
 	"\n" +
 	"HubService\x12Z\n" +
 	"\x0fRegisterManager\x12\".atellar.v1.RegisterManagerRequest\x1a#.atellar.v1.RegisterManagerResponse\x12Q\n" +
@@ -2129,7 +2231,8 @@ const file_atellar_v1_internal_proto_rawDesc = "" +
 	"\x10PutAcmeChallenge\x12\x19.atellar.v1.AcmeChallenge\x1a$.atellar.v1.PutAcmeChallengeResponse\x12f\n" +
 	"\x13DeleteAcmeChallenge\x12&.atellar.v1.DeleteAcmeChallengeRequest\x1a'.atellar.v1.DeleteAcmeChallengeResponse\x12M\n" +
 	"\x0ePutCertificate\x12\x17.atellar.v1.Certificate\x1a\".atellar.v1.PutCertificateResponse\x12=\n" +
-	"\x04Sync\x12\x1a.atellar.v1.ManagerMessage\x1a\x15.atellar.v1.HubUpdate(\x010\x012\xb6\x02\n" +
+	"\x04Sync\x12\x1a.atellar.v1.ManagerMessage\x1a\x15.atellar.v1.HubUpdate(\x010\x01\x12<\n" +
+	"\x05Relay\x12\x18.atellar.v1.RelayRequest\x1a\x19.atellar.v1.RelayResponse2\xb6\x02\n" +
 	"\x0eManagerService\x12Q\n" +
 	"\fRegisterNode\x12\x1f.atellar.v1.RegisterNodeRequest\x1a .atellar.v1.RegisterNodeResponse\x12H\n" +
 	"\tRenewNode\x12\x1c.atellar.v1.RenewNodeRequest\x1a\x1d.atellar.v1.RenewNodeResponse\x12=\n" +
@@ -2148,7 +2251,7 @@ func file_atellar_v1_internal_proto_rawDescGZIP() []byte {
 	return file_atellar_v1_internal_proto_rawDescData
 }
 
-var file_atellar_v1_internal_proto_msgTypes = make([]protoimpl.MessageInfo, 30)
+var file_atellar_v1_internal_proto_msgTypes = make([]protoimpl.MessageInfo, 32)
 var file_atellar_v1_internal_proto_goTypes = []any{
 	(*RegisterNodeRequest)(nil),         // 0: atellar.v1.RegisterNodeRequest
 	(*RegisterNodeResponse)(nil),        // 1: atellar.v1.RegisterNodeResponse
@@ -2176,75 +2279,80 @@ var file_atellar_v1_internal_proto_goTypes = []any{
 	(*ManagerMessage)(nil),              // 23: atellar.v1.ManagerMessage
 	(*ClusterReport)(nil),               // 24: atellar.v1.ClusterReport
 	(*HubUpdate)(nil),                   // 25: atellar.v1.HubUpdate
-	(*WorkloadMessage)(nil),             // 26: atellar.v1.WorkloadMessage
-	(*Subscribe)(nil),                   // 27: atellar.v1.Subscribe
-	(*WorkloadUpdate)(nil),              // 28: atellar.v1.WorkloadUpdate
-	nil,                                 // 29: atellar.v1.RegisterNodeRequest.LabelsEntry
-	(*LogLine)(nil),                     // 30: atellar.v1.LogLine
-	(*Flow)(nil),                        // 31: atellar.v1.Flow
-	(*Changes)(nil),                     // 32: atellar.v1.Changes
-	(*Event)(nil),                       // 33: atellar.v1.Event
-	(*Certificate)(nil),                 // 34: atellar.v1.Certificate
-	(*AcmeChallenge)(nil),               // 35: atellar.v1.AcmeChallenge
-	(*IPBlock)(nil),                     // 36: atellar.v1.IPBlock
+	(*RelayRequest)(nil),                // 26: atellar.v1.RelayRequest
+	(*RelayResponse)(nil),               // 27: atellar.v1.RelayResponse
+	(*WorkloadMessage)(nil),             // 28: atellar.v1.WorkloadMessage
+	(*Subscribe)(nil),                   // 29: atellar.v1.Subscribe
+	(*WorkloadUpdate)(nil),              // 30: atellar.v1.WorkloadUpdate
+	nil,                                 // 31: atellar.v1.RegisterNodeRequest.LabelsEntry
+	(*LogLine)(nil),                     // 32: atellar.v1.LogLine
+	(*Flow)(nil),                        // 33: atellar.v1.Flow
+	(*Changes)(nil),                     // 34: atellar.v1.Changes
+	(*Event)(nil),                       // 35: atellar.v1.Event
+	(*Certificate)(nil),                 // 36: atellar.v1.Certificate
+	(*AcmeChallenge)(nil),               // 37: atellar.v1.AcmeChallenge
+	(*IPBlock)(nil),                     // 38: atellar.v1.IPBlock
 }
 var file_atellar_v1_internal_proto_depIdxs = []int32{
-	29, // 0: atellar.v1.RegisterNodeRequest.labels:type_name -> atellar.v1.RegisterNodeRequest.LabelsEntry
-	30, // 1: atellar.v1.LogData.lines:type_name -> atellar.v1.LogLine
+	31, // 0: atellar.v1.RegisterNodeRequest.labels:type_name -> atellar.v1.RegisterNodeRequest.LabelsEntry
+	32, // 1: atellar.v1.LogData.lines:type_name -> atellar.v1.LogLine
 	18, // 2: atellar.v1.PeerHealth.peers:type_name -> atellar.v1.PeerState
-	31, // 3: atellar.v1.FlowBatch.flows:type_name -> atellar.v1.Flow
-	32, // 4: atellar.v1.AgentMessage.state:type_name -> atellar.v1.Changes
+	33, // 3: atellar.v1.FlowBatch.flows:type_name -> atellar.v1.Flow
+	34, // 4: atellar.v1.AgentMessage.state:type_name -> atellar.v1.Changes
 	17, // 5: atellar.v1.AgentMessage.peer_health:type_name -> atellar.v1.PeerHealth
-	33, // 6: atellar.v1.AgentMessage.event:type_name -> atellar.v1.Event
+	35, // 6: atellar.v1.AgentMessage.event:type_name -> atellar.v1.Event
 	19, // 7: atellar.v1.AgentMessage.flows:type_name -> atellar.v1.FlowBatch
 	16, // 8: atellar.v1.AgentMessage.log:type_name -> atellar.v1.LogData
-	32, // 9: atellar.v1.AgentUpdate.changes:type_name -> atellar.v1.Changes
+	34, // 9: atellar.v1.AgentUpdate.changes:type_name -> atellar.v1.Changes
 	15, // 10: atellar.v1.AgentUpdate.log:type_name -> atellar.v1.LogRequest
 	24, // 11: atellar.v1.ManagerMessage.report:type_name -> atellar.v1.ClusterReport
-	32, // 12: atellar.v1.ManagerMessage.state:type_name -> atellar.v1.Changes
-	33, // 13: atellar.v1.ManagerMessage.event:type_name -> atellar.v1.Event
+	34, // 12: atellar.v1.ManagerMessage.state:type_name -> atellar.v1.Changes
+	35, // 13: atellar.v1.ManagerMessage.event:type_name -> atellar.v1.Event
 	19, // 14: atellar.v1.ManagerMessage.flows:type_name -> atellar.v1.FlowBatch
 	16, // 15: atellar.v1.ManagerMessage.log:type_name -> atellar.v1.LogData
-	32, // 16: atellar.v1.HubUpdate.changes:type_name -> atellar.v1.Changes
+	34, // 16: atellar.v1.HubUpdate.changes:type_name -> atellar.v1.Changes
 	15, // 17: atellar.v1.HubUpdate.log:type_name -> atellar.v1.LogRequest
 	20, // 18: atellar.v1.HubUpdate.delete_container:type_name -> atellar.v1.ContainerGone
-	27, // 19: atellar.v1.WorkloadMessage.subscribe:type_name -> atellar.v1.Subscribe
-	34, // 20: atellar.v1.WorkloadMessage.certificate:type_name -> atellar.v1.Certificate
-	35, // 21: atellar.v1.WorkloadMessage.acme_challenge:type_name -> atellar.v1.AcmeChallenge
-	32, // 22: atellar.v1.WorkloadUpdate.changes:type_name -> atellar.v1.Changes
-	4,  // 23: atellar.v1.HubService.RegisterManager:input_type -> atellar.v1.RegisterManagerRequest
-	0,  // 24: atellar.v1.HubService.RegisterNode:input_type -> atellar.v1.RegisterNodeRequest
-	2,  // 25: atellar.v1.HubService.RenewNode:input_type -> atellar.v1.RenewNodeRequest
-	6,  // 26: atellar.v1.HubService.AllocateBlock:input_type -> atellar.v1.AllocateBlockRequest
-	7,  // 27: atellar.v1.HubService.IssueCertificate:input_type -> atellar.v1.IssueCertificateRequest
-	9,  // 28: atellar.v1.HubService.AcquireAcmeLease:input_type -> atellar.v1.AcquireAcmeLeaseRequest
-	35, // 29: atellar.v1.HubService.PutAcmeChallenge:input_type -> atellar.v1.AcmeChallenge
-	12, // 30: atellar.v1.HubService.DeleteAcmeChallenge:input_type -> atellar.v1.DeleteAcmeChallengeRequest
-	34, // 31: atellar.v1.HubService.PutCertificate:input_type -> atellar.v1.Certificate
-	23, // 32: atellar.v1.HubService.Sync:input_type -> atellar.v1.ManagerMessage
-	0,  // 33: atellar.v1.ManagerService.RegisterNode:input_type -> atellar.v1.RegisterNodeRequest
-	2,  // 34: atellar.v1.ManagerService.RenewNode:input_type -> atellar.v1.RenewNodeRequest
-	21, // 35: atellar.v1.ManagerService.Sync:input_type -> atellar.v1.AgentMessage
-	26, // 36: atellar.v1.ManagerService.Subscribe:input_type -> atellar.v1.WorkloadMessage
-	5,  // 37: atellar.v1.HubService.RegisterManager:output_type -> atellar.v1.RegisterManagerResponse
-	1,  // 38: atellar.v1.HubService.RegisterNode:output_type -> atellar.v1.RegisterNodeResponse
-	3,  // 39: atellar.v1.HubService.RenewNode:output_type -> atellar.v1.RenewNodeResponse
-	36, // 40: atellar.v1.HubService.AllocateBlock:output_type -> atellar.v1.IPBlock
-	8,  // 41: atellar.v1.HubService.IssueCertificate:output_type -> atellar.v1.IssueCertificateResponse
-	10, // 42: atellar.v1.HubService.AcquireAcmeLease:output_type -> atellar.v1.AcquireAcmeLeaseResponse
-	11, // 43: atellar.v1.HubService.PutAcmeChallenge:output_type -> atellar.v1.PutAcmeChallengeResponse
-	13, // 44: atellar.v1.HubService.DeleteAcmeChallenge:output_type -> atellar.v1.DeleteAcmeChallengeResponse
-	14, // 45: atellar.v1.HubService.PutCertificate:output_type -> atellar.v1.PutCertificateResponse
-	25, // 46: atellar.v1.HubService.Sync:output_type -> atellar.v1.HubUpdate
-	1,  // 47: atellar.v1.ManagerService.RegisterNode:output_type -> atellar.v1.RegisterNodeResponse
-	3,  // 48: atellar.v1.ManagerService.RenewNode:output_type -> atellar.v1.RenewNodeResponse
-	22, // 49: atellar.v1.ManagerService.Sync:output_type -> atellar.v1.AgentUpdate
-	28, // 50: atellar.v1.ManagerService.Subscribe:output_type -> atellar.v1.WorkloadUpdate
-	37, // [37:51] is the sub-list for method output_type
-	23, // [23:37] is the sub-list for method input_type
-	23, // [23:23] is the sub-list for extension type_name
-	23, // [23:23] is the sub-list for extension extendee
-	0,  // [0:23] is the sub-list for field type_name
+	25, // 19: atellar.v1.RelayRequest.update:type_name -> atellar.v1.HubUpdate
+	29, // 20: atellar.v1.WorkloadMessage.subscribe:type_name -> atellar.v1.Subscribe
+	36, // 21: atellar.v1.WorkloadMessage.certificate:type_name -> atellar.v1.Certificate
+	37, // 22: atellar.v1.WorkloadMessage.acme_challenge:type_name -> atellar.v1.AcmeChallenge
+	34, // 23: atellar.v1.WorkloadUpdate.changes:type_name -> atellar.v1.Changes
+	4,  // 24: atellar.v1.HubService.RegisterManager:input_type -> atellar.v1.RegisterManagerRequest
+	0,  // 25: atellar.v1.HubService.RegisterNode:input_type -> atellar.v1.RegisterNodeRequest
+	2,  // 26: atellar.v1.HubService.RenewNode:input_type -> atellar.v1.RenewNodeRequest
+	6,  // 27: atellar.v1.HubService.AllocateBlock:input_type -> atellar.v1.AllocateBlockRequest
+	7,  // 28: atellar.v1.HubService.IssueCertificate:input_type -> atellar.v1.IssueCertificateRequest
+	9,  // 29: atellar.v1.HubService.AcquireAcmeLease:input_type -> atellar.v1.AcquireAcmeLeaseRequest
+	37, // 30: atellar.v1.HubService.PutAcmeChallenge:input_type -> atellar.v1.AcmeChallenge
+	12, // 31: atellar.v1.HubService.DeleteAcmeChallenge:input_type -> atellar.v1.DeleteAcmeChallengeRequest
+	36, // 32: atellar.v1.HubService.PutCertificate:input_type -> atellar.v1.Certificate
+	23, // 33: atellar.v1.HubService.Sync:input_type -> atellar.v1.ManagerMessage
+	26, // 34: atellar.v1.HubService.Relay:input_type -> atellar.v1.RelayRequest
+	0,  // 35: atellar.v1.ManagerService.RegisterNode:input_type -> atellar.v1.RegisterNodeRequest
+	2,  // 36: atellar.v1.ManagerService.RenewNode:input_type -> atellar.v1.RenewNodeRequest
+	21, // 37: atellar.v1.ManagerService.Sync:input_type -> atellar.v1.AgentMessage
+	28, // 38: atellar.v1.ManagerService.Subscribe:input_type -> atellar.v1.WorkloadMessage
+	5,  // 39: atellar.v1.HubService.RegisterManager:output_type -> atellar.v1.RegisterManagerResponse
+	1,  // 40: atellar.v1.HubService.RegisterNode:output_type -> atellar.v1.RegisterNodeResponse
+	3,  // 41: atellar.v1.HubService.RenewNode:output_type -> atellar.v1.RenewNodeResponse
+	38, // 42: atellar.v1.HubService.AllocateBlock:output_type -> atellar.v1.IPBlock
+	8,  // 43: atellar.v1.HubService.IssueCertificate:output_type -> atellar.v1.IssueCertificateResponse
+	10, // 44: atellar.v1.HubService.AcquireAcmeLease:output_type -> atellar.v1.AcquireAcmeLeaseResponse
+	11, // 45: atellar.v1.HubService.PutAcmeChallenge:output_type -> atellar.v1.PutAcmeChallengeResponse
+	13, // 46: atellar.v1.HubService.DeleteAcmeChallenge:output_type -> atellar.v1.DeleteAcmeChallengeResponse
+	14, // 47: atellar.v1.HubService.PutCertificate:output_type -> atellar.v1.PutCertificateResponse
+	25, // 48: atellar.v1.HubService.Sync:output_type -> atellar.v1.HubUpdate
+	27, // 49: atellar.v1.HubService.Relay:output_type -> atellar.v1.RelayResponse
+	1,  // 50: atellar.v1.ManagerService.RegisterNode:output_type -> atellar.v1.RegisterNodeResponse
+	3,  // 51: atellar.v1.ManagerService.RenewNode:output_type -> atellar.v1.RenewNodeResponse
+	22, // 52: atellar.v1.ManagerService.Sync:output_type -> atellar.v1.AgentUpdate
+	30, // 53: atellar.v1.ManagerService.Subscribe:output_type -> atellar.v1.WorkloadUpdate
+	39, // [39:54] is the sub-list for method output_type
+	24, // [24:39] is the sub-list for method input_type
+	24, // [24:24] is the sub-list for extension type_name
+	24, // [24:24] is the sub-list for extension extendee
+	0,  // [0:24] is the sub-list for field type_name
 }
 
 func init() { file_atellar_v1_internal_proto_init() }
@@ -2279,7 +2387,7 @@ func file_atellar_v1_internal_proto_init() {
 		(*HubUpdate_Log)(nil),
 		(*HubUpdate_DeleteContainer)(nil),
 	}
-	file_atellar_v1_internal_proto_msgTypes[26].OneofWrappers = []any{
+	file_atellar_v1_internal_proto_msgTypes[28].OneofWrappers = []any{
 		(*WorkloadMessage_Subscribe)(nil),
 		(*WorkloadMessage_CsrPem)(nil),
 		(*WorkloadMessage_Certificate)(nil),
@@ -2287,7 +2395,7 @@ func file_atellar_v1_internal_proto_init() {
 		(*WorkloadMessage_AcquireLease)(nil),
 		(*WorkloadMessage_DeleteAcmeChallenge)(nil),
 	}
-	file_atellar_v1_internal_proto_msgTypes[28].OneofWrappers = []any{
+	file_atellar_v1_internal_proto_msgTypes[30].OneofWrappers = []any{
 		(*WorkloadUpdate_Changes)(nil),
 		(*WorkloadUpdate_CertPem)(nil),
 		(*WorkloadUpdate_Lease)(nil),
@@ -2298,7 +2406,7 @@ func file_atellar_v1_internal_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_atellar_v1_internal_proto_rawDesc), len(file_atellar_v1_internal_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   30,
+			NumMessages:   32,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

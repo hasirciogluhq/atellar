@@ -31,6 +31,9 @@ func (h *Hub) background(ctx context.Context) {
 	timer.Stop()
 	prune := time.NewTicker(time.Minute)
 	defer prune.Stop()
+	announce := time.NewTicker(peerRefresh)
+	defer announce.Stop()
+	h.announce(ctx)
 	for {
 		select {
 		case <-ctx.Done():
@@ -59,6 +62,8 @@ func (h *Hub) background(ctx context.Context) {
 			}
 		case <-prune.C:
 			h.pruneEvents(ctx)
+		case <-announce.C:
+			h.announce(ctx)
 		}
 	}
 }

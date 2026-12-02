@@ -207,6 +207,19 @@ service HubService {
   // Stores the certificate of an Ingress host and marks its Ingresses ready.
   rpc PutCertificate(Certificate) returns (PutCertificateResponse);
   rpc Sync(stream ManagerMessage) returns (stream HubUpdate);
+  // Hub to Hub: delivers a message to a cluster's Manager through the Hub
+  // holding its stream. Authenticated with the admin token all Hubs share.
+  rpc Relay(RelayRequest) returns (RelayResponse);
+}
+
+message RelayRequest {
+  string cluster = 1;
+  HubUpdate update = 2;
+}
+
+message RelayResponse {
+  // False when this Hub does not hold the cluster's Manager stream.
+  bool delivered = 1;
 }
 
 message WorkloadMessage {

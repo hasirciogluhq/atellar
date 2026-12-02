@@ -86,7 +86,7 @@ SOC: Hub decides *which cluster*, Manager decides *which node* and everything in
 | | Hub | Manager |
 |---|---|---|
 | Store | PostgreSQL (required) | PostgreSQL, or memory |
-| Replicas | 1 (default) or N behind any load balancer, all active (stateless processes) | 1 (default) or N with Postgres; one leader via a lease in Postgres, standbys reject streams with the leader's address (`Atellar-Leader` header) |
+| Replicas | 1 (default) or N behind any load balancer, all active (stateless processes); a Manager streams to one of them, which announces that in Postgres, and the others relay to it (Manager messages, logs) or gather from all (flow watches) | 1 (default) or N with Postgres; one leader via a lease in Postgres, standbys reject streams with the leader's address (`Atellar-Leader` header) |
 | Memory store | — | exactly 1 replica, rebuilt on restart |
 
 - Neither process keeps long-lived local state (no local files, nothing that must survive a restart).

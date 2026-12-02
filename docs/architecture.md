@@ -41,7 +41,8 @@ Every role is the same `atellar` binary.
 - One protobuf schema (`api/atellar/v1`), served by the Hub as gRPC, Connect and gRPC-Web on one
   port. See [api.md](api.md).
 - The Hub stores everything in PostgreSQL. Migrations are embedded in the binary and applied at
-  start.
+  start. Several Hubs may share the database, all active behind a load balancer (see
+  [operations.md](operations.md#hub)).
 - A Manager stores its cluster state in PostgreSQL or in memory. With memory it must be the only
   replica and rebuilds its state from agent reports after a restart. With PostgreSQL several
   replicas elect a leader through a lease; agents list every replica (`--manager`, repeatable) and
