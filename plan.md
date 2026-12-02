@@ -4,6 +4,24 @@ Atellar hosts containers across many clusters. What we build: veth pairs, eBPF p
 
 Principles: Go first, least code for the best result, no needless abstraction, reuse code within the project and well-known libraries instead of writing duplicate code. In the data plane, use what the kernel already does (VRF routing, conntrack, nftables) instead of re-implementing it in eBPF.
 
+## Dependencies
+
+No external runtime components: a node needs only the kernel and containerd. No iproute2, `nft`, `wg` or other binaries are executed; everything is done over netlink/bpf syscalls from Go. No cgo.
+
+Allowed Go libraries (pure Go, widely used, maintained by well-known upstreams). Anything else needs a clear reason and review before it is added:
+
+| Need | Module | Upstream |
+|------|--------|----------|
+| eBPF load, maps, attach, `BPF_PROG_TEST_RUN` | `github.com/cilium/ebpf` | Cilium project (Isovalent / Cisco) |
+| links, routes, VRF, neighbors, rules | `github.com/vishvananda/netlink` | used by Docker, containerd, Kubernetes CNI plugins |
+| nftables | `github.com/google/nftables` | Google |
+| WireGuard configuration | `golang.zx2c4.com/wireguard/wgctrl` | official WireGuard project |
+| DNS server | `github.com/miekg/dns` | used by CoreDNS |
+| syscalls (`SO_BINDTODEVICE`, `SO_MARK`, ...) | `golang.org/x/sys` | Go project |
+| origin tunnel, relay | standard library (`net`, `net/http` HTTP/2) | Go project |
+
+Pin versions in `go.mod`, keep `go.sum` committed, let Dependabot propose updates, and run `govulncheck` in CI.
+
 # Namespaces
 
 The **namespace** is Atellar's core scoping object, same idea as a Kubernetes namespace (not Kubernetes, not a Linux network namespace). Every object except cluster-wide ones (Node, Cluster, Namespace, roles) lives in exactly one namespace. How namespaces are used is up to the operator (per team, per customer, per environment, ...); Atellar has no tenant concept.
@@ -182,11 +200,20 @@ A **segment** is a set of nodes that reach each other directly over a private un
 
 Per node pair, the first path that works wins:
 
-1. **underlay**: same segment → `route <peer backbone ip> via <peer underlay ip>`
-2. **wireguard direct**: at least one side reachable (public IP, or a NAT mapping opened by hole punching)
-3. **wireguard relay**: via a relay node when neither side is reachable
+1. **underlay**: same **trusted** segment → `route <peer backbone ip> via <peer underlay ip>`
+2. **wireguard underlay**: same untrusted segment → WireGuard with the peer's underlay address as endpoint
+3. **wireguard direct**: at least one side reachable (public IP, or a NAT mapping opened by hole punching)
+4. **wireguard relay**: via a relay node when neither side is reachable
 
-No dedicated relay server: any node with a public IP can relay; the Manager picks one per pair (lowest latency, spread). WireGuard is hop by hop, so a relay decrypts and re-encrypts; operators can forbid nodes as relays. A segment marked **untrusted** uses WireGuard even inside the segment.
+No dedicated relay server: any node with a public IP labeled `atellar.io/relay=true` can relay (no node relays unless labeled); the Manager picks one per pair (lowest latency, spread).
+
+**Relays never decrypt.** A relay forwards WireGuard UDP packets as they are, so the WireGuard session is end to end between the two nodes and the relay only sees ciphertext:
+
+- The Manager assigns the pair a UDP port on the relay (e.g. `relay:51900` for A↔B) and pushes it to the relay and both nodes.
+- A sets B's WireGuard endpoint to `relay:51900`, B sets A's to the same; the relay agent copies packets between the two registered endpoints.
+- No extra encapsulation and no MTU loss. First implementation: a Go UDP loop in the agent; later, if needed, an XDP program on the relay that rewrites the UDP destination and returns `XDP_TX`.
+
+**Segments are untrusted by default.** A segment carries plain (unencrypted) encapsulated traffic only when an operator marks it **trusted**; otherwise nodes inside it still use WireGuard over the private underlay. Trusted means "I trust everything on this L2/L3 network": the encapsulation header is not authenticated, so anyone who can send packets on a trusted underlay can inject into any namespace.
 
 ### Discovery
 
@@ -196,11 +223,11 @@ Automatic on join:
 2. A public node sees a NAT'd node's mapped endpoint on the first handshake (`wg show endpoints`) and reports it. NAT'd nodes keep mappings open with `PersistentKeepalive`.
 3. Manager sends each agent the addresses/endpoints of the peers it needs.
 4. Agents probe peers' private addresses (UDP on the encap port) and hole-punch NAT'd peers from both sides at once.
-5. Manager builds segments, picks a path per pair (underlay > direct > relay), pushes it. Agents program WireGuard peers and backbone routes.
+5. Manager builds segments, picks a path per pair (trusted underlay > wireguard underlay > direct > relay), pushes it with its path type. Agents program WireGuard peers, backbone routes and the `nodes` map.
 6. Segments and paths go to the Hub; WebUI/CLI show them with health and allow overrides (pin path, choose/forbid relays, untrusted segment, disable peer). Overrides live in the Hub.
 7. Agents keep probing; a failing path falls back locally and returns after a few good probes.
 
-A node with no public IP and no shared underlay needs at least one public node in its cluster. Cross-cluster pairs (only pairs sharing a namespace) follow the same flow, coordinated by the Hub.
+A node with no public IP and no shared underlay needs at least one public node in its cluster. Cross-cluster pairs (pairs sharing a namespace, and ingress nodes ↔ nodes hosting backends of an Ingress) follow the same flow, coordinated by the Hub.
 
 ## Data plane
 
@@ -216,8 +243,10 @@ Every current mainstream distro with its stock kernel: Ubuntu 22.04+, Debian 12+
 
 - `bpf/`: eBPF C sources and headers
 - `pkg/network/datapath/`: loader, maps, attach (`bpf2go` output)
-- `pkg/network/backbone/`: WireGuard, backbone routes, discovery
-- `pkg/network/service/`, `pkg/network/policy/`: service LB maps, policy compiler
+- `pkg/network/backbone/`: WireGuard, backbone routes, discovery, relay forwarder
+- `pkg/network/service/`, `pkg/network/policy/`: service LB maps, DNAT fallback, policy compiler
+- `pkg/network/nft/`: the one nftables table Atellar owns (zones, NAT, service fallback, policy)
+- `pkg/network/origin/`: the agent's origin listener for ingress tunnels
 
 ### Routing domains (VRF)
 
@@ -271,27 +300,44 @@ UDP source port = hash of the inner flow. Overhead 36 bytes.
 | Map | Key | Value | Written by |
 |-----|-----|-------|------------|
 | `endpoints_local` | host veth `ifindex` | `{namespace_id, ipv4, ipv6, mac}` | Agent |
-| `domains` | `atl-tx` `ifindex` | `domain_id` | Agent |
-| `ns_vrf` | `namespace_id` | VRF `ifindex` (all Default namespaces → Default VRF) | Agent |
+| `domains` | `atl-tx` `ifindex` | `{domain_id, zone}` | Agent |
+| `ns_vrf` | `namespace_id` | `{vrf_ifindex, slave_ifindex, atl_tx_ifindex, zone, flags}` (all Default namespaces → Default VRF; flag `STACK` = decap through the stack) | Agent |
 | `remote` (LPM trie) | `{domain_id, prefix}` | `{node backbone ip, namespace_id}` | Agent, from Manager |
-| `nodes` | backbone ip | known node, validates decap source | Agent |
+| `nodes` | backbone ip | `{path_type, ingress_ifindex}`: known node, validates decap source and arrival interface | Agent, from Manager |
+| `cgroup_domain` | container cgroup id | `domain_id` (socket LB key) | Agent |
 | `flows` (ring buffer) | — | flow/drop records | eBPF |
 
 `domain_id` = namespace ID for Private domains, reserved `1` for the Default domain.
 
+`zone` is a **node-local** conntrack zone (`1..65535`, conntrack zones are 16 bit while namespace IDs are 32 bit). The agent assigns one to every domain present on the node and frees it when the domain leaves the node; like every node-local identifier it never leaves the node.
+
 ### Packet path
 
-- `from_container` (host veth ingress): anti-spoofing, bandwidth (EDT timestamp), flow record, `TC_ACT_OK`. The kernel routes in the VRF: local container → its veth; remote → `atl-tx`; else internet egress.
-- `to_remote` (`atl-tx` egress): `remote[{domain, dst}]` → push outer headers → `bpf_fib_lookup` (main table) + `bpf_redirect_neigh`. Underlay/WireGuard/relay stay plain kernel routes.
-- `from_backbone` (WireGuard/underlay ingress): check port, magic, version, outer src in `nodes`; strip outer headers; `bpf_fib_lookup` in `ns_vrf[namespace_id]` → `bpf_redirect_neigh` to the veth the kernel returns.
+- `from_container` (host veth ingress): anti-spoofing, bandwidth (EDT timestamp), flow record, `skb->mark` = the domain's zone, `TC_ACT_OK`. The kernel routes in the VRF: local container → its veth; remote → `atl-tx`; else internet egress.
+- `to_remote` (`atl-tx` egress): `remote[{domain, dst}]` → push outer headers with `bpf_skb_adjust_room(BPF_ADJ_ROOM_MAC, ENCAP_L3_IPV4 | ENCAP_L4_UDP)` (GSO packets stay GSO; WireGuard segments them; outer UDP checksum 0) → `bpf_fib_lookup` (main table) → by `nodes[peer].path_type`: WireGuard paths `bpf_redirect(wg_ifindex, 0)` (L3 device, the kernel drops the MAC header), trusted underlay `bpf_redirect_neigh`. Underlay/WireGuard/relay routes stay plain kernel routes.
+- `from_backbone` (WireGuard/underlay ingress): check port, magic, version; outer src must be in `nodes` **and** the packet must arrive on `nodes[src].ingress_ifindex`: WireGuard ingress is accepted because cryptokey routing (`AllowedIPs` = the peer's backbone IP) proves the source; underlay ingress only for peers whose path is `trusted underlay`. Anything else is dropped with reason `spoof`. Then strip outer headers and look at `ns_vrf[namespace_id]`:
+  - **Private domains (fast path)**: `bpf_fib_lookup` with `ifindex` = a slave of the domain's VRF (the l3mdev rule selects the VRF table; works on 5.10, no `BPF_FIB_LOOKUP_TBID` needed) → `bpf_redirect_neigh` to the veth the kernel returns. Bypasses netfilter, which is fine: Private domains have no NetworkPolicy.
+  - **Default domain (`STACK` flag)**: `bpf_redirect(atl_tx_ifindex, BPF_F_INGRESS)`, so the packet re-enters the stack on a VRF slave: raw prerouting sets the zone, conntrack sees the connection in the right direction, the forward hook applies policy, the kernel routes to the veth. Without this, the destination node never sees the SYN, treats the SYN-ACK as a new outbound connection, and an egress policy on the destination container drops replies.
 
-Host processes (ingress, DNS, health checks) reach any domain by binding a socket to its VRF device; the same kernel routes and `atl-tx` encapsulation apply.
+Host processes on a node (agent origin listener, DNS, health checks) reach a domain present on that node by binding a socket to its VRF device (`SO_BINDTODEVICE`) and setting `SO_MARK` = the domain's zone; the same kernel routes and `atl-tx` encapsulation apply. Ingress nodes do not join VRFs (see Ingress).
+
+### Conntrack zones
+
+Overlapping IPs must never share a conntrack entry, so every packet gets its domain's zone before conntrack sees it, not only at NAT time:
+
+```
+chain raw_pre { type filter hook prerouting priority raw; meta mark & 0xffff != 0 ct zone set meta mark & 0xffff }
+chain raw_out { type filter hook output     priority raw; meta mark & 0xffff != 0 ct zone set meta mark & 0xffff }
+```
+
+The mark comes from `from_container` (container traffic), from `SO_MARK` (host processes bound to a VRF) and from `from_backbone` before the `STACK` redirect (Default domain decap).
 
 ### Internet egress
 
 - VRF default route leaks to the host uplink.
-- nftables: one `ct zone` per VRF + `masquerade` (IPv4) / NAT66 masquerade (IPv6), `ct mark` = zone, so overlapping IPs never collide in conntrack.
+- nftables: the zone set at raw prerouting (see Conntrack zones) + `masquerade` (IPv4) / NAT66 masquerade (IPv6), `ct mark` = zone, so overlapping IPs never collide in conntrack.
 - Reply: `meta mark set ct mark` → `ip rule fwmark <zone> lookup <VRF table>`.
+- UDP 7472 is accepted on input only from WireGuard devices and trusted-segment interfaces (defense in depth next to the `from_backbone` check).
 
 ### Bandwidth and fairness
 
@@ -306,13 +352,27 @@ Per-container egress limit with EDT (eBPF sets `skb->tstamp`, `fq` qdisc paces).
 
 ## Services
 
-A **Service** gives a stable virtual IP pair (**ServiceIP**, IPv4 + IPv6) and a DNS name to the ready containers matching its selector in the same namespace, across all clusters.
+A **Service** gives a DNS name to the ready containers matching its selector in the same namespace, across all clusters. `mode` is fixed at creation:
+
+- **`vip`** (default): a stable virtual IP pair (**ServiceIP**, IPv4 + IPv6) plus the DNS name.
+- **`dns`**: no ServiceIP; the DNS name resolves to the addresses of the ready backends (like a Kubernetes headless Service). Cheapest option, works with every runtime, no LB state on nodes.
+
+For `vip` Services:
 
 - ServiceIPs come from the namespace's domain: Default Services from a global Default service pool (unique), Private Services from the namespace's own service CIDR (may overlap with other namespaces).
-- Load balancing happens at the socket, not per packet: eBPF cgroup hooks (`connect4/6`, `sendmsg4/6`, `recvmsg4/6`, `getpeername4/6`) rewrite the ServiceIP to a backend address when the application connects. Packets on the wire always carry real container IPs, so routing, policy and encapsulation stay unchanged and there is no per-packet NAT.
-- Key `{domain_id, serviceIP, port, proto}`; the domain comes from the caller's cgroup (container) or bound VRF (host process).
-- Backend choice: random among ready backends, same-cluster backends first, other clusters as fallback.
-- A container may reach itself through its own Service (hairpin); with socket LB this needs no special handling, so it is allowed.
+- **Fast path, socket LB**: eBPF cgroup hooks (`connect4/6`, `sendmsg4/6`, `recvmsg4/6`, `getpeername4/6`) rewrite the ServiceIP to a backend address when the application connects. Packets on the wire carry real container IPs, so routing, policy and encapsulation stay unchanged and there is no per-packet NAT.
+- Key `{domain_id, serviceIP, port, proto}`; the domain comes from the caller's cgroup (`cgroup_domain` map: cgroup id → domain, node-local) or the socket's bound VRF (`bound_dev_if`, host process).
+- **Fallback, kernel DNAT**: socket hooks only see sockets of the host kernel. gVisor (`runsc` handles `connect()` in its own netstack), Kata/microVM runtimes (guest kernel) and raw sockets never reach them, so their packets leave the container still addressed to the ServiceIP. The source node catches every packet whose destination is still a ServiceIP with nftables DNAT in the domain's zone; conntrack does the reverse translation. Socket-LB'd traffic never matches, so no runtime flag is needed:
+
+  ```
+  map svc_z17 { type ipv4_addr . inet_service : verdict; }      # one per domain
+  chain svc_pre { type nat hook prerouting priority dstnat; ct zone 17 ip daddr . th dport vmap @svc_z17 }
+  chain svc_z17_web { numgen random mod 3 vmap { 0 : jump web_b0, 1 : jump web_b1, 2 : jump web_b2 } }
+  ```
+
+  Updates are one atomic nftables transaction per change.
+- Backend choice: random among ready backends, same-cluster backends first, other clusters as fallback (same order in both paths).
+- Hairpin (a container reaches itself through its own Service): free with socket LB; on the DNAT path a `ct status dnat` + `ip saddr == ip daddr` rule SNATs to `169.254.1.2` / `fd00:a7e1::2`, so the reply comes back through the host.
 
 ## DNS
 
@@ -331,8 +391,24 @@ A **Service** gives a stable virtual IP pair (**ServiceIP**, IPv4 + IPv6) and a 
 
 `atellar ingress` is our own Go HTTPS proxy, a system DaemonSet with host networking on nodes labeled `atellar.io/ingress=true`. No public ports for containers: everything public goes through ingress.
 
-- Ingress objects (`host`, `path` → Service + port) are global like namespaces, so every ingress instance in every cluster knows every route. Traffic may enter any ingress node in any cluster and is proxied to a backend wherever it runs; a remote backend is reached through the backbone like any other traffic.
-- The proxy resolves Service backends itself (pushed by its Manager) and connects straight to container IPs by binding to the target namespace's VRF. Works for Default and Private namespaces.
+Ingress is split in two tiers so ingress nodes never hold per-namespace state (a VRF per Private namespace with a public route would not scale to thousands of namespaces):
+
+```
+client ─TLS─► ingress (edge, L7 or L4)
+                │  route: host/path or port → backends {node, namespace_id, ip, port}
+                │  HTTP/2 CONNECT over mTLS (node certificates from the Atellar CA)
+                ▼  backbone (WireGuard or trusted underlay)
+          agent origin listener (backend's node, <backbone ip>:7473)
+                │  {namespace_id, ip} must be in endpoints_local, else 403
+                │  socket bound to the local VRF, SO_MARK = zone
+                ▼
+            container
+```
+
+- **Edge** (`atellar ingress`): TLS, HTTP routing, ACME. Holds only the route table pushed by its Manager; no VRFs, no `remote` map.
+- **Origin** (inside `atellar agent`, `pkg/network/origin`): accepts tunnels only from identities with the `ingress` workload scope and only to endpoints on its own node, then splices bytes to the container through the local VRF (present because the container runs there). Multiplexed: one HTTP/2 connection per edge↔node pair, one stream per client connection.
+- Ingress objects (`host`, `path` → Service + port) are global like namespaces, so every ingress instance in every cluster knows every route. Traffic may enter any ingress node in any cluster; the Hub peers ingress nodes with the nodes hosting their backends.
+- **L4 ingress**: `Ingress{protocol: tcp, port: N}` maps a public port on ingress nodes to a Service over the same tunnel (databases, non-HTTP protocols). Optional PROXY protocol v2 header so the backend sees the client address. UDP is out of scope for now.
 - TLS: automatic Let's Encrypt (ACME HTTP-01 and TLS-ALPN-01). One instance per hostname (lease) runs the ACME order; challenge tokens are distributed so any instance can answer. Certificates are stored as Secrets in the system namespace.
 - HTTP → HTTPS redirect, HTTP/2, WebSocket, configurable timeouts.
 
@@ -342,6 +418,7 @@ Applies only to Default namespaces (the API rejects it in Private ones). Default
 
 - The Manager **compiles** policies into flat rules: selectors resolved to IP sets per node.
 - Agents apply them as nftables sets in the Default VRF's forward/output path, enforced at the source node, stateful via kernel conntrack (replies are allowed automatically). A policy change only swaps set contents.
+- Stateful replies only work if the destination node's conntrack sees the connection from its first packet. That is why Default domain traffic is decapsulated through the stack (`STACK` flag, see Packet path) instead of the netfilter-bypassing fast path used for Private domains.
 
 ## Flow visibility
 
@@ -414,7 +491,7 @@ Defaults for every container:
 
 - cgroup v2 limits, `no-new-privileges`, minimal capabilities, default seccomp profile (blocks dangerous syscalls), AppArmor/SELinux default profile where the distro has one
 - user namespaces (container root ≠ host root) when the kernel supports them
-- per-namespace `runtimeClass`: `runc` (default) or **gVisor** (`runsc`, a user-space kernel that sandboxes untrusted code; recommended for Private namespaces of untrusted customers)
+- per-namespace `runtimeClass`: `runc` (default) or **gVisor** (`runsc`, a user-space kernel that sandboxes untrusted code; recommended for Private namespaces of untrusted customers). gVisor containers use the same veth, routing, DNS and probes; `vip` Services reach them through the DNAT fallback, since socket LB cannot see gVisor's sockets.
 
 # Upgrades
 
@@ -427,6 +504,11 @@ Defaults for every container:
 Separate app in `web/`, not embedded in the Hub; uses only the Hub API. Network settings in full detail: identity, keys, nodes, clusters, namespaces, segments/paths/WireGuard (auto-discovered, overridable), flows, policies, labels/annotations, all cluster-level settings. Runtime info is streamed live from the Hub.
 
 tanstack-start, file router, shadcn (base: mira). Everything native shadcn; no custom components except the layout and a few truly special ones, otherwise wrapper components that group several shadcn components into a widget.
+
+# Data plane testing
+
+- eBPF programs get unit tests without VMs through `BPF_PROG_TEST_RUN` (`cilium/ebpf` `Program.Test`): encapsulation (including GSO packets), decapsulation, the `spoof` drop (wrong source, wrong arrival interface), anti-spoofing, the Private fast path and the Default `STACK` path.
+- The Lima e2e topology covers what needs real kernels: `bpf_redirect` into WireGuard, VRF lookups on the minimum kernel, conntrack zones with overlapping IPs on one node, Default egress policy with replies across nodes, the DNAT fallback with a gVisor container, origin tunnels (HTTP and L4), and relayed pairs (the relay must only see ciphertext).
 
 # Out of scope (for now)
 
