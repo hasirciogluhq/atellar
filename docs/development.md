@@ -64,7 +64,10 @@ On AWS (spot instances, optionally a kernel 5.10 worker with `-var min_kernel_wo
 tofu -chdir=tools/tofu/aws init
 tofu -chdir=tools/tofu/aws apply         # network and instances
 bun tools/ts/aws.ts setup                # node packages and interfaces, over SSH
-bun tools/ts/aws.ts deploy               # build, control plane, join
+bun tools/ts/aws.ts build                # CLI and image from the working tree
+bun tools/ts/aws.ts ship                 # onto the system VM and the workers
+bun tools/ts/aws.ts control-plane        # Postgres, Pebble, Hub, Managers
+bun tools/ts/aws.ts join                 # workers into their clusters
 bun test scripts/ts/aws.test.ts
 tofu -chdir=tools/tofu/aws destroy
 ```

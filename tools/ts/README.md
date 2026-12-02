@@ -37,7 +37,8 @@ bun tools/ts/local.ts down
 
 OpenTofu creates the AWS resources (eu-north-1, the cheapest region near Turkey; arm64 spot
 instances in the zone where it costs least right now): network, instances, SSH key. `aws.ts` then
-sets every node up, deploys Atellar from the working tree and joins the workers, all over SSH. It
+sets every node up, deploys Atellar from the working tree and joins the workers, all over SSH,
+one step per command. It
 needs `tofu`, Go, Docker (arm64 image builds), Bun and an authenticated `aws` CLI. State, SSH key
 and config, the operator CLI and its config live in `.e2e/aws/` (gitignored).
 
@@ -46,7 +47,10 @@ tofu -chdir=tools/tofu/aws init
 tofu -chdir=tools/tofu/aws apply                 # network and instances (~1 min)
 tofu -chdir=tools/tofu/aws apply -var min_kernel_worker=c3-w2   # that worker on Debian 11
 bun tools/ts/aws.ts setup                        # packages and interfaces on every node (aws/node.sh)
-bun tools/ts/aws.ts deploy                       # build, control plane, join (~1 min; rerun after code changes)
+bun tools/ts/aws.ts build                        # operator CLI and arm64 image from the working tree
+bun tools/ts/aws.ts ship                         # binary and image onto the system VM and the workers
+bun tools/ts/aws.ts control-plane                # Postgres, Pebble, Hub, Managers (empty state)
+bun tools/ts/aws.ts join                         # workers into their clusters, waits until ready
 bun test scripts/ts/aws.test.ts                  # end-to-end checks
 ssh -F .e2e/aws/ssh_config c1-w2                 # NATed workers jump through system
 ssh -F .e2e/aws/ssh_config nat-b sudo atellar-nat symmetric   # force relaying (back: cone)
@@ -55,7 +59,9 @@ tofu -chdir=tools/tofu/aws destroy               # removes everything, also afte
 bun test tools/ts                                # topology rule checks
 ```
 
-`deploy` uploads only the compressed image, once, to the system VM; the workers fetch the binary
+Each command is one step, so a failed one can be rerun alone; after code changes rerun `build`,
+`ship`, `control-plane` and `join` (about a minute together). `ship` uploads only the compressed
+image, once, to the system VM; the workers fetch the binary
 and the image from there, so the upload speed of this machine hardly matters.
 
 Safety: every resource carries `Project=atellar-e2e` (provider default tags) and lives in its own

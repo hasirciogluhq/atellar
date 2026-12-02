@@ -1,7 +1,7 @@
 // The AWS e2e topology. OpenTofu (tools/tofu/aws) owns the AWS resources; this file sets the
-// nodes up and deploys Atellar on them over SSH, and gives the checks access to them. Nothing
+// nodes up and deploys Atellar on them over SSH, one step per command, and gives the checks
+// access to them. Nothing
 // here creates or deletes AWS resources. README.md describes the commands.
-import { $ } from "bun";
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -15,7 +15,6 @@ const IMAGE = "atellar:aws";
 const SSH = ["-F", `${DIR}/ssh_config`];
 const WORKERS = NODES.filter((n) => n.role === "worker");
 const CLUSTERS = [...new Set(WORKERS.map((n) => n.cluster!))];
-const nodes: Record<string, { public_ip: string | null }> = JSON.parse(await $`tofu -chdir=${REPO}/tools/tofu/aws output -json nodes`.quiet().text());
 
 const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
@@ -54,57 +53,76 @@ async function setup() {
   await Promise.all(WORKERS.map(one));
 }
 
-// deploy builds Atellar from the working tree, installs it on the system VM and the workers, runs
-// the control plane (aws/control-plane.sh) and joins every worker into its cluster.
-async function deploy() {
+const TAR = `${DIR}/image.tar.gz`;
+const SYSTEM = NODES.find((n) => n.role === "system")!;
+const STATE = `${DIR}/deploy.json`;
+
+// The admin token and secret key (made once) and the Hub's CA hash, kept between the steps.
+function state(): { admin: string; secretKey: string; caHash?: string } {
+  if (!existsSync(STATE)) save({ admin: randomBytes(24).toString("hex"), secretKey: randomBytes(32).toString("base64") });
+  return JSON.parse(readFileSync(STATE, "utf8"));
+}
+const save = (s: object) => writeFileSync(STATE, JSON.stringify(s), { mode: 0o600 });
+
+async function must(node: string, cmd: string) {
+  const r = await exec(node, cmd);
+  if (r.code) throw new Error(`${node}: ${r.out}${r.err}`);
+}
+
+// build makes the operator CLI and the arm64 image from the working tree.
+async function build() {
   const version = `e2e-${Date.now()}`;
-  const tar = `${DIR}/image.tar.gz`;
   await Promise.all([
     sh(["go", "build", "-o", CLI, "./cmd/atellar"]),
     sh(["docker", "build", "-q", "--platform", "linux/arm64", "--build-arg", `VERSION=${version}`, "-t", IMAGE, "."]),
   ]);
-  await sh(["sh", "-c", `docker save ${IMAGE} | gzip > ${tar}`]);
+  await sh(["sh", "-c", `docker save ${IMAGE} | gzip > ${TAR}`]);
   console.log(`built ${version}`);
+}
 
-  // Only the image is uploaded, once: the system VM takes the node binary out of it and serves
-  // both to the workers (port 8099) while they install. The image goes into containerd directly,
-  // so no registry is needed.
-  const system = NODES.find((n) => n.role === "system")!;
-  const systemIP = nodeIP(system.name);
-  const must = async (node: string, cmd: string) => {
-    const r = await exec(node, cmd);
-    if (r.code) throw new Error(`${node}: ${r.out}${r.err}`);
-  };
-  await sh(["scp", ...SSH, tar, `${system.name}:/tmp/image.tar.gz`]);
-  await must(system.name, [
+// ship installs the build on the system VM and the workers. Only the image is uploaded, once:
+// the system VM takes the node binary out of it and serves both to the workers (port 8099)
+// while they install. The image goes into containerd directly, so no registry is needed.
+async function ship() {
+  await sh(["scp", ...SSH, TAR, `${SYSTEM.name}:/tmp/image.tar.gz`]);
+  await must(SYSTEM.name, [
     "rm -rf /tmp/ship && mkdir /tmp/ship && gunzip -c /tmp/image.tar.gz > /tmp/ship/image.tar && rm /tmp/image.tar.gz",
     `docker load -q -i /tmp/ship/image.tar && id=$(docker create ${IMAGE}) && docker cp $id:/usr/local/bin/atellar /tmp/ship/atellar && docker rm $id`,
     "install -m 755 /tmp/ship/atellar /usr/local/bin/atellar",
     "docker rm -f atl-ship 2>/dev/null; docker run -d --name atl-ship --network host -v /tmp/ship:/www:ro busybox:1.37 httpd -f -p 8099 -h /www",
   ].join(" && "));
+  const from = `http://${nodeIP(SYSTEM.name)}:8099`;
   await Promise.all(WORKERS.map((n) => must(n.name, [
-    `curl -fsS -o /tmp/atellar http://${systemIP}:8099/atellar && install -m 755 /tmp/atellar /usr/local/bin/atellar`,
-    `curl -fsS http://${systemIP}:8099/image.tar | ctr -n atellar images import - && rm /tmp/atellar`,
+    `curl -fsS -o /tmp/atellar ${from}/atellar && install -m 755 /tmp/atellar /usr/local/bin/atellar && rm /tmp/atellar`,
+    `curl -fsS ${from}/image.tar | ctr -n atellar images import -`,
   ].join(" && "))));
-  await must(system.name, "docker rm -f atl-ship && rm -rf /tmp/ship");
+  await must(SYSTEM.name, "docker rm -f atl-ship && rm -rf /tmp/ship");
   console.log("shipped");
+}
 
-  const keys = `${DIR}/keys.json`;
-  if (!existsSync(keys)) writeFileSync(keys, JSON.stringify({ admin: randomBytes(24).toString("hex"), secretKey: randomBytes(32).toString("base64") }), { mode: 0o600 });
-  const { admin, secretKey } = JSON.parse(readFileSync(keys, "utf8"));
-  const caHash = (await script(system.name, "control-plane.sh", IMAGE, admin, secretKey, systemIP, ...CLUSTERS)).split("\n").pop()!;
-  await cli("login", "--hub", `${systemIP}:7440`, "--token", admin, "--ca-cert-hash", caHash, "--name", "aws");
-  console.log(`control plane up: hub ${systemIP}:7440`);
+// controlPlane (re)starts Postgres, Pebble, the Hub and the Managers on the system VM
+// (aws/control-plane.sh) with empty state and logs this machine's CLI in.
+async function controlPlane() {
+  const s = state();
+  const ip = nodeIP(SYSTEM.name);
+  s.caHash = (await script(SYSTEM.name, "control-plane.sh", IMAGE, s.admin, s.secretKey, ip, ...CLUSTERS)).split("\n").pop()!;
+  save(s);
+  await cli("login", "--hub", `${ip}:7440`, "--token", s.admin, "--ca-cert-hash", s.caHash, "--name", "aws");
+  console.log(`control plane up: hub ${ip}:7440`);
+}
 
+// join admits every worker into its cluster and waits until all are ready.
+async function join() {
+  const { caHash } = state();
+  const ip = nodeIP(SYSTEM.name);
   await Promise.all(WORKERS.map(async (n) => {
     const token = (await cli("join-tokens", "create", "--cluster", n.cluster!)).match(/--token (\S+)/)![1];
     const labels = [n.relay && "atellar.io/relay=true", n.ingress && "atellar.io/ingress=true"].filter(Boolean).map((l) => ` --label ${l}`).join("");
-    const r = await exec(n.name, [
-      `grep -q ' pebble$' /etc/hosts || echo '${systemIP} pebble' >> /etc/hosts`,
-      `atellar agent join --manager ${systemIP}:${7441 + CLUSTERS.indexOf(n.cluster!)} --token ${token} --ca-cert-hash ${caHash} --name ${n.name}${labels}`,
+    await must(n.name, [
+      `grep -q ' pebble$' /etc/hosts || echo '${ip} pebble' >> /etc/hosts`,
+      `atellar agent join --manager ${ip}:${7441 + CLUSTERS.indexOf(n.cluster!)} --token ${token} --ca-cert-hash ${caHash} --name ${n.name}${labels}`,
       "atellar agent install",
     ].join(" && "));
-    if (r.code) throw new Error(`${n.name}: join: ${r.out}${r.err}`);
   }));
   await until("all nodes ready", async () => (await cli("nodes", "list")).split("\n").filter((l) => l.includes(" ready ")).length === WORKERS.length);
   console.log(await cli("nodes", "list"));
@@ -116,11 +134,17 @@ export async function nat(name: string, mode: "cone" | "symmetric") {
   if (r.code) throw new Error(`${name}: ${r.err}`);
 }
 
-export const nodeIP = (name: string) => nodes[name].public_ip!;
+// What OpenTofu knows about the nodes, read on first use: build needs no topology.
+let nodes: Record<string, { public_ip: string | null }> | undefined;
+export function nodeIP(name: string) {
+  nodes ??= JSON.parse(Bun.spawnSync(["tofu", `-chdir=${REPO}/tools/tofu/aws`, "output", "-json", "nodes"]).stdout.toString());
+  return nodes![name].public_ip!;
+}
 
+// One step per command; a deployment is setup (once per topology), build, ship, control-plane, join.
 if (import.meta.main) {
-  const cmd = Bun.argv[2];
-  if (cmd === "setup") await setup();
-  else if (cmd === "deploy") await deploy();
-  else console.log("usage: bun tools/ts/aws.ts setup|deploy");
+  const steps: Record<string, () => Promise<void>> = { setup, build, ship, "control-plane": controlPlane, join };
+  const step = steps[Bun.argv[2]];
+  if (step) await step();
+  else console.log(`usage: bun tools/ts/aws.ts ${Object.keys(steps).join("|")}`);
 }
