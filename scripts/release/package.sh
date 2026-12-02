@@ -27,7 +27,7 @@ bake_release_script() {
 }
 
 rm -rf "${DIST}" "${ASSETS_DIR}"
-mkdir -p "${DIST}/migrations" "${ASSETS_DIR}"
+mkdir -p "${DIST}" "${ASSETS_DIR}"
 
 build_binaries() {
   local goos="$1"
@@ -40,7 +40,7 @@ build_binaries() {
     cd "${REPO_ROOT}"
     export GOOS="${goos}" GOARCH="${goarch}" CGO_ENABLED=0
     go build -trimpath \
-      -ldflags="-s -w -X github.com/hasirciogluhq/atellar/pkg/version.Version=${VERSION}" \
+      -ldflags="-s -w -X github.com/hasirciogluhq/atellar/internal/version.Version=${VERSION}" \
       -o "${out_dir}/atellar" ./cmd/atellar
   )
 }
@@ -50,7 +50,6 @@ for entry in "${PLATFORMS[@]}"; do
   build_binaries "${goos}" "${goarch}"
 done
 
-cp -a "${REPO_ROOT}/pkg/storage/postgres/migrations/." "${DIST}/migrations/"
 bake_release_script "${SCRIPT_DIR}/install.sh" "${DIST}/install.sh"
 bake_release_script "${SCRIPT_DIR}/uninstall.sh" "${DIST}/uninstall.sh"
 cp "${DIST}/install.sh" "${ASSETS_DIR}/install.sh"

@@ -1,0 +1,56 @@
+syntax = "proto3";
+
+package atellar.v1;
+
+import "atellar/v1/meta.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/hasirciogluhq/atellar/api/atellar/v1;atellarv1";
+
+enum JoinTokenKind {
+  JOIN_TOKEN_KIND_UNSPECIFIED = 0;
+  JOIN_TOKEN_KIND_NODE = 1;
+  // Registers the Manager of a new cluster.
+  JOIN_TOKEN_KIND_MANAGER = 2;
+}
+
+message JoinToken {
+  Meta meta = 1;
+  JoinTokenKind kind = 2;
+  string cluster = 3;
+  google.protobuf.Timestamp expire_time = 4;
+  // 0 = unlimited until expiry.
+  int32 max_uses = 5;
+  int32 uses = 6;
+}
+
+message CreateJoinTokenResponse {
+  JoinToken join_token = 1;
+  // Shown once.
+  string secret = 2;
+  // CA pin to pass to join commands.
+  string ca_cert_hash = 3;
+}
+
+message CreateJoinTokenRequest {
+  JoinToken join_token = 1;
+  string request_id = 2;
+}
+
+message ListJoinTokensResponse {
+  repeated JoinToken items = 1;
+}
+
+message JoinTokenEvent {
+  EventType type = 1;
+  JoinToken object = 2;
+}
+
+service JoinTokenService {
+  rpc ListJoinTokens(ListRequest) returns (ListJoinTokensResponse);
+  rpc GetJoinToken(GetRequest) returns (JoinToken);
+  rpc WatchJoinTokens(WatchRequest) returns (stream JoinTokenEvent);
+  rpc CreateJoinToken(CreateJoinTokenRequest) returns (CreateJoinTokenResponse);
+  rpc UpdateJoinToken(JoinToken) returns (JoinToken);
+  rpc DeleteJoinToken(DeleteRequest) returns (DeleteResponse);
+}

@@ -1,0 +1,206 @@
+syntax = "proto3";
+
+package atellar.v1;
+
+import "atellar/v1/configs.proto";
+import "atellar/v1/containers.proto";
+import "atellar/v1/cronjobs.proto";
+import "atellar/v1/daemonsets.proto";
+import "atellar/v1/deployments.proto";
+import "atellar/v1/ingresses.proto";
+import "atellar/v1/jobs.proto";
+import "atellar/v1/meta.proto";
+import "atellar/v1/namespaces.proto";
+import "atellar/v1/network_policies.proto";
+import "atellar/v1/nodes.proto";
+import "atellar/v1/secrets.proto";
+import "atellar/v1/services.proto";
+import "atellar/v1/topology.proto";
+
+option go_package = "github.com/hasirciogluhq/atellar/api/atellar/v1;atellarv1";
+
+// Resource is any object carried on a sync stream.
+message Resource {
+  oneof kind {
+    Namespace namespace = 1;
+    Node node = 2;
+    Container container = 3;
+    Deployment deployment = 4;
+    DaemonSet daemon_set = 5;
+    Job job = 6;
+    CronJob cron_job = 7;
+    Service service = 8;
+    Ingress ingress = 9;
+    NetworkPolicy network_policy = 10;
+    Config config = 11;
+    Secret secret = 12;
+    Segment segment = 13;
+    Path path = 14;
+    IPBlock ip_block = 15;
+    Endpoint endpoint = 16;
+    Peer peer = 17;
+    Route route = 18;
+    ServiceEntry service_entry = 19;
+    PolicySet policy_set = 20;
+    RelaySession relay_session = 21;
+    DNSRecord dns_record = 22;
+    IngressRoute ingress_route = 23;
+    Certificate certificate = 24;
+    AcmeChallenge acme_challenge = 25;
+    ClusterConfig cluster_config = 26;
+  }
+}
+
+// Change is one step of a sync stream: the parent sends every resource once
+// (snapshot), a Change with `synced` set, then only deltas.
+message Change {
+  int64 revision = 1;
+  // "<kind>/<id>", unique per stream.
+  string key = 2;
+  // Absent means the key was deleted.
+  Resource put = 3;
+  bool synced = 4;
+}
+
+message Changes {
+  repeated Change changes = 1;
+}
+
+// IPBlock is an address block the Hub handed to a cluster for one namespace.
+message IPBlock {
+  // Name is the CIDR.
+  Meta meta = 1;
+  string cluster = 2;
+  uint32 namespace_id = 3;
+  string cidr = 4;
+}
+
+// Endpoint is a container address known outside its own cluster.
+message Endpoint {
+  string namespace = 1;
+  uint32 namespace_id = 2;
+  string name = 3;
+  string ipv4 = 4;
+  string ipv6 = 5;
+  map<string, string> labels = 6;
+  string cluster = 7;
+  string node = 8;
+  string node_backbone_ip = 9;
+  bool ready = 10;
+}
+
+// Peer is another node this node exchanges traffic with.
+message Peer {
+  string node = 1;
+  string cluster = 2;
+  string backbone_ip = 3;
+  string public_key = 4;
+  PathType path_type = 5;
+  // WireGuard endpoint (ip:port), or the next hop for trusted underlay.
+  string endpoint = 6;
+  // Candidate addresses to probe and hole-punch (ip:port).
+  repeated string candidates = 7;
+  // Keep NAT mappings open towards this peer.
+  bool keepalive = 8;
+}
+
+// Route maps a remote prefix of a routing domain to the node that owns it.
+message Route {
+  uint32 domain_id = 1;
+  string prefix = 2;
+  uint32 namespace_id = 3;
+  string node_backbone_ip = 4;
+}
+
+message ServiceEntry {
+  string namespace = 1;
+  uint32 namespace_id = 2;
+  string name = 3;
+  ServiceMode mode = 4;
+  string ipv4 = 5;
+  string ipv6 = 6;
+  repeated ServicePort ports = 7;
+  repeated Backend backends = 8;
+}
+
+message Backend {
+  string ipv4 = 1;
+  string ipv6 = 2;
+  // Same cluster as the receiving node; preferred.
+  bool local = 3;
+}
+
+// PolicySet is the compiled NetworkPolicy state for one node's Default domain.
+message PolicySet {
+  // Local containers whose egress is restricted.
+  repeated string egress_restricted = 1;
+  repeated PolicyEntry egress_allow = 2;
+  // Containers anywhere whose ingress is restricted.
+  repeated string ingress_restricted = 3;
+  repeated PolicyEntry ingress_allow = 4;
+}
+
+// PolicyEntry allows src to reach dst; addresses or CIDRs, port 0 = every port.
+message PolicyEntry {
+  string src = 1;
+  string dst = 2;
+  Protocol protocol = 3;
+  int32 port = 4;
+}
+
+// RelaySession tells a relay node to forward WireGuard packets between two nodes.
+message RelaySession {
+  uint32 port = 1;
+  // Source IPs the two nodes send from; ports are learned from traffic.
+  string a_ip = 2;
+  string b_ip = 3;
+}
+
+message DNSRecord {
+  string namespace = 1;
+  uint32 namespace_id = 2;
+  string name = 3;
+  repeated string ipv4 = 4;
+  repeated string ipv6 = 5;
+}
+
+message IngressRoute {
+  string name = 1;
+  IngressProtocol protocol = 2;
+  string host = 3;
+  string path = 4;
+  int32 port = 5;
+  bool proxy_protocol = 6;
+  int32 timeout_seconds = 7;
+  repeated IngressBackend backends = 8;
+}
+
+message IngressBackend {
+  string node_backbone_ip = 1;
+  uint32 namespace_id = 2;
+  string ip = 3;
+  int32 port = 4;
+  bool local = 5;
+}
+
+message Certificate {
+  string host = 1;
+  string cert_pem = 2;
+  string key_pem = 3;
+}
+
+message AcmeChallenge {
+  string token = 1;
+  string key_authorization = 2;
+  // TLS-ALPN-01: host the challenge certificate is for.
+  string host = 3;
+  string cert_pem = 4;
+  string key_pem = 5;
+}
+
+// ClusterConfig carries settings the parent pushes to every child.
+message ClusterConfig {
+  string cluster = 1;
+  // Node only: this node's backbone IP.
+  string backbone_ip = 2;
+}

@@ -1,0 +1,61 @@
+syntax = "proto3";
+
+package atellar.v1;
+
+import "atellar/v1/meta.proto";
+
+option go_package = "github.com/hasirciogluhq/atellar/api/atellar/v1;atellarv1";
+
+enum IngressProtocol {
+  INGRESS_PROTOCOL_UNSPECIFIED = 0;
+  // HTTPS with automatic certificates (default).
+  INGRESS_PROTOCOL_HTTP = 1;
+  // A public TCP port forwarded to the Service.
+  INGRESS_PROTOCOL_TCP = 2;
+}
+
+// Ingress routes public traffic to a Service; every ingress node in every cluster serves every Ingress.
+message Ingress {
+  Meta meta = 1;
+  IngressProtocol protocol = 2;
+  // HTTP: host name and path prefix.
+  string host = 3;
+  string path = 4;
+  // TCP: public port on ingress nodes.
+  int32 port = 5;
+  string service = 6;
+  int32 service_port = 7;
+  // TCP: send a PROXY protocol v2 header to the backend.
+  bool proxy_protocol = 8;
+  // HTTP: per-request timeout, 0 = default (60s).
+  int32 timeout_seconds = 9;
+  IngressStatus status = 10;
+}
+
+message IngressStatus {
+  bool certificate_ready = 1;
+  string message = 2;
+}
+
+message CreateIngressRequest {
+  Ingress ingress = 1;
+  string request_id = 2;
+}
+
+message ListIngressesResponse {
+  repeated Ingress items = 1;
+}
+
+message IngressEvent {
+  EventType type = 1;
+  Ingress object = 2;
+}
+
+service IngressService {
+  rpc ListIngresses(ListRequest) returns (ListIngressesResponse);
+  rpc GetIngress(GetRequest) returns (Ingress);
+  rpc WatchIngresses(WatchRequest) returns (stream IngressEvent);
+  rpc CreateIngress(CreateIngressRequest) returns (Ingress);
+  rpc UpdateIngress(Ingress) returns (Ingress);
+  rpc DeleteIngress(DeleteRequest) returns (DeleteResponse);
+}

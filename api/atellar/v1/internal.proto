@@ -1,0 +1,228 @@
+syntax = "proto3";
+
+package atellar.v1;
+
+import "atellar/v1/containers.proto";
+import "atellar/v1/events.proto";
+import "atellar/v1/flows.proto";
+import "atellar/v1/nodes.proto";
+import "atellar/v1/sync.proto";
+import "atellar/v1/topology.proto";
+
+option go_package = "github.com/hasirciogluhq/atellar/api/atellar/v1;atellarv1";
+
+// Messages and services between Atellar components; not for users.
+
+message RegisterNodeRequest {
+  string token = 1;
+  string name = 2;
+  map<string, string> labels = 3;
+  string wireguard_public_key = 4;
+  // PEM CSR for the node certificate (origin listener, peer identity).
+  string csr_pem = 5;
+}
+
+message RegisterNodeResponse {
+  string node = 1;
+  string cluster = 2;
+  string api_key = 3;
+  string backbone_ip = 4;
+  string cert_pem = 5;
+  string ca_pem = 6;
+}
+
+message RenewNodeRequest {
+  string csr_pem = 1;
+  // Set by the Manager when it forwards the call to the Hub.
+  string node = 2;
+}
+
+message RenewNodeResponse {
+  string api_key = 1;
+  string cert_pem = 2;
+}
+
+message RegisterManagerRequest {
+  string token = 1;
+  // CSR for the Manager's server certificate.
+  string csr_pem = 2;
+}
+
+message RegisterManagerResponse {
+  string cluster = 1;
+  string api_key = 2;
+  string ca_pem = 3;
+  string cert_pem = 4;
+  // Signs node and workload tokens of this cluster.
+  bytes cluster_key = 5;
+}
+
+message AllocateBlockRequest {
+  uint32 namespace_id = 1;
+  // 4 or 6.
+  int32 family = 2;
+}
+
+message IssueCertificateRequest {
+  string csr_pem = 1;
+  // Workload the certificate is for, e.g. "ingress"; empty renews the
+  // Manager's own server certificate.
+  string workload = 2;
+}
+
+message IssueCertificateResponse {
+  string cert_pem = 1;
+}
+
+// LogRequest asks the node running a container for its log; answered with LogData.
+message LogRequest {
+  string id = 1;
+  string namespace = 2;
+  string name = 3;
+  bool follow = 4;
+  int32 tail = 5;
+  // Stops a follow.
+  bool cancel = 6;
+}
+
+message LogData {
+  string id = 1;
+  repeated LogLine lines = 2;
+  // No more data for this request.
+  bool done = 3;
+  string error = 4;
+}
+
+// PeerHealth is a node's view of its peers, reported every probe round.
+message PeerHealth {
+  repeated PeerState peers = 1;
+}
+
+message PeerState {
+  string node = 1;
+  bool up = 2;
+  int64 rtt_micros = 3;
+  // WireGuard endpoint seen on the last handshake (ip:port), reveals NAT mappings.
+  string observed_endpoint = 4;
+  // Candidate addresses that answered probes.
+  repeated string reachable = 5;
+}
+
+message FlowBatch {
+  repeated Flow flows = 1;
+}
+
+message ContainerGone {
+  string namespace = 1;
+  string name = 2;
+}
+
+message AgentMessage {
+  oneof msg {
+    // Node facts and heartbeat; sent first and then every 10s.
+    Node node = 1;
+    // Full status of one container; the agent is the source of truth.
+    Container container = 2;
+    ContainerGone container_gone = 3;
+    // All containers sent after (re)connecting; containers missing from it are gone.
+    ContainerList container_list = 4;
+    PeerHealth peer_health = 5;
+    Event event = 6;
+    FlowBatch flows = 7;
+    LogData log = 8;
+  }
+}
+
+message ContainerList {
+  repeated Container items = 1;
+}
+
+message AgentUpdate {
+  oneof msg {
+    Changes changes = 1;
+    LogRequest log = 2;
+  }
+}
+
+message ManagerMessage {
+  oneof msg {
+    // Cluster facts and heartbeat.
+    ClusterReport report = 1;
+    // Node status; nodes are created and deleted only by the Hub.
+    Node node = 2;
+    Container container = 4;
+    ContainerGone container_gone = 5;
+    ContainerList container_list = 6;
+    Event event = 7;
+    FlowBatch flows = 8;
+    LogData log = 9;
+    Segment segment = 10;
+    string segment_gone = 11;
+    Path path = 12;
+    string path_gone = 13;
+    // Workload status computed by the Manager.
+    Resource workload_status = 14;
+  }
+}
+
+message ClusterReport {
+  string version = 1;
+}
+
+message HubUpdate {
+  oneof msg {
+    Changes changes = 1;
+    LogRequest log = 2;
+    // Delete a container the Manager created for a workload (it is recreated).
+    ContainerGone delete_container = 3;
+  }
+}
+
+// HubService is served by the Hub and called by Managers.
+service HubService {
+  // Token-authenticated: turns a Manager join token into the cluster's credentials.
+  rpc RegisterManager(RegisterManagerRequest) returns (RegisterManagerResponse);
+  // Forwarded node join; carries the node's join token.
+  rpc RegisterNode(RegisterNodeRequest) returns (RegisterNodeResponse);
+  // Renews the credentials of a node of the calling Manager's cluster.
+  rpc RenewNode(RenewNodeRequest) returns (RenewNodeResponse);
+  rpc AllocateBlock(AllocateBlockRequest) returns (IPBlock);
+  rpc IssueCertificate(IssueCertificateRequest) returns (IssueCertificateResponse);
+  rpc Sync(stream ManagerMessage) returns (stream HubUpdate);
+}
+
+message WorkloadMessage {
+  oneof msg {
+    // First message: resource kinds wanted (dns_record, ingress_route, ...).
+    Subscribe subscribe = 1;
+    // Ingress: CSR for the tunnel client certificate.
+    string csr_pem = 2;
+    // Ingress: certificate obtained through ACME, stored as a Secret.
+    Certificate certificate = 3;
+    AcmeChallenge acme_challenge = 4;
+    // Ingress: ACME lease for a host; granted leases come back as `lease`.
+    string acquire_lease = 5;
+  }
+}
+
+message Subscribe {
+  repeated string kinds = 1;
+  string node = 2;
+}
+
+message WorkloadUpdate {
+  oneof msg {
+    Changes changes = 1;
+    string cert_pem = 2;
+    string lease = 3;
+  }
+}
+
+// ManagerService is served by the Manager and called by agents and system workloads.
+service ManagerService {
+  // Token-authenticated node join, forwarded to the Hub.
+  rpc RegisterNode(RegisterNodeRequest) returns (RegisterNodeResponse);
+  rpc RenewNode(RenewNodeRequest) returns (RenewNodeResponse);
+  rpc Sync(stream AgentMessage) returns (stream AgentUpdate);
+  rpc Subscribe(stream WorkloadMessage) returns (stream WorkloadUpdate);
+}

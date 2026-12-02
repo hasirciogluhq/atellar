@@ -1,0 +1,59 @@
+syntax = "proto3";
+
+package atellar.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/hasirciogluhq/atellar/api/atellar/v1;atellarv1";
+
+// Meta is carried by every object.
+message Meta {
+  // Prefixed ID (node_..., ctr_...), set by the server.
+  string id = 1;
+  // Unique per namespace and kind (per kind for cluster-wide kinds).
+  string name = 2;
+  // Empty for cluster-wide kinds (Node, Cluster, Namespace, Role, ...).
+  string namespace = 3;
+  // Used by selectors.
+  map<string, string> labels = 4;
+  // Free-form notes for tools and humans, never interpreted.
+  map<string, string> annotations = 5;
+  // Bumped on every write; Update with a stale value fails with ABORTED.
+  int64 resource_version = 6;
+  google.protobuf.Timestamp create_time = 7;
+  google.protobuf.Timestamp update_time = 8;
+}
+
+message GetRequest {
+  string namespace = 1;
+  string name = 2;
+}
+
+message ListRequest {
+  // Empty lists every namespace the caller may read.
+  string namespace = 1;
+  // Comma-separated key=value pairs, all must match.
+  string label_selector = 2;
+}
+
+message WatchRequest {
+  string namespace = 1;
+  string label_selector = 2;
+}
+
+message DeleteRequest {
+  string namespace = 1;
+  string name = 2;
+}
+
+message DeleteResponse {}
+
+enum EventType {
+  EVENT_TYPE_UNSPECIFIED = 0;
+  // Sent once per existing object when a watch starts.
+  EVENT_TYPE_ADDED = 1;
+  EVENT_TYPE_MODIFIED = 2;
+  EVENT_TYPE_DELETED = 3;
+  // Marks the end of the initial list; later events are live changes.
+  EVENT_TYPE_SYNCED = 4;
+}

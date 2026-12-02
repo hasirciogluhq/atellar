@@ -1,0 +1,71 @@
+syntax = "proto3";
+
+package atellar.v1;
+
+import "atellar/v1/meta.proto";
+import "atellar/v1/namespaces.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/hasirciogluhq/atellar/api/atellar/v1;atellarv1";
+
+enum NodeState {
+  NODE_STATE_UNSPECIFIED = 0;
+  NODE_STATE_READY = 1;
+  // No heartbeat for 30s; nothing moves yet.
+  NODE_STATE_NOT_READY = 2;
+  // Unreachable by the Manager and its peers for nodeLostAfter.
+  NODE_STATE_LOST = 3;
+}
+
+message Node {
+  Meta meta = 1;
+  // Cluster name.
+  string cluster = 2;
+  // Excluded from scheduling; running containers stay.
+  bool unschedulable = 3;
+  NodeStatus status = 4;
+}
+
+message NodeStatus {
+  NodeState state = 1;
+  // Hub-allocated /32 from 100.64.0.0/10.
+  string backbone_ip = 2;
+  string wireguard_public_key = 3;
+  // Interface addresses with prefix (10.0.1.5/24, 2001:db8::5/64).
+  repeated string addresses = 4;
+  // Address the Manager sees the agent connect from.
+  string observed_ip = 5;
+  NodeResources capacity = 6;
+  NodeResources allocated = 7;
+  string os = 8;
+  string kernel = 9;
+  string arch = 10;
+  string agent_version = 11;
+  google.protobuf.Timestamp last_heartbeat = 12;
+  // Runtime classes available on the node.
+  repeated RuntimeClass runtime_classes = 13;
+}
+
+message NodeResources {
+  int64 cpu_millis = 1;
+  int64 memory_bytes = 2;
+  int64 pids = 3;
+}
+
+message ListNodesResponse {
+  repeated Node items = 1;
+}
+
+message NodeEvent {
+  EventType type = 1;
+  Node object = 2;
+}
+
+// Nodes are created by joining (atellar node join), never through Create.
+service NodeService {
+  rpc ListNodes(ListRequest) returns (ListNodesResponse);
+  rpc GetNode(GetRequest) returns (Node);
+  rpc WatchNodes(WatchRequest) returns (stream NodeEvent);
+  rpc UpdateNode(Node) returns (Node);
+  rpc DeleteNode(DeleteRequest) returns (DeleteResponse);
+}

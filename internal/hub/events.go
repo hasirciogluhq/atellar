@@ -1,0 +1,74 @@
+package hub
+
+import (
+	"context"
+	"net/http"
+
+	"connectrpc.com/connect"
+
+	v1 "github.com/hasirciogluhq/atellar/api/atellar/v1"
+	"github.com/hasirciogluhq/atellar/internal/auth"
+	"github.com/hasirciogluhq/atellar/internal/store"
+)
+
+// Events are forwarded by Managers and kept for an hour.
+func (h *Hub) events() kindAPI[v1.Event, *v1.Event, struct{}, v1.ListEventsResponse, v1.EventEvent] {
+	return kindAPI[v1.Event, *v1.Event, struct{}, v1.ListEventsResponse, v1.EventEvent]{
+		kind: store.Events, service: "EventService", singular: "Event", plural: "Events",
+		list:  func(items []*v1.Event) *v1.ListEventsResponse { return &v1.ListEventsResponse{Items: items} },
+		event: func(t v1.EventType, o *v1.Event) *v1.EventEvent { return &v1.EventEvent{Type: t, Object: o} },
+	}
+}
+
+// mountAudit serves the audit log.
+func (h *Hub) mountAudit(mux *http.ServeMux) {
+	proc := "/atellar.v1.AuditService/ListAudit"
+	mux.Handle(proc, connect.NewUnaryHandler(proc, func(ctx context.Context, req *connect.Request[v1.ListAuditRequest]) (*connect.Response[v1.ListAuditResponse], error) {
+		if err := h.authorize(ctx, "audit", auth.Read, ""); err != nil {
+			return nil, err
+		}
+		items, err := h.store.ListAudit(ctx, req.Msg.GetSubject(), int(req.Msg.GetLimit()))
+		if err != nil {
+			return nil, storeErr(err)
+		}
+		return connect.NewResponse(&v1.ListAuditResponse{Items: items}), nil
+	}, h.handlerOptions()...))
+}
+
+// mountFlows serves recent flows and a live stream of new ones.
+func (h *Hub) mountFlows(mux *http.ServeMux) {
+	opts := h.handlerOptions()
+	list := "/atellar.v1.FlowService/ListFlows"
+	mux.Handle(list, connect.NewUnaryHandler(list, func(ctx context.Context, req *connect.Request[v1.FlowsRequest]) (*connect.Response[v1.ListFlowsResponse], error) {
+		if err := h.authorize(ctx, "flows", auth.Read, req.Msg.GetNamespace()); err != nil {
+			return nil, err
+		}
+		items, err := h.store.ListFlows(ctx, req.Msg)
+		if err != nil {
+			return nil, storeErr(err)
+		}
+		return connect.NewResponse(&v1.ListFlowsResponse{Items: items}), nil
+	}, opts...))
+
+	watch := "/atellar.v1.FlowService/WatchFlows"
+	mux.Handle(watch, connect.NewServerStreamHandler(watch, func(ctx context.Context, req *connect.Request[v1.FlowsRequest], s *connect.ServerStream[v1.Flow]) error {
+		if err := h.authorize(ctx, "flows", auth.Read, req.Msg.GetNamespace()); err != nil {
+			return err
+		}
+		sub := h.flows.Subscribe(func(f *v1.Flow) bool { return store.FlowMatches(f, req.Msg) })
+		defer sub.Cancel()
+		for {
+			select {
+			case <-ctx.Done():
+				return nil
+			case f, ok := <-sub.C():
+				if !ok {
+					return connect.NewError(connect.CodeUnavailable, errSlow)
+				}
+				if err := s.Send(f); err != nil {
+					return err
+				}
+			}
+		}
+	}, opts...))
+}

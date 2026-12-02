@@ -1,0 +1,36 @@
+syntax = "proto3";
+
+package atellar.v1;
+
+import "atellar/v1/meta.proto";
+
+option go_package = "github.com/hasirciogluhq/atellar/api/atellar/v1;atellarv1";
+
+message User {
+  Meta meta = 1;
+  string display_name = 2;
+  bool disabled = 3;
+}
+
+message CreateUserRequest {
+  User user = 1;
+  string request_id = 2;
+}
+
+message ListUsersResponse {
+  repeated User items = 1;
+}
+
+message UserEvent {
+  EventType type = 1;
+  User object = 2;
+}
+
+service UserService {
+  rpc ListUsers(ListRequest) returns (ListUsersResponse);
+  rpc GetUser(GetRequest) returns (User);
+  rpc WatchUsers(WatchRequest) returns (stream UserEvent);
+  rpc CreateUser(CreateUserRequest) returns (User);
+  rpc UpdateUser(User) returns (User);
+  rpc DeleteUser(DeleteRequest) returns (DeleteResponse);
+}

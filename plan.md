@@ -316,7 +316,7 @@ UDP source port = hash of the inner flow. Overhead 36 bytes.
 
 ### Packet path
 
-- `from_container` (host veth ingress): anti-spoofing, bandwidth (EDT timestamp), flow record, `skb->mark` = the domain's zone, `TC_ACT_OK`. The kernel routes in the VRF: local container → its veth; remote → `atl-tx`; else internet egress.
+- `from_container` (host veth ingress): anti-spoofing, bandwidth (token-bucket policer), flow record, `skb->mark` = the domain's zone, `TC_ACT_OK`. The kernel routes in the VRF: local container → its veth; remote → `atl-tx`; else internet egress.
 - `to_remote` (`atl-tx` egress): `remote[{domain, dst}]` → push outer headers with `bpf_skb_adjust_room(BPF_ADJ_ROOM_MAC, ENCAP_L3_IPV4 | ENCAP_L4_UDP)` (GSO packets stay GSO; WireGuard segments them; outer UDP checksum 0) → `bpf_fib_lookup` (main table) → by `nodes[peer].path_type`: WireGuard paths `bpf_redirect(wg_ifindex, 0)` (L3 device, the kernel drops the MAC header), trusted underlay `bpf_redirect_neigh`. Underlay/WireGuard/relay routes stay plain kernel routes.
 - `from_backbone` (WireGuard/underlay ingress): check port, magic, version; outer src must be in `nodes` **and** the packet must arrive on `nodes[src].ingress_ifindex`: WireGuard ingress is accepted because cryptokey routing (`AllowedIPs` = the peer's backbone IP) proves the source; underlay ingress only for peers whose path is `trusted underlay`. Anything else is dropped with reason `spoof`. Then strip outer headers and look at `ns_vrf[namespace_id]`:
   - **Private domains (fast path)**: `bpf_fib_lookup` with `ifindex` = a slave of the domain's VRF (the l3mdev rule selects the VRF table; works on 5.10, no `BPF_FIB_LOOKUP_TBID` needed) → `bpf_redirect_neigh` to the veth the kernel returns. Bypasses netfilter, which is fine: Private domains have no NetworkPolicy.
@@ -344,7 +344,7 @@ The mark comes from `from_container` (container traffic), from `SO_MARK` (host p
 
 ### Bandwidth and fairness
 
-Per-container egress limit with EDT (eBPF sets `skb->tstamp`, `fq` qdisc paces). CPU, memory, IO and pids via cgroup v2 limits keep neighbors from starving each other.
+Per-container egress limit with a token-bucket policer in `from_container` (packets over the rate are dropped with reason `bandwidth`). EDT pacing does not work here: `from_container` runs at tc ingress and the forwarding path clears `skb->tstamp` (keeping it needs `BPF_SKB_TSTAMP_DELIVERY_MONO`, kernel 5.18+). CPU, memory, IO and pids via cgroup v2 limits keep neighbors from starving each other.
 
 ### Map sync
 

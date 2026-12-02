@@ -1,0 +1,37 @@
+syntax = "proto3";
+
+package atellar.v1;
+
+import "atellar/v1/meta.proto";
+
+option go_package = "github.com/hasirciogluhq/atellar/api/atellar/v1;atellarv1";
+
+message Role {
+  Meta meta = 1;
+  repeated string scopes = 2;
+  // Seeded roles (admin, viewer, deployer) cannot be changed.
+  bool builtin = 3;
+}
+
+message CreateRoleRequest {
+  Role role = 1;
+  string request_id = 2;
+}
+
+message ListRolesResponse {
+  repeated Role items = 1;
+}
+
+message RoleEvent {
+  EventType type = 1;
+  Role object = 2;
+}
+
+service RoleService {
+  rpc ListRoles(ListRequest) returns (ListRolesResponse);
+  rpc GetRole(GetRequest) returns (Role);
+  rpc WatchRoles(WatchRequest) returns (stream RoleEvent);
+  rpc CreateRole(CreateRoleRequest) returns (Role);
+  rpc UpdateRole(Role) returns (Role);
+  rpc DeleteRole(DeleteRequest) returns (DeleteResponse);
+}

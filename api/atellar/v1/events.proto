@@ -1,0 +1,69 @@
+syntax = "proto3";
+
+package atellar.v1;
+
+import "atellar/v1/meta.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/hasirciogluhq/atellar/api/atellar/v1;atellarv1";
+
+// Event records what happened to an object; kept 1h in the Manager.
+message Event {
+  Meta meta = 1;
+  // Normal or Warning.
+  string type = 2;
+  string reason = 3;
+  // kind/name, e.g. container/web-x7k2p.
+  string object = 4;
+  string message = 5;
+  int32 count = 6;
+  string cluster = 7;
+  string node = 8;
+  google.protobuf.Timestamp first_time = 9;
+  google.protobuf.Timestamp last_time = 10;
+}
+
+message ListEventsResponse {
+  repeated Event items = 1;
+}
+
+message EventEvent {
+  EventType type = 1;
+  Event object = 2;
+}
+
+service EventService {
+  rpc ListEvents(ListRequest) returns (ListEventsResponse);
+  rpc WatchEvents(WatchRequest) returns (stream EventEvent);
+}
+
+message AuditEntry {
+  string id = 1;
+  google.protobuf.Timestamp time = 2;
+  SubjectRef subject = 3;
+  // Procedure, e.g. /atellar.v1.NamespaceService/CreateNamespace.
+  string action = 4;
+  string namespace = 5;
+  string name = 6;
+  // OK or the error code.
+  string result = 7;
+}
+
+message SubjectRef {
+  string type = 1;
+  string name = 2;
+}
+
+message ListAuditRequest {
+  // Most recent first, default 100.
+  int32 limit = 1;
+  string subject = 2;
+}
+
+message ListAuditResponse {
+  repeated AuditEntry items = 1;
+}
+
+service AuditService {
+  rpc ListAudit(ListAuditRequest) returns (ListAuditResponse);
+}

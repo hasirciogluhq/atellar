@@ -1,0 +1,55 @@
+syntax = "proto3";
+
+package atellar.v1;
+
+import "atellar/v1/jobs.proto";
+import "atellar/v1/meta.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/hasirciogluhq/atellar/api/atellar/v1;atellarv1";
+
+enum ConcurrencyPolicy {
+  CONCURRENCY_POLICY_UNSPECIFIED = 0;
+  CONCURRENCY_POLICY_ALLOW = 1;
+  CONCURRENCY_POLICY_FORBID = 2;
+  CONCURRENCY_POLICY_REPLACE = 3;
+}
+
+message CronJob {
+  Meta meta = 1;
+  // Standard 5-field cron expression, UTC.
+  string schedule = 2;
+  ConcurrencyPolicy concurrency_policy = 3;
+  bool suspend = 4;
+  JobSpec job = 5;
+  CronJobStatus status = 6;
+}
+
+message CronJobStatus {
+  string cluster = 1;
+  google.protobuf.Timestamp last_schedule_time = 2;
+  repeated string active_jobs = 3;
+}
+
+message CreateCronJobRequest {
+  CronJob cron_job = 1;
+  string request_id = 2;
+}
+
+message ListCronJobsResponse {
+  repeated CronJob items = 1;
+}
+
+message CronJobEvent {
+  EventType type = 1;
+  CronJob object = 2;
+}
+
+service CronJobService {
+  rpc ListCronJobs(ListRequest) returns (ListCronJobsResponse);
+  rpc GetCronJob(GetRequest) returns (CronJob);
+  rpc WatchCronJobs(WatchRequest) returns (stream CronJobEvent);
+  rpc CreateCronJob(CreateCronJobRequest) returns (CronJob);
+  rpc UpdateCronJob(CronJob) returns (CronJob);
+  rpc DeleteCronJob(DeleteRequest) returns (DeleteResponse);
+}

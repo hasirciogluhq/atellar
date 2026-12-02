@@ -1,10 +1,14 @@
 version: "2"
 sql:
   - engine: "postgresql"
-    queries: "./pkg/storage/postgres/queries/*"
-    schema: "./pkg/storage/postgres/migrations/*.sql"
+    queries: "internal/store/postgres/queries"
+    schema: "internal/store/postgres/migrations"
     gen:
       go:
         package: "db"
-        out: "pkg/storage/postgres/db"
+        out: "internal/store/postgres/db"
         sql_package: "pgx/v5"
+        omit_unused_structs: true
+        overrides:
+          - db_type: "timestamptz"
+            go_type: "time.Time"

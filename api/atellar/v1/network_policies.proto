@@ -1,0 +1,63 @@
+syntax = "proto3";
+
+package atellar.v1;
+
+import "atellar/v1/meta.proto";
+import "atellar/v1/services.proto";
+
+option go_package = "github.com/hasirciogluhq/atellar/api/atellar/v1;atellarv1";
+
+// NetworkPolicy restricts traffic of selected containers in a Default namespace.
+message NetworkPolicy {
+  Meta meta = 1;
+  // Containers the policy applies to; empty selects all in the namespace.
+  map<string, string> selector = 2;
+  // When set, only listed ingress peers may connect to selected containers.
+  bool restrict_ingress = 3;
+  repeated PolicyRule ingress = 4;
+  // When set, selected containers may only connect to listed egress peers.
+  bool restrict_egress = 5;
+  repeated PolicyRule egress = 6;
+}
+
+message PolicyRule {
+  repeated PolicyPeer peers = 1;
+  // Empty means every port.
+  repeated PolicyPort ports = 2;
+}
+
+message PolicyPeer {
+  // Namespaces by label; with no selectors only the policy's namespace.
+  map<string, string> namespace_selector = 1;
+  map<string, string> selector = 2;
+  // Overrides the selectors when set.
+  string cidr = 3;
+}
+
+message PolicyPort {
+  Protocol protocol = 1;
+  int32 port = 2;
+}
+
+message CreateNetworkPolicyRequest {
+  NetworkPolicy network_policy = 1;
+  string request_id = 2;
+}
+
+message ListNetworkPoliciesResponse {
+  repeated NetworkPolicy items = 1;
+}
+
+message NetworkPolicyEvent {
+  EventType type = 1;
+  NetworkPolicy object = 2;
+}
+
+service NetworkPolicyService {
+  rpc ListNetworkPolicies(ListRequest) returns (ListNetworkPoliciesResponse);
+  rpc GetNetworkPolicy(GetRequest) returns (NetworkPolicy);
+  rpc WatchNetworkPolicies(WatchRequest) returns (stream NetworkPolicyEvent);
+  rpc CreateNetworkPolicy(CreateNetworkPolicyRequest) returns (NetworkPolicy);
+  rpc UpdateNetworkPolicy(NetworkPolicy) returns (NetworkPolicy);
+  rpc DeleteNetworkPolicy(DeleteRequest) returns (DeleteResponse);
+}

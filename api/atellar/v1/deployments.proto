@@ -1,0 +1,71 @@
+syntax = "proto3";
+
+package atellar.v1;
+
+import "atellar/v1/containers.proto";
+import "atellar/v1/meta.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/hasirciogluhq/atellar/api/atellar/v1;atellarv1";
+
+message Deployment {
+  Meta meta = 1;
+  Template template = 2;
+  int32 replicas = 3;
+  Placement placement = 4;
+  // Extra replicas allowed above `replicas` during a rollout (default 1).
+  int32 max_surge = 5;
+  // Replicas allowed to be unready during a rollout (default 0).
+  int32 max_unavailable = 6;
+  // Last 10 templates, newest last; written by the server.
+  repeated DeploymentRevision history = 7;
+  DeploymentStatus status = 8;
+}
+
+message DeploymentRevision {
+  int64 revision = 1;
+  // Hash of the template, stored on its containers.
+  string hash = 2;
+  Template template = 3;
+  google.protobuf.Timestamp create_time = 4;
+}
+
+message DeploymentStatus {
+  // Cluster picked by the Hub.
+  string cluster = 1;
+  int64 revision = 2;
+  int32 replicas = 3;
+  int32 ready_replicas = 4;
+  int32 updated_replicas = 5;
+}
+
+message RollbackDeploymentRequest {
+  string namespace = 1;
+  string name = 2;
+  // 0 = the previous revision.
+  int64 revision = 3;
+}
+
+message CreateDeploymentRequest {
+  Deployment deployment = 1;
+  string request_id = 2;
+}
+
+message ListDeploymentsResponse {
+  repeated Deployment items = 1;
+}
+
+message DeploymentEvent {
+  EventType type = 1;
+  Deployment object = 2;
+}
+
+service DeploymentService {
+  rpc ListDeployments(ListRequest) returns (ListDeploymentsResponse);
+  rpc GetDeployment(GetRequest) returns (Deployment);
+  rpc WatchDeployments(WatchRequest) returns (stream DeploymentEvent);
+  rpc CreateDeployment(CreateDeploymentRequest) returns (Deployment);
+  rpc UpdateDeployment(Deployment) returns (Deployment);
+  rpc DeleteDeployment(DeleteRequest) returns (DeleteResponse);
+  rpc RollbackDeployment(RollbackDeploymentRequest) returns (Deployment);
+}

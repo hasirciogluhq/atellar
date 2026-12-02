@@ -1,0 +1,69 @@
+syntax = "proto3";
+
+package atellar.v1;
+
+import "atellar/v1/meta.proto";
+
+option go_package = "github.com/hasirciogluhq/atellar/api/atellar/v1;atellarv1";
+
+enum ServiceMode {
+  SERVICE_MODE_UNSPECIFIED = 0;
+  // Stable ServiceIP pair, load balanced by socket LB or the DNAT fallback (default).
+  SERVICE_MODE_VIP = 1;
+  // No ServiceIP; the name resolves to the ready backends.
+  SERVICE_MODE_DNS = 2;
+}
+
+enum Protocol {
+  PROTOCOL_UNSPECIFIED = 0;
+  PROTOCOL_TCP = 1;
+  PROTOCOL_UDP = 2;
+}
+
+message ServicePort {
+  string name = 1;
+  int32 port = 2;
+  // Container port (default: port).
+  int32 target_port = 3;
+  Protocol protocol = 4;
+}
+
+// Service names the ready containers matching its selector in its namespace, across all clusters.
+message Service {
+  Meta meta = 1;
+  map<string, string> selector = 2;
+  repeated ServicePort ports = 3;
+  // Fixed at creation.
+  ServiceMode mode = 4;
+  ServiceStatus status = 5;
+}
+
+message ServiceStatus {
+  // ServiceIPs (vip mode).
+  string ipv4 = 1;
+  string ipv6 = 2;
+  int32 ready_backends = 3;
+}
+
+message CreateServiceRequest {
+  Service service = 1;
+  string request_id = 2;
+}
+
+message ListServicesResponse {
+  repeated Service items = 1;
+}
+
+message ServiceEvent {
+  EventType type = 1;
+  Service object = 2;
+}
+
+service ServiceService {
+  rpc ListServices(ListRequest) returns (ListServicesResponse);
+  rpc GetService(GetRequest) returns (Service);
+  rpc WatchServices(WatchRequest) returns (stream ServiceEvent);
+  rpc CreateService(CreateServiceRequest) returns (Service);
+  rpc UpdateService(Service) returns (Service);
+  rpc DeleteService(DeleteRequest) returns (DeleteResponse);
+}

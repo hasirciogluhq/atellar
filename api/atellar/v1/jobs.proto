@@ -1,0 +1,68 @@
+syntax = "proto3";
+
+package atellar.v1;
+
+import "atellar/v1/containers.proto";
+import "atellar/v1/meta.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/hasirciogluhq/atellar/api/atellar/v1;atellarv1";
+
+message JobSpec {
+  Template template = 1;
+  Placement placement = 2;
+  // Successful containers needed (default 1).
+  int32 completions = 3;
+  // Containers running at once (default 1).
+  int32 parallelism = 4;
+  // Failed containers tolerated before the Job fails (default 6).
+  int32 backoff_limit = 5;
+}
+
+enum JobPhase {
+  JOB_PHASE_UNSPECIFIED = 0;
+  JOB_PHASE_RUNNING = 1;
+  JOB_PHASE_SUCCEEDED = 2;
+  JOB_PHASE_FAILED = 3;
+}
+
+message Job {
+  Meta meta = 1;
+  JobSpec spec = 2;
+  // "cronjob/<name>" when created by a CronJob.
+  string owner = 3;
+  JobStatus status = 4;
+}
+
+message JobStatus {
+  string cluster = 1;
+  JobPhase phase = 2;
+  int32 active = 3;
+  int32 succeeded = 4;
+  int32 failed = 5;
+  google.protobuf.Timestamp start_time = 6;
+  google.protobuf.Timestamp completion_time = 7;
+}
+
+message CreateJobRequest {
+  Job job = 1;
+  string request_id = 2;
+}
+
+message ListJobsResponse {
+  repeated Job items = 1;
+}
+
+message JobEvent {
+  EventType type = 1;
+  Job object = 2;
+}
+
+service JobService {
+  rpc ListJobs(ListRequest) returns (ListJobsResponse);
+  rpc GetJob(GetRequest) returns (Job);
+  rpc WatchJobs(WatchRequest) returns (stream JobEvent);
+  rpc CreateJob(CreateJobRequest) returns (Job);
+  rpc UpdateJob(Job) returns (Job);
+  rpc DeleteJob(DeleteRequest) returns (DeleteResponse);
+}

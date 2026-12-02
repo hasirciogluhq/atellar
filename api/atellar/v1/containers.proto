@@ -1,0 +1,204 @@
+syntax = "proto3";
+
+package atellar.v1;
+
+import "atellar/v1/meta.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/hasirciogluhq/atellar/api/atellar/v1;atellarv1";
+
+enum RestartPolicy {
+  RESTART_POLICY_UNSPECIFIED = 0;
+  RESTART_POLICY_ALWAYS = 1;
+  RESTART_POLICY_ON_FAILURE = 2;
+  RESTART_POLICY_NO = 3;
+}
+
+enum FailurePolicy {
+  FAILURE_POLICY_UNSPECIFIED = 0;
+  // Recreate elsewhere when the node is Lost (default).
+  FAILURE_POLICY_RESCHEDULE = 1;
+  // Never move.
+  FAILURE_POLICY_STAY = 2;
+}
+
+// ContainerSpec is what to run; shared by Container and every workload template.
+message ContainerSpec {
+  string image = 1;
+  // Replaces the image entrypoint.
+  repeated string command = 2;
+  // Replaces the image cmd.
+  repeated string args = 3;
+  string working_dir = 4;
+  repeated EnvVar env = 5;
+  repeated Mount mounts = 6;
+  Resources resources = 7;
+  RestartPolicy restart_policy = 8;
+  Probe startup_probe = 9;
+  Probe liveness_probe = 10;
+  Probe readiness_probe = 11;
+  // System namespace only: run in the host network namespace.
+  bool host_network = 12;
+  // System namespace only: all capabilities, no seccomp.
+  bool privileged = 13;
+}
+
+message EnvVar {
+  // Empty when the whole object is imported (every key becomes a variable).
+  string name = 1;
+  oneof source {
+    string value = 2;
+    KeyRef config = 3;
+    KeyRef secret = 4;
+  }
+}
+
+// KeyRef points at a Config or Secret in the container's namespace.
+message KeyRef {
+  string name = 1;
+  // Empty means every key.
+  string key = 2;
+}
+
+message Mount {
+  // Directory, or file path when a single key is mounted.
+  string path = 1;
+  oneof source {
+    KeyRef config = 2;
+    KeyRef secret = 3;
+    // System namespace only.
+    string host_path = 4;
+  }
+  bool read_only = 5;
+}
+
+message Resources {
+  int64 cpu_request_millis = 1;
+  int64 memory_request_bytes = 2;
+  int64 cpu_limit_millis = 3;
+  int64 memory_limit_bytes = 4;
+  int64 pids_limit = 5;
+  // Egress limit in bits per second, 0 = none.
+  int64 bandwidth_bps = 6;
+}
+
+message Probe {
+  oneof handler {
+    ExecAction exec = 1;
+    HTTPGetAction http = 2;
+    TCPSocketAction tcp = 3;
+  }
+  int32 initial_delay_seconds = 4;
+  int32 period_seconds = 5;
+  int32 timeout_seconds = 6;
+  int32 failure_threshold = 7;
+}
+
+message ExecAction {
+  repeated string command = 1;
+}
+
+message HTTPGetAction {
+  string path = 1;
+  int32 port = 2;
+}
+
+message TCPSocketAction {
+  int32 port = 1;
+}
+
+// Template is the container a workload creates copies of.
+message Template {
+  // Copied to every container; selectors of Services match these.
+  map<string, string> labels = 1;
+  ContainerSpec spec = 2;
+}
+
+// Placement selects where a workload may run.
+message Placement {
+  // Labels a cluster must have.
+  map<string, string> cluster_selector = 1;
+  // Labels a node must have.
+  map<string, string> node_selector = 2;
+}
+
+enum ContainerPhase {
+  CONTAINER_PHASE_UNSPECIFIED = 0;
+  // Waiting for a cluster or node.
+  CONTAINER_PHASE_PENDING = 1;
+  // Assigned to a node, being created.
+  CONTAINER_PHASE_CREATING = 2;
+  CONTAINER_PHASE_RUNNING = 3;
+  // Waiting for the restart backoff.
+  CONTAINER_PHASE_BACKOFF = 4;
+  // Exited 0 and not restarted.
+  CONTAINER_PHASE_SUCCEEDED = 5;
+  // Exited non-zero and not restarted, or could not be created.
+  CONTAINER_PHASE_FAILED = 6;
+}
+
+message Container {
+  Meta meta = 1;
+  ContainerSpec spec = 2;
+  Placement placement = 3;
+  FailurePolicy failure_policy = 4;
+  // Set when a workload created the container: "deployment/<name>", "job/<name>", ...
+  string owner = 5;
+  // Template hash of the owner revision this container runs.
+  string revision = 6;
+  ContainerStatus status = 7;
+}
+
+message ContainerStatus {
+  ContainerPhase phase = 1;
+  bool ready = 2;
+  string cluster = 3;
+  string node = 4;
+  string ipv4 = 5;
+  string ipv6 = 6;
+  int32 restarts = 7;
+  int32 exit_code = 8;
+  string message = 9;
+  string image_digest = 10;
+  google.protobuf.Timestamp start_time = 11;
+  google.protobuf.Timestamp finish_time = 12;
+}
+
+message CreateContainerRequest {
+  Container container = 1;
+  string request_id = 2;
+}
+
+message ListContainersResponse {
+  repeated Container items = 1;
+}
+
+message ContainerEvent {
+  EventType type = 1;
+  Container object = 2;
+}
+
+message LogsRequest {
+  string namespace = 1;
+  string name = 2;
+  bool follow = 3;
+  // Last N lines first, 0 = everything kept.
+  int32 tail = 4;
+}
+
+message LogLine {
+  google.protobuf.Timestamp time = 1;
+  // stdout or stderr.
+  string stream = 2;
+  string text = 3;
+}
+
+service ContainerService {
+  rpc ListContainers(ListRequest) returns (ListContainersResponse);
+  rpc GetContainer(GetRequest) returns (Container);
+  rpc WatchContainers(WatchRequest) returns (stream ContainerEvent);
+  rpc CreateContainer(CreateContainerRequest) returns (Container);
+  rpc UpdateContainer(Container) returns (Container);
+  rpc DeleteContainer(DeleteRequest) returns (DeleteResponse);
+  rpc Logs(LogsRequest) returns (stream LogLine);
+}

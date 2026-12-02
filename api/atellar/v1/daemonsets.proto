@@ -1,0 +1,45 @@
+syntax = "proto3";
+
+package atellar.v1;
+
+import "atellar/v1/containers.proto";
+import "atellar/v1/meta.proto";
+
+option go_package = "github.com/hasirciogluhq/atellar/api/atellar/v1;atellarv1";
+
+// DaemonSet runs one container per node matching its placement, in every matching cluster.
+message DaemonSet {
+  Meta meta = 1;
+  Template template = 2;
+  Placement placement = 3;
+  DaemonSetStatus status = 4;
+}
+
+message DaemonSetStatus {
+  repeated string clusters = 1;
+  int32 desired = 2;
+  int32 ready = 3;
+}
+
+message CreateDaemonSetRequest {
+  DaemonSet daemon_set = 1;
+  string request_id = 2;
+}
+
+message ListDaemonSetsResponse {
+  repeated DaemonSet items = 1;
+}
+
+message DaemonSetEvent {
+  EventType type = 1;
+  DaemonSet object = 2;
+}
+
+service DaemonSetService {
+  rpc ListDaemonSets(ListRequest) returns (ListDaemonSetsResponse);
+  rpc GetDaemonSet(GetRequest) returns (DaemonSet);
+  rpc WatchDaemonSets(WatchRequest) returns (stream DaemonSetEvent);
+  rpc CreateDaemonSet(CreateDaemonSetRequest) returns (DaemonSet);
+  rpc UpdateDaemonSet(DaemonSet) returns (DaemonSet);
+  rpc DeleteDaemonSet(DeleteRequest) returns (DeleteResponse);
+}

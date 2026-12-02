@@ -1,0 +1,35 @@
+syntax = "proto3";
+
+package atellar.v1;
+
+import "atellar/v1/meta.proto";
+
+option go_package = "github.com/hasirciogluhq/atellar/api/atellar/v1;atellarv1";
+
+message Config {
+  Meta meta = 1;
+  map<string, string> data = 2;
+}
+
+message CreateConfigRequest {
+  Config config = 1;
+  string request_id = 2;
+}
+
+message ListConfigsResponse {
+  repeated Config items = 1;
+}
+
+message ConfigEvent {
+  EventType type = 1;
+  Config object = 2;
+}
+
+service ConfigService {
+  rpc ListConfigs(ListRequest) returns (ListConfigsResponse);
+  rpc GetConfig(GetRequest) returns (Config);
+  rpc WatchConfigs(WatchRequest) returns (stream ConfigEvent);
+  rpc CreateConfig(CreateConfigRequest) returns (Config);
+  rpc UpdateConfig(Config) returns (Config);
+  rpc DeleteConfig(DeleteRequest) returns (DeleteResponse);
+}

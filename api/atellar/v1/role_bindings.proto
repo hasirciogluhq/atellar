@@ -1,0 +1,40 @@
+syntax = "proto3";
+
+package atellar.v1;
+
+import "atellar/v1/api_keys.proto";
+import "atellar/v1/meta.proto";
+
+option go_package = "github.com/hasirciogluhq/atellar/api/atellar/v1;atellarv1";
+
+message RoleBinding {
+  Meta meta = 1;
+  SubjectType subject_type = 2;
+  string subject = 3;
+  string role = 4;
+  // Empty means every namespace.
+  string scope_namespace = 5;
+}
+
+message CreateRoleBindingRequest {
+  RoleBinding role_binding = 1;
+  string request_id = 2;
+}
+
+message ListRoleBindingsResponse {
+  repeated RoleBinding items = 1;
+}
+
+message RoleBindingEvent {
+  EventType type = 1;
+  RoleBinding object = 2;
+}
+
+service RoleBindingService {
+  rpc ListRoleBindings(ListRequest) returns (ListRoleBindingsResponse);
+  rpc GetRoleBinding(GetRequest) returns (RoleBinding);
+  rpc WatchRoleBindings(WatchRequest) returns (stream RoleBindingEvent);
+  rpc CreateRoleBinding(CreateRoleBindingRequest) returns (RoleBinding);
+  rpc UpdateRoleBinding(RoleBinding) returns (RoleBinding);
+  rpc DeleteRoleBinding(DeleteRequest) returns (DeleteResponse);
+}

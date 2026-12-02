@@ -1,0 +1,45 @@
+syntax = "proto3";
+
+package atellar.v1;
+
+import "atellar/v1/meta.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/hasirciogluhq/atellar/api/atellar/v1;atellarv1";
+
+// Cluster is the logical name for the nodes of one Manager.
+message Cluster {
+  Meta meta = 1;
+  ClusterStatus status = 2;
+}
+
+message ClusterStatus {
+  bool connected = 1;
+  string manager_version = 2;
+  google.protobuf.Timestamp last_seen = 3;
+  int32 nodes = 4;
+  int32 ready_nodes = 5;
+}
+
+message CreateClusterRequest {
+  Cluster cluster = 1;
+  string request_id = 2;
+}
+
+message ListClustersResponse {
+  repeated Cluster items = 1;
+}
+
+message ClusterEvent {
+  EventType type = 1;
+  Cluster object = 2;
+}
+
+service ClusterService {
+  rpc ListClusters(ListRequest) returns (ListClustersResponse);
+  rpc GetCluster(GetRequest) returns (Cluster);
+  rpc WatchClusters(WatchRequest) returns (stream ClusterEvent);
+  rpc CreateCluster(CreateClusterRequest) returns (Cluster);
+  rpc UpdateCluster(Cluster) returns (Cluster);
+  rpc DeleteCluster(DeleteRequest) returns (DeleteResponse);
+}

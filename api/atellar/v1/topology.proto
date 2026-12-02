@@ -1,0 +1,88 @@
+syntax = "proto3";
+
+package atellar.v1;
+
+import "atellar/v1/meta.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/hasirciogluhq/atellar/api/atellar/v1;atellarv1";
+
+enum PathType {
+  PATH_TYPE_UNSPECIFIED = 0;
+  // Plain encapsulated traffic over a trusted segment.
+  PATH_TYPE_UNDERLAY = 1;
+  // WireGuard with the peer's underlay address as endpoint.
+  PATH_TYPE_WIREGUARD_UNDERLAY = 2;
+  // WireGuard to a public or hole-punched endpoint.
+  PATH_TYPE_WIREGUARD_DIRECT = 3;
+  // WireGuard through a relay node that only forwards ciphertext.
+  PATH_TYPE_WIREGUARD_RELAY = 4;
+}
+
+// Segment is a set of nodes that reach each other over a private underlay; found by discovery.
+message Segment {
+  Meta meta = 1;
+  string cluster = 2;
+  // Underlay prefix shared by the members.
+  string cidr = 3;
+  repeated string nodes = 4;
+  // Set by an operator: carry plain encapsulated traffic inside this segment.
+  bool trusted = 5;
+}
+
+// Path is the chosen way between two nodes; written by Managers, overrides set by operators.
+message Path {
+  Meta meta = 1;
+  string node_a = 2;
+  string node_b = 3;
+  PathType type = 4;
+  string relay = 5;
+  bool up = 6;
+  int64 rtt_micros = 7;
+  google.protobuf.Timestamp last_ok = 8;
+  PathOverride override = 9;
+}
+
+message PathOverride {
+  // Forces this path type when set.
+  PathType pin = 1;
+  // Forces this relay node.
+  string relay = 2;
+  repeated string forbid_relays = 3;
+  // No traffic between the pair.
+  bool disabled = 4;
+}
+
+message ListSegmentsResponse {
+  repeated Segment items = 1;
+}
+
+message SegmentEvent {
+  EventType type = 1;
+  Segment object = 2;
+}
+
+// Segments are discovered; Update only changes `trusted`.
+service SegmentService {
+  rpc ListSegments(ListRequest) returns (ListSegmentsResponse);
+  rpc GetSegment(GetRequest) returns (Segment);
+  rpc WatchSegments(WatchRequest) returns (stream SegmentEvent);
+  rpc UpdateSegment(Segment) returns (Segment);
+}
+
+message ListPathsResponse {
+  repeated Path items = 1;
+}
+
+message PathEvent {
+  EventType type = 1;
+  Path object = 2;
+}
+
+// Paths are computed; Update only changes `override`.
+service PathService {
+  rpc ListPaths(ListRequest) returns (ListPathsResponse);
+  rpc GetPath(GetRequest) returns (Path);
+  rpc WatchPaths(WatchRequest) returns (stream PathEvent);
+  rpc UpdatePath(Path) returns (Path);
+}

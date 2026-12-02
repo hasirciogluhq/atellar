@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Atellar release installer. Downloads and installs the atellar binary and the
-# database migrations. It does not start any service.
+# Atellar release installer. Downloads and installs the atellar binary. It
+# does not start any service.
 #
 #   curl -fsSL https://github.com/hasirciogluhq/atellar/releases/latest/download/install.sh | sudo bash
 #   curl -fsSL .../install.sh | sudo bash -s -- --version v0.1.0
@@ -13,7 +13,6 @@ RELEASE_VERSION=""
 
 GITHUB_REPO="hasirciogluhq/atellar"
 INSTALL_BIN="/usr/local/bin"
-INSTALL_SHARE="/usr/share/atellar"
 CONFIG_DIR="/etc/atellar"
 LOG_DIR="/var/log/atellar"
 
@@ -32,7 +31,7 @@ usage() {
   cat <<'EOF'
 Atellar install.sh
 
-Installs the atellar binary and the database migrations.
+Installs the atellar binary.
 Auto-detects linux/amd64 or linux/arm64 from the universal release tarball.
 Does not start any service; see the next steps printed after install.
 
@@ -126,7 +125,7 @@ find_extracted_root() {
     "${base}"
   )
   for dir in "${candidates[@]}"; do
-    if [[ -d "${dir}/migrations" ]]; then
+    if [[ -f "${dir}/VERSION" ]]; then
       echo "${dir}"
       return 0
     fi
@@ -183,15 +182,9 @@ BIN_DIR="$(resolve_bin_dir "${WORK_DIR}" "${ARCH}")"
 echo "binary source: ${BIN_DIR}"
 
 [[ -f "${BIN_DIR}/atellar" ]] || die "binary not found: ${BIN_DIR}/atellar"
-[[ -d "${WORK_DIR}/migrations" ]] || die "migrations not found: ${WORK_DIR}/migrations"
 
 echo "installing atellar (linux/${ARCH})..."
 install -m 0755 "${BIN_DIR}/atellar" "${INSTALL_BIN}/atellar"
-
-echo "installing migrations..."
-mkdir -p "${INSTALL_SHARE}"
-rm -rf "${INSTALL_SHARE}/migrations"
-cp -a "${WORK_DIR}/migrations" "${INSTALL_SHARE}/migrations"
 
 mkdir -p "${CONFIG_DIR}" "${LOG_DIR}"
 
@@ -207,7 +200,6 @@ Atellar v${INSTALLED_VERSION#v} installed (linux/${ARCH}).
 
 Installed files:
   ${INSTALL_BIN}/atellar
-  ${INSTALL_SHARE}/migrations
   ${CONFIG_DIR}/          (configuration)
   ${LOG_DIR}/             (container logs)
 

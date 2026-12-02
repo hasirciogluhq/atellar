@@ -1,0 +1,60 @@
+syntax = "proto3";
+
+package atellar.v1;
+
+import "atellar/v1/meta.proto";
+
+option go_package = "github.com/hasirciogluhq/atellar/api/atellar/v1;atellarv1";
+
+enum NetworkType {
+  NETWORK_TYPE_UNSPECIFIED = 0;
+  // Shares the global address pool and the Default routing domain.
+  NETWORK_TYPE_DEFAULT = 1;
+  // Own CIDRs and an isolated routing domain.
+  NETWORK_TYPE_PRIVATE = 2;
+}
+
+enum RuntimeClass {
+  RUNTIME_CLASS_UNSPECIFIED = 0;
+  RUNTIME_CLASS_RUNC = 1;
+  RUNTIME_CLASS_GVISOR = 2;
+}
+
+// Namespace is global: the same object in every cluster.
+message Namespace {
+  Meta meta = 1;
+  // Fixed at creation.
+  NetworkType network_type = 2;
+  // Hub-assigned, globally unique, never reused; 0 is reserved.
+  uint32 namespace_id = 3;
+  // Private only: one IPv4 and one IPv6 CIDR for container addresses.
+  repeated string cidrs = 4;
+  // Private only: one IPv4 and one IPv6 CIDR for Service IPs.
+  repeated string service_cidrs = 5;
+  bool internet_egress = 6;
+  RuntimeClass runtime_class = 7;
+}
+
+message CreateNamespaceRequest {
+  Namespace namespace = 1;
+  // Retries with the same ID return the original result.
+  string request_id = 2;
+}
+
+message ListNamespacesResponse {
+  repeated Namespace items = 1;
+}
+
+message NamespaceEvent {
+  EventType type = 1;
+  Namespace object = 2;
+}
+
+service NamespaceService {
+  rpc ListNamespaces(ListRequest) returns (ListNamespacesResponse);
+  rpc GetNamespace(GetRequest) returns (Namespace);
+  rpc WatchNamespaces(WatchRequest) returns (stream NamespaceEvent);
+  rpc CreateNamespace(CreateNamespaceRequest) returns (Namespace);
+  rpc UpdateNamespace(Namespace) returns (Namespace);
+  rpc DeleteNamespace(DeleteRequest) returns (DeleteResponse);
+}

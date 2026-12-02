@@ -1,0 +1,51 @@
+syntax = "proto3";
+
+package atellar.v1;
+
+import "atellar/v1/services.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/hasirciogluhq/atellar/api/atellar/v1;atellarv1";
+
+enum FlowVerdict {
+  FLOW_VERDICT_UNSPECIFIED = 0;
+  FLOW_VERDICT_FORWARDED = 1;
+  FLOW_VERDICT_DROPPED = 2;
+}
+
+// Flow aggregates one connection over one export interval.
+message Flow {
+  google.protobuf.Timestamp start_time = 1;
+  google.protobuf.Timestamp end_time = 2;
+  string cluster = 3;
+  string node = 4;
+  string namespace = 5;
+  string container = 6;
+  string src = 7;
+  string dst = 8;
+  uint32 src_port = 9;
+  uint32 dst_port = 10;
+  Protocol protocol = 11;
+  uint64 packets = 12;
+  uint64 bytes = 13;
+  FlowVerdict verdict = 14;
+  // policy, spoof, no_route, ...
+  string drop_reason = 15;
+}
+
+message FlowsRequest {
+  string namespace = 1;
+  string container = 2;
+  string node = 3;
+  // Most recent first, default 100.
+  int32 limit = 4;
+}
+
+message ListFlowsResponse {
+  repeated Flow items = 1;
+}
+
+service FlowService {
+  rpc ListFlows(FlowsRequest) returns (ListFlowsResponse);
+  rpc WatchFlows(FlowsRequest) returns (stream Flow);
+}
