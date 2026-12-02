@@ -100,10 +100,11 @@ func (m *Manager) syncHub(ctx context.Context) error {
 				}
 				m.mu.Lock()
 				for _, n := range nodes {
-					if _, ok := m.mirror.Items()[stream.ObjectKey("nodes", n)]; !ok {
+					if _, ok := m.mirror.Items()[stream.ObjectKey("nodes", n)]; !ok && !m.joined[n.GetMeta().GetName()] {
 						revoked = append(revoked, n.GetMeta().GetName())
 					}
 				}
+				m.joined = nil
 				m.mu.Unlock()
 			}
 			for _, name := range revoked {

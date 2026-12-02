@@ -51,6 +51,11 @@ func (s managerService) RegisterNode(ctx context.Context, req *connect.Request[v
 	if err != nil {
 		return nil, err
 	}
+	m.mu.Lock()
+	if m.joined != nil {
+		m.joined[res.Msg.GetNode()] = true
+	}
+	m.mu.Unlock()
 	node := &v1.Node{
 		Meta:    &v1.Meta{Name: res.Msg.GetNode(), Labels: req.Msg.GetLabels()},
 		Cluster: res.Msg.GetCluster(),

@@ -65,6 +65,10 @@ type Manager struct {
 	// so a Manager restarted while the Hub is down never removes anything.
 	mirror    *stream.Mirror
 	hubSynced bool
+	// joined holds nodes that joined until the first Hub snapshot was
+	// checked (nil after): the snapshot may predate them, so their absence
+	// does not mean the Hub deleted them.
+	joined    map[string]bool
 	agents    map[string]*agentConn
 	workloads map[*workloadConn]struct{}
 	// logRoutes maps a log request to the node serving it.
@@ -107,7 +111,7 @@ func New(cfg Config, s store.Store, log *slog.Logger) (*Manager, error) {
 	}
 	m := &Manager{
 		cfg: cfg, store: s, log: log.With("cluster", creds.Cluster), now: time.Now, creds: creds,
-		mirror: stream.NewMirror(), agents: map[string]*agentConn{}, workloads: map[*workloadConn]struct{}{},
+		mirror: stream.NewMirror(), joined: map[string]bool{}, agents: map[string]*agentConn{}, workloads: map[*workloadConn]struct{}{},
 		logRoutes: map[string]string{}, heartbeat: map[string]time.Time{}, peerSeen: map[string]time.Time{},
 		health: map[[2]string]topology.Health{}, reach: map[[2]string]netip.Addr{}, observed: map[[2]string]netip.AddrPort{},
 		public: map[string]netip.Addr{}, pools: map[poolKey]*ipam.Allocator{},

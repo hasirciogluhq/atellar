@@ -11,7 +11,6 @@ import (
 	"math/big"
 	"net"
 	"net/netip"
-	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -51,6 +50,30 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	}
 }
 
+// failureLog collects log output and prints it only when the test fails.
+func failureLog(t *testing.T) io.Writer {
+	l := &lockedBuffer{}
+	t.Cleanup(func() {
+		if t.Failed() {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			t.Log("\n" + l.b.String())
+		}
+	})
+	return l
+}
+
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
 // fakeAgent is the agent side of a Manager stream.
 type fakeAgent struct {
 	bidi   *connect.BidiStreamForClient[v1.AgentMessage, v1.AgentUpdate]
@@ -83,11 +106,7 @@ func (a *fakeAgent) container() *v1.Container {
 func TestCluster(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	out := io.Discard
-	if testing.Verbose() {
-		out = os.Stderr
-	}
-	log := slog.New(slog.NewTextHandler(out, nil))
+	log := slog.New(slog.NewTextHandler(failureLog(t), nil))
 
 	hcfg := hub.DefaultConfig()
 	hcfg.Listen, hcfg.AdminToken, hcfg.SecretKeys = freeAddr(t), "admin", [][]byte{bytes.Repeat([]byte{1}, 32)}
