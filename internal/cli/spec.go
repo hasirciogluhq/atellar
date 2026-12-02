@@ -49,7 +49,7 @@ func (s *specFlags) add(f *pflag.FlagSet) {
 	f.StringVar(&s.readiness, "readiness-probe", "", "http:PORT/PATH, tcp:PORT or exec:COMMAND")
 	f.BoolVar(&s.hostNetwork, "host-network", false, "use the node's network (system namespace only)")
 	f.BoolVar(&s.privileged, "privileged", false, "all capabilities and devices (system namespace only)")
-	f.StringSliceVar(&s.labels, "label", nil, "labels k=v")
+	f.StringSliceVar(&s.labels, "label", nil, "container labels k=v (Service and NetworkPolicy selectors match them)")
 	f.StringSliceVar(&s.clusterSelector, "cluster-selector", nil, "cluster labels k=v the workload must run in")
 	f.StringSliceVar(&s.nodeSelector, "node-selector", nil, "node labels k=v the containers must run on")
 }

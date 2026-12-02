@@ -8,7 +8,7 @@
 #   docker build -t atellar .
 #   docker build --target node -t atellar-node .
 
-FROM golang:1.27-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS build
 
 WORKDIR /src
 ENV CGO_ENABLED=0
@@ -22,9 +22,10 @@ COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 
 ARG VERSION=dev
+ARG TARGETOS TARGETARCH
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    go build -trimpath \
+    GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
       -ldflags="-s -w -X github.com/hasirciogluhq/atellar/internal/version.Version=${VERSION}" \
       -o /out/atellar ./cmd/atellar
 

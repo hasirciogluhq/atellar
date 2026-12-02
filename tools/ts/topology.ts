@@ -26,6 +26,7 @@ export const PUBLIC_CIDRS = [
 // Ports open on public IPs (besides SSH from the operator and ICMP).
 export const PUBLIC_PORTS = [
   { proto: "udp", from: 51820, to: 51999 }, // WireGuard (51820) and relay pair ports
+  { proto: "udp", from: 7474, to: 7474 }, // probes: the Manager tells public nodes from NATed ones
   { proto: "tcp", from: 80, to: 80 }, // ingress
   { proto: "tcp", from: 443, to: 443 }, // ingress
   { proto: "tcp", from: 7440, to: 7449 }, // Hub (7440) and one Manager per cluster (7441+) on the system VM

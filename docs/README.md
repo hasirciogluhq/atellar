@@ -2,11 +2,12 @@
 
 | Document | Covers |
 |----------|--------|
-| [architecture.md](architecture.md) | Components, data flow, state model |
-| [getting-started.md](getting-started.md) | Installing a cluster and running a first container |
-| [cli.md](cli.md) | The `atellar` command reference |
-| [api.md](api.md) | API methods, HTTP and gRPC mapping, watches, errors, authorization |
-| [agent.md](agent.md) | What the node agent does and how containers move through states |
-| [networking.md](networking.md) | Subnet allocation, VXLAN overlay, container network namespaces |
-| [config.md](config.md) | Server environment, agent file and CLI contexts |
-| [development.md](development.md) | Code layout, tests, release process |
+| [getting-started.md](getting-started.md) | Requirements, installing a Hub, a Manager and nodes, a first workload, uninstalling |
+| [architecture.md](architecture.md) | Components, state, security, workloads, what is not built yet |
+| [networking.md](networking.md) | Namespaces, backbone and path discovery, datapath, Services, DNS, Ingress, NetworkPolicy, ports |
+| [operations.md](operations.md) | Flags, files and services of the Hub, Managers and agents; nodes; users and access |
+| [cli.md](cli.md) | The `atellar` command map |
+| [api.md](api.md) | The Hub API for integrations: gRPC, Connect, Go client |
+| [development.md](development.md) | Building, tests, generated code, end-to-end tests, releases |
+
+The design and its reasons are in [plan.md](../plan.md), the code layout in [layout.md](../layout.md).

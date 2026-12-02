@@ -1,136 +1,118 @@
 # Getting started
 
-This walks through a cluster with one API server and two nodes. All machines
-must be Linux (amd64 or arm64) and reach each other on a private network.
+This sets up one Hub, one cluster with its Manager, a few nodes, and runs a first workload.
 
 ## Requirements
 
 | Machine | Needs |
 |---------|-------|
-| API server | PostgreSQL reachable from it (the test suite runs against 16) |
-| Every node | containerd running, `iproute2` (`ip`, `bridge`), root access, UDP 4789 open between nodes |
+| every machine | Linux amd64 or arm64, root |
+| Hub | PostgreSQL reachable from it (CI tests against PostgreSQL 16) |
+| Manager | its own host, not a node; PostgreSQL only for several replicas |
+| node | containerd running, cgroup v2, bpffs mounted at `/sys/fs/bpf`, a kernel with WireGuard and VRF (5.10 or newer) |
+
+Nodes need no network setup: they find their paths to each other (private networks, public IPs,
+NAT) on their own. The ports to open are listed in [networking.md](networking.md#ports).
+
+The DNS and ingress system DaemonSets run the image given by the Hub's `--system-image` (default
+`ghcr.io/hasirciogluhq/atellar:<hub version>`, published with every release); every node must be able to pull it. To use your own, build
+it from the repository's `Dockerfile` and push it to a registry your nodes reach.
 
 ## 1. Install the binary
 
-On every machine:
+On every machine (Hub, Managers, nodes and the operator machine):
 
 ```bash
 curl -fsSL https://github.com/hasirciogluhq/atellar/releases/latest/download/install.sh | sudo bash
 ```
 
-This installs `/usr/local/bin/atellar` and the database migrations under
-`/usr/share/atellar/migrations`. It does not start anything.
+This installs `/usr/local/bin/atellar` and starts nothing.
 
-## 2. Start the API server
-
-```bash
-sudo atellar server install \
-  --database-url "postgresql://atellar:secret@localhost:5432/atellar?sslmode=disable"
-```
-
-The command creates the cluster CA and the server certificate under
-`/etc/atellar/pki`, writes `/etc/atellar/api.env`, installs and starts the
-`atellar-server` systemd unit, and prints:
-
-- the **CA hash** (`sha256:...`). Clients and nodes use it to fetch the
-  cluster CA once and check that they reached the real API server.
-- a generated **admin token**. Keep it; it is stored only in `api.env`.
-
-The API server only speaks TLS. See [config.md](config.md) for every option.
-
-## 3. Point the CLI at the cluster
-
-On the machine you operate from:
+## 2. Hub
 
 ```bash
-atellar config set-cluster prod --address 10.0.0.10 --ca-cert-hash <CA_HASH> --token <ADMIN_TOKEN>
-atellar config set-context prod --cluster prod
-atellar config use-context prod
-atellar nodes list
+sudo atellar hub install \
+  --database-url "postgres://atellar:secret@localhost:5432/atellar" \
+  --admin-token "$(openssl rand -hex 32)" \
+  --secret-key "$(openssl rand -base64 32)"
 ```
 
-The CLI talks gRPC on port 9090 by default. Add `--transport http` to use the
-HTTP API on port 8080 instead.
+This writes `/etc/atellar/hub.env` (mode 0600) and starts the `atellar-hub` service (systemd or
+OpenRC), listening on TCP 7440. Keep the admin token and the secret key: the secret key encrypts
+Secrets and the CA key, and losing it loses them. The Hub logs its CA hash at start
+(`hub serving ... ca=sha256:...`); read it with `journalctl -u atellar-hub` (systemd) or from
+`/var/log/atellar/atellar-hub.log` (OpenRC).
 
-## 4. Join nodes
-
-Create a join token:
+## 3. Operator machine
 
 ```bash
-atellar join-tokens create
+atellar login --hub 10.0.0.10:7440 --token <ADMIN_TOKEN> --ca-cert-hash <CA_HASH>
+atellar clusters create prod --label region=eu
+atellar join-tokens create --kind manager --cluster prod
+atellar join-tokens create --cluster prod
 ```
 
-Tokens are single use and expire after 24 hours unless you pass `--multi-use`
-or `--ttl`. The command prints the full join command, CA hash included. On
-each node:
+Each `join-tokens create` prints the matching join command with the token and the CA hash. Tokens
+are valid for 24 hours and have unlimited uses unless `--ttl` or `--max-uses` say otherwise.
+
+## 4. Manager
+
+On the cluster's Manager host:
 
 ```bash
-sudo atellar node install
-sudo atellar node join \
-  --join-token <TOKEN> \
-  --ca-cert-hash <CA_HASH> \
-  --name node-1 \
-  --private-ip 10.0.0.21 \
-  --control-plane-address 10.0.0.10
+sudo atellar manager join --hub 10.0.0.10:7440 --token <MANAGER_TOKEN> --ca-cert-hash <CA_HASH>
+sudo atellar manager install --advertise 10.0.0.11:7441
 ```
 
-`node join` fetches the cluster CA, refuses to continue if it does not match
-the hash, registers the machine, receives its subnet and API key, writes
-`/etc/atellar/agent.json` and starts the agent. `--private-ip` is the address
-other nodes use for VXLAN traffic.
+`--advertise` is the address nodes reach this Manager on. Without `--database-url` the Manager keeps
+its state in memory. For more replicas see [operations.md](operations.md#managers).
+
+## 5. Nodes
+
+On every node, with containerd running:
+
+```bash
+sudo atellar agent join --manager 10.0.0.11:7441 --token <NODE_TOKEN> --ca-cert-hash <CA_HASH>
+sudo atellar agent install
+```
+
+Add `--label atellar.io/ingress=true` to `agent join` on nodes that should serve public traffic,
+and `--label atellar.io/relay=true` on public nodes that may relay for nodes behind NAT. Labels can
+also be changed later with `atellar nodes label`.
 
 ```bash
 atellar nodes list
+atellar paths list
 ```
 
-A node is `ready` as soon as it joins. The scheduler places containers on it
-once its agent has reported CPU and memory, which happens when the agent starts.
+## 6. Run something
 
-## 5. Run a container
+Everything lives in a namespace; create one first.
 
 ```bash
-atellar containers create --image docker.io/library/nginx:1.27 --cpu 0.5 --memory 256
-atellar containers list
-atellar containers events <ID>
+atellar namespaces create demo
+atellar deployments create web -n demo --image docker.io/library/nginx:1.27 \
+  --replicas 2 --label app=web --cpu 250m --memory 128Mi --readiness-probe http:80/
+atellar services create web -n demo --selector app=web --port 80
+atellar containers list -n demo
+atellar containers logs <CONTAINER> -n demo -f
 ```
 
-Containers on different nodes reach each other on their overlay addresses.
-To remove one:
+Other containers in `demo` now reach the Service as `web`. To publish it, point a DNS name at an
+ingress node and add an Ingress; the certificate comes from Let's Encrypt:
 
 ```bash
-atellar containers delete <ID>
+atellar ingresses create web -n demo --host www.example.com --service web --service-port 80
 ```
-
-## Running the API server in Docker
-
-The repository includes a `Dockerfile` and `docker-compose.yml` that start
-PostgreSQL and the API server with the admin token `dev-admin-token`. The
-server creates its CA in the `pki` volume on first start and logs the CA hash:
-
-```bash
-docker compose up --build
-docker compose logs server | grep "cluster CA"
-atellar config set-cluster local --address localhost --ca-cert-hash <CA_HASH> --token dev-admin-token
-```
-
-## Upgrading nodes joined before TLS
-
-Agent configurations written before the API server spoke TLS have no CA, and
-the agent refuses to start with them. Run once on each such node:
-
-```bash
-sudo atellar node trust-ca --ca-cert-hash <CA_HASH>
-```
-
-Clusters in `~/.atellar/config` need `atellar config set-cluster` again with
-`--ca-cert-hash`.
 
 ## Removing Atellar
 
 ```bash
-atellar nodes evict node-1                     # from the operator machine
-curl -fsSL https://github.com/hasirciogluhq/atellar/releases/latest/download/uninstall.sh | sudo bash
+atellar nodes delete <NODE>        # on the operator machine, for a node
+curl -fsSL https://github.com/hasirciogluhq/atellar/releases/latest/download/uninstall.sh | sudo bash -s -- --yes
 ```
 
-The uninstall script stops the units, removes local containers, the overlay
-links, the binary, configuration and logs.
+`uninstall.sh` stops and removes the `atellar-hub`, `atellar-manager` and `atellar-agent` services,
+the node's containers and images, its network state (links, routes, rules, the nftables table,
+pinned eBPF objects), `/etc/atellar`, `/var/lib/atellar`, `/var/log/atellar` and the binary. It
+does not touch the Hub's database.

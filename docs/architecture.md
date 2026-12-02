@@ -1,79 +1,89 @@
 # Architecture
 
-Atellar runs containers on a set of Linux machines. It has two processes, both
-started from the single `atellar` binary:
+Atellar runs containers on Linux nodes in many clusters, managed from one place. This page
+summarizes what is built; [plan.md](../plan.md) has the full design and its reasons (a few parts of
+it are not built yet, see the end of this page).
 
-- **API server** (`atellar server run`): stores cluster state in PostgreSQL,
-  authenticates callers, schedules containers, allocates network addresses and
-  streams changes to watchers.
-- **Node agent** (`atellar agent run`): one per machine. It keeps the node
-  alive in the API server, builds the overlay network and runs the node's
-  containers through containerd.
+## Components
 
-Operators use the same binary as a client (`atellar nodes list`,
-`atellar containers create`, ...).
+Every role is the same `atellar` binary.
+
+| Component | Command | Runs on | Does |
+|-----------|---------|---------|------|
+| Hub | `atellar hub run` | its own host, PostgreSQL | Public API, namespaces, IP blocks, identity, the CA, picks the cluster of each workload, coordinates clusters |
+| Manager | `atellar manager run` | its own host, one per cluster | Scheduling, node health, workload controllers, path planning, route and endpoint sync |
+| Agent | `atellar agent run` | every node | Runs containers through containerd, the eBPF datapath, WireGuard, probes, logs, flows |
+| DNS | `atellar dns run` | system DaemonSet on every node | Namespace-aware resolver |
+| Ingress | `atellar ingress run` | system DaemonSet on nodes labeled `atellar.io/ingress=true` | HTTPS and TCP entry point with ACME certificates |
+| CLI | `atellar <noun> <verb>` | operator machine | Talks only to the Hub |
 
 ```
-                +-------------------------------+
-  atellar CLI ->|  API server                   |
-                |  HTTP :8080   gRPC :9090      |
-                |  authn/authz, scheduler, IPAM |
-                |  node lifecycle controller    |
-                +---------------+---------------+
-                                | PostgreSQL
-              list + watch      |
-        +-----------------------+-----------------------+
-        |                                               |
-  +-----v------+   VXLAN (UDP 4789) between nodes  +----v-------+
-  | agent      |<--------------------------------->| agent      |
-  | containerd |                                   | containerd |
-  +------------+                                   +------------+
+  CLI / integrations
+         |  gRPC, Connect, gRPC-Web (TCP 7440)
+       Hub ---- PostgreSQL
+         |  one stream per Manager (Manager dials the Hub)
+   +-----+---------------+
+ Manager c1           Manager c2        (TCP 7441, PostgreSQL or memory)
+   |   one stream per agent and per system workload (they dial the Manager)
+ agents  ...          agents
+   \__________ WireGuard backbone / underlay between all nodes __________/
 ```
 
-## One API, several transports
+- A cluster is only a name for the nodes connected to the same Manager. Every node is a worker;
+  the Hub and Managers never run on nodes.
+- Nodes talk only to their Manager, Managers only to the Hub. A Manager keeps running its cluster
+  while the Hub is down; containers and traffic keep running while the Manager is down.
+- The Hub decides which cluster a workload runs in (cluster labels, then most free CPU); the
+  Manager decides which node.
 
-`pkg/api` defines the API once as a Go interface (`api.Interface`). The API
-server implements it in `pkg/apiserver`. `pkg/transport` carries that interface
-over HTTP (JSON, newline delimited watch streams) and over gRPC (a JSON codec,
-server streaming watches). A client picks a transport and gets the same
-`api.Interface` back, so the CLI, the agent and the tests do not depend on the
-wire format. A TCP transport is reserved and returns `ErrNotImplemented`.
+## API and state
 
-## State and change propagation
+- One protobuf schema (`api/atellar/v1`), served by the Hub as gRPC, Connect and gRPC-Web on one
+  port. See [api.md](api.md).
+- The Hub stores everything in PostgreSQL. Migrations are embedded in the binary and applied at
+  start.
+- A Manager stores its cluster state in PostgreSQL or in memory. With memory it must be the only
+  replica and rebuilds its state from agent reports after a restart. With PostgreSQL several
+  replicas elect a leader through a lease; agents list every replica (`--manager`, repeatable) and
+  follow the leader.
+- Agents are the source of truth for what runs on their node and re-report it on reconnect.
 
-The API server is the only writer of cluster state. Every write publishes an
-event on an in-process broker (`pkg/events`). Watch calls subscribe to the
-broker, send the current objects as `ADDED` events, send one `BOOKMARK`, then
-forward each change. Clients use `pkg/client/informer`, which keeps a local
-cache, re-lists on reconnect and backs off exponentially on failure.
+## Security
 
-The agent runs two informers:
+- The Hub owns one CA (its key is encrypted with the Hub's secret key). Every link is TLS with that
+  CA, pinned by hash (`sha256:...`) on first contact: `atellar login`, `manager join`,
+  `agent join`.
+- Every caller sends a bearer credential: the Hub admin token, a user or automation API key, or
+  the keys and tokens issued to Managers and nodes at join and to system workloads by their
+  Manager. Keys and tokens last 30 days; Managers and agents renew theirs automatically.
+- Users and automations get permissions through roles and role bindings, optionally limited to one
+  namespace. Every write is recorded in the audit log (`atellar audit`).
+- Secrets are encrypted at rest in the Hub (AES-256-GCM) and kept on tmpfs on nodes.
+- Containers get the default capabilities without `CAP_NET_RAW`, `no-new-privileges` and the
+  default seccomp profile. Host networking, privileged mode and host path mounts are only allowed
+  in the `atellar-system` namespace.
 
-- **nodes**: every node in the cluster. Feeds the overlay network.
-- **containers**: containers on this node. Feeds the workload manager.
+## Workloads
 
-The workload manager also lists its containers every 15 seconds, so a missed
-event delays work but does not lose it.
+Containers, Deployments (rolling updates, `rollback`), DaemonSets, Jobs and CronJobs; startup,
+liveness and readiness probes (`exec`, `http`, `tcp`); CPU, memory and pids limits through cgroup v2;
+an optional per-container egress bandwidth limit. Configs and Secrets can be mounted as files or
+passed as environment variables. A namespace's runtime class is `runc` (default) or `gvisor`; gVisor
+needs `runsc` and `containerd-shim-runsc-v1` on the node.
 
-## Scheduling
+Node failure: a node without heartbeats is `NotReady` after 30s. When neither the Manager nor its
+peers reach it for 5 minutes it is `Lost`, and its containers are recreated elsewhere unless they
+belong to a DaemonSet or use `--failure-policy stay`. A node that reaches neither its Manager nor a
+majority of its peers for 4 minutes stops those containers itself, so a replica never runs twice.
 
-`pkg/scheduler` picks a node for a new container. A node qualifies when it is
-`ready`, has reported its hardware, has enough CPU and memory left for the
-requested limits, has a free overlay address, and does not already run an
-active container with the same image. Among qualifying nodes the one with the
-fewest running containers wins.
+## Networking
 
-## Node lifecycle
+Namespaces, the WireGuard backbone with automatic path discovery, the eBPF datapath with one VRF
+per routing domain, Services, DNS, Ingress and NetworkPolicy are described in
+[networking.md](networking.md).
 
-Agents send a heartbeat every 5 seconds. The node lifecycle controller
-(`pkg/controller/nodelifecycle`) marks a `ready` node `not_ready` once its last
-heartbeat is older than `NODE_STALE_AFTER` (30 seconds by default). The next
-heartbeat makes it `ready` again. Evicting a node revokes its API key and
-releases its subnet for reuse.
+## Not built yet
 
-## Storage
-
-`pkg/storage` defines the persistence interface. `pkg/storage/postgres` is the
-production implementation (pgx, queries generated by sqlc, migrations applied
-at start). `pkg/storage/memory` is an in-memory implementation used by tests.
-Both pass the same conformance suite in `pkg/storage/storagetest`.
+These parts of plan.md do not exist in the code yet: the WebUI, Prometheus `/metrics` endpoints,
+user namespaces for containers and WireGuard key rotation. Persistent volumes are out of scope for
+now.

@@ -21,8 +21,9 @@ func (e *env) dnsRunCmd() *cobra.Command {
 		Short: "Run the DNS server (the dns system DaemonSet runs this)",
 		Long: `Run the namespace-aware DNS server on 169.254.1.53 and fd00:a7e1::53.
 Names in the cluster domain resolve in the asking container's namespace;
-other names go to the node's resolvers. The agent starts it with the
-ATELLAR_MANAGER, ATELLAR_TOKEN, ATELLAR_CA and ATELLAR_NODE environment.`,
+other names go to the node's resolvers. The Manager sets the
+ATELLAR_MANAGER, ATELLAR_TOKEN, ATELLAR_CA, ATELLAR_NODE and
+ATELLAR_BACKBONE_IP environment of the system DaemonSet's containers.`,
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			w, err := stream.WorkloadFromEnv()

@@ -79,7 +79,7 @@ Paths this exercises:
 - cluster c1 spans two segments; seg-a is shared by c1, c2 and c3; c3-w2 has no underlay at all
 
 Ports open on public IPs are in `topology.ts` (`PUBLIC_PORTS`): UDP 51820-51999 (WireGuard and
-relay ports), TCP 80/443 (ingress), TCP 7440-7449 (Hub and Managers), SSH from the operator only.
+relay ports), UDP 7474 (probes), TCP 80/443 (ingress), TCP 7440-7449 (Hub and Managers), SSH from the operator only.
 
 ### How segments and NAT are modeled
 

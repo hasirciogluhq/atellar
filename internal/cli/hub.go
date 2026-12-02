@@ -39,13 +39,18 @@ func newHubFlags(f *pflag.FlagSet) *hubFlags {
 	envFlag(f, &h.cfg.ACMEDirectory, "acme-directory", "", "ACME directory of the ingress certificates; empty means Let's Encrypt")
 	envFlag(f, &h.cfg.ACMEEmail, "acme-email", "", "contact email of the ACME account")
 	envFlag(f, &h.acmeCA, "acme-ca", "", "PEM file of the ACME server's CA when it is not publicly trusted")
-	for name, p := range map[string]*netip.Prefix{
-		"default-pool-v4": &h.cfg.DefaultPool4, "default-pool-v6": &h.cfg.DefaultPool6,
-		"service-pool-v4": &h.cfg.ServicePool4, "service-pool-v6": &h.cfg.ServicePool6,
-		"backbone-pool": &h.cfg.BackbonePool,
+	for _, pool := range []struct {
+		name, usage string
+		p           *netip.Prefix
+	}{
+		{"default-pool-v4", "IPv4 addresses of containers in Default namespaces", &h.cfg.DefaultPool4},
+		{"default-pool-v6", "IPv6 addresses of containers in Default namespaces", &h.cfg.DefaultPool6},
+		{"service-pool-v4", "IPv4 Service addresses in Default namespaces", &h.cfg.ServicePool4},
+		{"service-pool-v6", "IPv6 Service addresses in Default namespaces", &h.cfg.ServicePool6},
+		{"backbone-pool", "node backbone addresses (IPv4, one /32 per node)", &h.cfg.BackbonePool},
 	} {
-		h.pools[p] = new(string)
-		envFlag(f, h.pools[p], name, p.String(), "address pool")
+		h.pools[pool.p] = new(string)
+		envFlag(f, h.pools[pool.p], pool.name, pool.p.String(), pool.usage)
 	}
 	return h
 }
@@ -124,7 +129,7 @@ reads on start. Run it again to change them. The service starts after
 PostgreSQL when the database URL points at this host.
 
 `+hubKeysHelp,
-		"next: atellar login --hub <this host>:7440 --token <admin token> --ca-cert-hash <the \"ca\" value in the service log>",
+		"next: atellar login --hub <this host>:7440 --token <admin token> --ca-cert-hash <ca=sha256:... from \"journalctl -u atellar-hub\" or /var/log/atellar/atellar-hub.log>",
 		func(f *pflag.FlagSet) func() ([]string, error) {
 			h := newHubFlags(f)
 			return func() ([]string, error) {

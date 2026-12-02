@@ -92,7 +92,8 @@ prompt_version() {
 }
 
 resolve_version() {
-  if [[ -n "${RELEASE_VERSION}" ]]; then
+  # A release copy installs its own version unless asked for another.
+  if [[ -n "${RELEASE_VERSION}" && -z "${VERSION}" && "${USE_LATEST}" -eq 0 ]]; then
     VERSION="${RELEASE_VERSION#v}"
     echo "release: v${VERSION}"
     return

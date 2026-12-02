@@ -1,114 +1,62 @@
 # API
 
-The API is defined once in `pkg/api` (`api.Interface`) and served over HTTP
-and gRPC at the same time. Both transports expose every method with the same
-authorization and the same error reasons. The Go client
-(`pkg/transport.NewClient`) returns an `api.Interface` for either transport.
+The Hub's API is the same one the CLI uses, and it is how other software (a hosting panel, billing,
+CI) drives Atellar. It is defined in protobuf in [`api/atellar/v1`](../api/atellar/v1) and served by
+the Hub on its listen address (TCP 7440) over TLS in three protocols at once:
 
-## Methods
+- **gRPC**: generate a client for any language from the protos (`buf generate`).
+- **Connect**: plain HTTP `POST /atellar.v1.<Service>/<Method>` with a JSON body; works with `curl`.
+- **gRPC-Web**: for browsers.
 
-| Method | HTTP | gRPC method | Caller |
-|--------|------|-------------|--------|
-| Nodes.List | `GET /api/v1/nodes` | `NodesList` | admin, node |
-| Nodes.Watch | `GET /api/v1/nodes?watch=true` | `NodesWatch` (stream) | admin, node |
-| Nodes.Get | `GET /api/v1/nodes/{ref}` | `NodesGet` | admin, node |
-| Nodes.Evict | `POST /api/v1/nodes/{ref}/evict` | `NodesEvict` | admin |
-| Nodes.ListOverlayIPs | `GET /api/v1/nodes/{ref}/overlay-ips?free=true` | `NodesListOverlayIPs` | admin |
-| Nodes.Register | `POST /api/v1/nodes/register` | `NodesRegister` | anyone with a join token |
-| Nodes.SelfHeartbeat | `POST /api/v1/nodes/self/heartbeat` | `NodesSelfHeartbeat` | node |
-| Nodes.SelfReportHardware | `PUT /api/v1/nodes/self/hardware` | `NodesSelfHardware` | node |
-| Nodes.SelfRenewAPIKey | `POST /api/v1/nodes/self/api-key` | `NodesSelfRenewAPIKey` | node |
-| Containers.List | `GET /api/v1/containers?node_id=&active=` | `ContainersList` | admin; node for its own `node_id` |
-| Containers.Watch | `GET /api/v1/containers?watch=true&node_id=` | `ContainersWatch` (stream) | admin; node for its own `node_id` |
-| Containers.Get | `GET /api/v1/containers/{id}` | `ContainersGet` | admin |
-| Containers.Create | `POST /api/v1/containers` | `ContainersCreate` | admin |
-| Containers.Delete | `DELETE /api/v1/containers/{id}` | `ContainersDelete` | admin |
-| Containers.ListEvents | `GET /api/v1/containers/{id}/events` | `ContainersListEvents` | admin |
-| Containers.ReportRuntime | `PUT /api/v1/containers/{id}/runtime` | `ContainersReportRuntime` | the node running it |
-| Containers.AllocateOverlayIP | `POST /api/v1/containers/{id}/overlay-ip` | `ContainersAllocateOverlayIP` | the node running it |
-| JoinTokens.List | `GET /api/v1/jointokens` | `JoinTokensList` | admin |
-| JoinTokens.Create | `POST /api/v1/jointokens` | `JoinTokensCreate` | admin |
+There is no other HTTP API.
 
-`{ref}` is a node ID (`node_...`) or a node name. `GET /healthz` returns `ok`
-without authentication.
+## Services
 
-The gRPC service is `atellar.v1.Atellar`. Messages are the same JSON documents
-as the HTTP bodies, sent with the `json` content subtype
-(`application/grpc+json`), so no generated code is needed on either side.
+One service per kind: `NamespaceService`, `ClusterService`, `NodeService`, `ContainerService`,
+`DeploymentService`, `DaemonSetService`, `JobService`, `CronJobService`, `ServiceService`,
+`IngressService`, `NetworkPolicyService`, `ConfigService`, `SecretService`, `UserService`,
+`ApiKeyService`, `RoleService`, `RoleBindingService`, `JoinTokenService`, `SegmentService`,
+`PathService`, `EventService`, `FlowService`, `AuditService`.
 
-## Transport security
+Each kind has `List<Kinds>`, `Get<Kind>`, `Watch<Kinds>`, `Create<Kind>`, `Update<Kind>` and
+`Delete<Kind>` where they make sense, plus its own methods (for example `RollbackDeployment`,
+`WhoAmI`, `RenewApiKey`). The `.proto` files list them all.
 
-Both ports serve TLS only, with the same certificate. The certificate is
-issued by the cluster CA (see [config.md](config.md)) for the fixed name
-`atellar-apiserver`, plus any `TLS_SANS`, so clients verify it no matter which
-address they dial. The served chain includes the CA certificate, which lets a
-client that only knows the CA hash fetch the CA and check it.
+- Objects carry `meta`: `name` (unique per namespace and kind, a DNS label), `namespace`, `labels`,
+  `annotations` (free-form, never interpreted), a server-set prefixed `id`, and
+  `resource_version`. An `Update` with a stale `resource_version` fails with `ABORTED`.
+- `Create` requests take an optional `request_id`: a retry with the same ID returns the first
+  result instead of creating a duplicate.
+- `List` and `Watch` take `namespace` (empty: every namespace the caller may read) and
+  `label_selector` (`k=v,k2=v2`).
+- A `Watch` is a server stream: one `ADDED` event per existing object, one `SYNCED`, then `ADDED`,
+  `MODIFIED` and `DELETED` as things change. Watches work over all three protocols.
+
+## Authentication and authorization
+
+Every call sends `Authorization: Bearer <token>`: the Hub admin token or an API key of a user or an
+automation (`atellar api-keys create`). Keys are stored only as hashes and expire after 30 days;
+`RenewApiKey` issues a new key for the calling one.
+What a key may do comes from its role bindings, see
+[operations.md](operations.md#users-and-access). Unauthenticated calls fail with
+`UNAUTHENTICATED`, forbidden ones with `PERMISSION_DENIED`.
+
+The Hub's certificate is issued by the Atellar CA for the name `atellar` (plus the Hub's `--san`
+values). A client trusts that CA only; `atellar login` stores its PEM in the CLI config file
+(`ca_pem` of the context).
 
 ```bash
-curl --cacert /etc/atellar/pki/ca.crt --resolve atellar-apiserver:8080:10.0.0.10 \
-  -H "Authorization: Bearer $TOKEN" https://atellar-apiserver:8080/api/v1/nodes
+curl --cacert ca.pem --resolve atellar:7440:10.0.0.10 \
+  -H "Authorization: Bearer $ATELLAR_KEY" -H 'Content-Type: application/json' \
+  https://atellar:7440/atellar.v1.NamespaceService/ListNamespaces -d '{}'
 ```
 
-## Authentication
+## Go client
 
-Every call carries `Authorization: Bearer <token>` (HTTP header or gRPC
-metadata). Two kinds of token exist:
+[`client`](../client) wraps the generated Connect clients of every service with the pinned CA and
+an API key:
 
-- **Admin token**: `ADMIN_TOKEN` on the API server. Grants every operator call.
-- **Node API key**: issued by `Nodes.Register`, valid for 90 days, renewed by
-  the agent seven days before expiry. Only the SHA-256 hash is stored. Keys of
-  evicted nodes are rejected.
-
-The API server does not start without an admin token. A call without a token
-is anonymous and may only use `Nodes.Register` and `/healthz`.
-
-A missing or wrong token is `Unauthorized`. A valid token without access to the
-method or object is `Forbidden`. The full caller by method matrix is enforced
-by `pkg/apiserver/apiservertest.Cases()` and tested over both transports in
-`pkg/transport/transport_test.go`.
-
-## Errors
-
-Every error carries a reason. Transports map it to their own codes and back
-without loss.
-
-| Reason | HTTP | gRPC |
-|--------|------|------|
-| BadRequest | 400 | InvalidArgument |
-| Unauthorized | 401 | Unauthenticated |
-| Forbidden | 403 | PermissionDenied |
-| NotFound | 404 | NotFound |
-| Conflict | 409 | AlreadyExists |
-| Unavailable | 503 | Unavailable |
-| Internal | 500 | Internal |
-
-HTTP error bodies are `{"reason": "NotFound", "error": "<message>"}`.
-
-## Watches
-
-A watch first sends every matching object as an `ADDED` event, then one
-`BOOKMARK` event with an empty object, then `ADDED`, `MODIFIED` or `DELETED`
-for each change until the caller stops it.
-
-Over HTTP the response has content type `application/json;stream=watch` and
-one JSON event per line:
-
+```go
+c, err := client.New("10.0.0.10:7440", apiKey, caPEM)
+res, err := c.Namespaces.ListNamespaces(ctx, connect.NewRequest(&atellarv1.ListRequest{}))
 ```
-{"type":"ADDED","object":{"id":"node_1", ...}}
-{"type":"BOOKMARK"}
-{"type":"MODIFIED","object":{"id":"node_1", ...}}
-```
-
-A server side failure ends the stream with
-`{"type":"ERROR","error":{"reason":"...","error":"..."}}`. Over gRPC each event
-is one stream message and a failure ends the stream with a status.
-
-Watches are not resumable. A client that loses its stream lists and watches
-again; `pkg/client/informer` does this with exponential backoff.
-
-## Container lifecycle events
-
-The API server appends an event to a container's history on each transition:
-`scheduled`, `pull_started`, `pull_finished`, `started`, `stopped`, `crashed`,
-`backoff`, `restart`, `failed`, `removed`, `terminated`. `Containers.ListEvents`
-returns them newest first.

@@ -25,6 +25,7 @@ import (
 	"github.com/hasirciogluhq/atellar/internal/events"
 	"github.com/hasirciogluhq/atellar/internal/pki"
 	"github.com/hasirciogluhq/atellar/internal/store"
+	"github.com/hasirciogluhq/atellar/internal/version"
 )
 
 // Config of a Hub process.
@@ -58,8 +59,17 @@ func DefaultConfig() Config {
 		ServicePool4: netip.MustParsePrefix("10.96.0.0/12"),
 		ServicePool6: netip.MustParsePrefix("fd00:a7e1:2::/108"),
 		BackbonePool: netip.MustParsePrefix("100.64.0.0/10"),
-		SystemImage:  "ghcr.io/hasirciogluhq/atellar:latest",
+		SystemImage:  systemImage(),
 	}
+}
+
+// systemImage is the release image of this build, so the system DaemonSets
+// run the Hub's own version; development builds use the latest release.
+func systemImage() string {
+	if version.Version == "dev" {
+		return "ghcr.io/hasirciogluhq/atellar:latest"
+	}
+	return "ghcr.io/hasirciogluhq/atellar:" + version.Version
 }
 
 // Hub serves the API and the Manager streams.

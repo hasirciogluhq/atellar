@@ -25,8 +25,9 @@ func (e *env) ingressRunCmd() *cobra.Command {
 		Long: `Run the edge proxy: HTTPS for every HTTP Ingress with certificates from
 ACME (HTTP-01 or TLS-ALPN-01), HTTP to HTTPS redirects, and a listener for
 every TCP Ingress. Requests reach backends in any cluster through origin
-tunnels to their nodes. The agent starts it with the ATELLAR_MANAGER,
-ATELLAR_TOKEN, ATELLAR_CA and ATELLAR_NODE environment.`,
+tunnels to their nodes. The Manager sets the
+ATELLAR_MANAGER, ATELLAR_TOKEN, ATELLAR_CA, ATELLAR_NODE and
+ATELLAR_BACKBONE_IP environment of the system DaemonSet's containers.`,
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			w, err := stream.WorkloadFromEnv()

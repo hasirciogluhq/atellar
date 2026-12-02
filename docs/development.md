@@ -1,103 +1,68 @@
 # Development
 
-## Layout
+Where code lives and where new code goes is in [layout.md](../layout.md); the target design is in
+[plan.md](../plan.md).
 
-The repository has two top-level code directories: `cmd/` for the binary and
-`pkg/` for everything it is built from.
-
-| Path | Contents |
-|------|----------|
-| `cmd/atellar` | `main.go` of the single binary |
-| `cmd/atellar/internal/cli` | cobra command tree |
-| `cmd/atellar/internal/server` | API server process: storage, controllers, HTTP and gRPC listeners |
-| `cmd/atellar/internal/agent` | Node agent process: informers, heartbeat, hardware, key renewal |
-| `cmd/atellar/internal/workload` | Container lifecycle on a node, restart backoff |
-| `cmd/atellar/internal/host` | Files and systemd units written by the install commands |
-| `pkg/api`, `pkg/api/watch` | `api.Interface`, error reasons, watch streams |
-| `pkg/apis/core/v1` | API types and request validation |
-| `pkg/apiserver` | `api.Interface` implementation: authorization, registration, scheduling calls, IPAM calls, events |
-| `pkg/apiserver/apiservertest` | Test fixture and the per-method authorization table |
-| `pkg/auth` | Token authentication (`authn`), authorization (`authz`), token generation and hashing |
-| `pkg/transport` | HTTP and gRPC servers and clients; TCP stub |
-| `pkg/client`, `pkg/client/informer` | Client construction from config; list and watch cache |
-| `pkg/controller/nodelifecycle` | Marks silent nodes `not_ready` |
-| `pkg/scheduler` | Node selection |
-| `pkg/events` | In-process publish and subscribe used by watches |
-| `pkg/network/ipam` | Node subnet and address pool allocation |
-| `pkg/network/overlay` | VXLAN overlay reconciler and its iproute2 dataplane |
-| `pkg/network/netns` | Container network namespace setup |
-| `pkg/runtime/containerd` | containerd client |
-| `pkg/storage` | Storage interface, memory and PostgreSQL implementations, conformance suite |
-| `pkg/config` | Server environment, agent file, CLI contexts |
-
-Dependencies point down this table. `pkg/` never imports `cmd/`.
-
-## Tests
+## Build
 
 ```bash
-go test -race ./...
+go build ./cmd/atellar
+docker build -t atellar .                     # image of the DNS and ingress DaemonSets
 ```
 
-PostgreSQL tests run when `ATELLAR_TEST_DATABASE_URL` points at an empty
-database the tests may truncate; they are skipped otherwise:
+Generated code is committed, so a build needs only Go. Release builds set the version with
+`-ldflags "-X github.com/hasirciogluhq/atellar/internal/version.Version=v0.1.0"`.
+
+## Unit tests
 
 ```bash
-ATELLAR_TEST_DATABASE_URL='postgres://postgres:postgres@localhost:5432/atellar_test?sslmode=disable' \
-  go test -race ./...
+go test ./...
+go vet ./...
 ```
 
-What the suite covers:
-
-- **Authorization matrix.** `apiservertest.Cases()` lists every API method
-  with the expected result for five callers (anonymous, admin, the owning
-  node, another node, a bad token). `pkg/apiserver` runs it against the
-  implementation; `pkg/transport` runs it over HTTP and gRPC with TLS, so every
-  method is checked for every caller on every transport.
-- **TLS and CA pinning**: `pkg/pki` covers CA reuse, server certificate
-  renewal, pin checks (including a server that shows the real CA but signs
-  with another key); the server, CLI and join tests only talk TLS and check
-  that wrong pins and foreign CAs are refused. `pkg/pki/pkitest` creates
-  throwaway PKI for tests.
-- **Error reasons** survive both transports unchanged.
-- **Watches**: snapshot, bookmark, live changes and key rotation over both
-  transports.
-- **Storage conformance**: `pkg/storage/storagetest` runs the same checks
-  against the memory store and PostgreSQL.
-- **Overlay**: a fake dataplane checks the desired entries for peer sets,
-  the write order, the diff (no writes in steady state) and parsing of
-  `ip -j` and `bridge -j` output.
-- **Workload manager**: a fake runtime and network against a real API server
-  over HTTP, covering start, failure, backoff, exit and deletion paths.
-- **CLI**: the client commands over HTTP and gRPC against an in-process
-  server, and the install commands against a temporary root with a recorded
-  `systemctl`.
-
-Code that needs root, containerd or kernel devices (`pkg/runtime/containerd`,
-`pkg/network/netns`, the iproute2 dataplane) is tested only through its pure
-helpers and fakes.
-
-Benchmarks for the transports:
+PostgreSQL store tests run when `ATELLAR_TEST_DATABASE_URL` points at a database they may create
+schemas in; otherwise they are skipped:
 
 ```bash
-go test -run '^$' -bench . ./pkg/transport/
+ATELLAR_TEST_DATABASE_URL='postgres://postgres:postgres@localhost:5432/atellar_test?sslmode=disable' go test ./...
 ```
 
-## Database changes
+Tests of the datapath, backbone, origin tunnel, DNS server and containerd runtime need Linux and
+root and skip otherwise (`go test -exec sudo ./internal/...` on a Linux machine). eBPF programs are
+tested without VMs through `BPF_PROG_TEST_RUN`.
 
-Migrations live in `pkg/storage/postgres/migrations` and are applied in order
-at server start. Queries live in `pkg/storage/postgres/queries`. After changing
-either, regenerate the query code:
+## Generated code
+
+| Source | Command | Output |
+|--------|---------|--------|
+| `api/atellar/v1/*.proto` | `buf generate` | `*.pb.go` and `atellarv1connect/` next to the protos |
+| `internal/store/postgres/queries/*.sql`, `migrations/*.sql` | `go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate` | `internal/store/postgres/db/` |
+| `bpf/*.c` | `go generate ./internal/network/datapath` (bpf2go, needs clang) | `internal/network/datapath/*_bpfel.go`, `*_bpfel.o` |
+
+The protoc plugins and bpf2go are `tool` directives in `go.mod`. CI regenerates the protobuf and
+sqlc code and fails on any diff.
+
+## End-to-end tests
+
+The e2e suite is TypeScript on Bun: the topology tools are in `tools/ts`, the checks in
+`scripts/ts`. The topology has 3 clusters of 2 workers, segments that are independent of clusters,
+NATed workers and relays, so underlay, direct, hole punched and relayed paths all carry traffic.
+Run the unit tests first.
+
+Local, with Docker:
 
 ```bash
-sqlc generate
+bun tools/ts/local.ts up                 # images, Postgres, Pebble (ACME), Hub, 3 Managers, NATs, 6 workers
+bun test scripts/ts/local.test.ts        # the checks
+bun tools/ts/local.ts down
 ```
 
-Add the new behavior to `pkg/storage/storagetest` so both stores are held to
-it.
+On AWS (spot instances, including a kernel 5.10 worker with `--min-kernel`):
+`bun tools/ts/aws.ts up` and `bun tools/ts/aws.ts down`. Every command, the node table and the
+cost are in [tools/ts/README.md](../tools/ts/README.md).
 
 ## Release
 
-Pushing a `v*` tag runs `.github/workflows/release.yml`, which calls
-`scripts/release/package.sh`. It builds `atellar` for linux/amd64 and
-linux/arm64 with the version stamped in, packs the migrations and attaches
-`install.sh` and `uninstall.sh` to the GitHub release.
+Pushing a `v*` tag runs `.github/workflows/release.yml`: `scripts/release/package.sh` builds
+`atellar` for linux/amd64 and linux/arm64 into one tarball and the release gets it together with
+`install.sh` and `uninstall.sh`.
