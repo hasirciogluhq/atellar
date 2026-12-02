@@ -118,15 +118,11 @@ func TestSlowSubscriberGetsLatestValue(t *testing.T) {
 
 func TestWrapUnwrap(t *testing.T) {
 	for _, m := range []proto.Message{&v1.Namespace{NamespaceId: 3}, &v1.Peer{Node: "n1"}, &v1.ClusterConfig{Cluster: "eu"}} {
-		got, kind := Unwrap(Wrap(m))
-		if !proto.Equal(got, m) || kind == "" {
-			t.Errorf("round trip of %T = %v (%s)", m, got, kind)
+		if got := Unwrap(Wrap(m)); !proto.Equal(got, m) {
+			t.Errorf("round trip of %T = %v", m, got)
 		}
 	}
-	if m, kind := Unwrap(&v1.Resource{}); m != nil || kind != "" {
+	if m := Unwrap(&v1.Resource{}); m != nil {
 		t.Error("empty resource unwrapped to something")
-	}
-	if _, kind := Unwrap(Wrap(&v1.Route{})); kind != "route" {
-		t.Errorf("kind = %q, want route", kind)
 	}
 }

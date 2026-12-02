@@ -36,6 +36,14 @@ func TestSignVerify(t *testing.T) {
 			}
 		})
 	}
+	now2 := now.Add(time.Hour)
+	if WorkloadToken(key, "dns", "eu", now) != WorkloadToken(key, "dns", "eu", now2) {
+		t.Fatal("workload token changes within a period")
+	}
+	wc, err := Verify(key, WorkloadToken(key, "dns", "eu", now), now.Add(WorkloadPeriod))
+	if err != nil || wc.Type != v1.SubjectType_SUBJECT_TYPE_WORKLOAD || wc.Name != "dns" {
+		t.Fatalf("workload token one period later = %+v, %v", wc, err)
+	}
 	if !IsSigned(tok) || IsSigned(NewSecret()) {
 		t.Fatal("IsSigned is wrong")
 	}

@@ -946,10 +946,7 @@ type AgentMessage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Msg:
 	//
-	//	*AgentMessage_Node
-	//	*AgentMessage_Container
-	//	*AgentMessage_ContainerGone
-	//	*AgentMessage_ContainerList
+	//	*AgentMessage_State
 	//	*AgentMessage_PeerHealth
 	//	*AgentMessage_Event
 	//	*AgentMessage_Flows
@@ -996,37 +993,10 @@ func (x *AgentMessage) GetMsg() isAgentMessage_Msg {
 	return nil
 }
 
-func (x *AgentMessage) GetNode() *Node {
+func (x *AgentMessage) GetState() *Changes {
 	if x != nil {
-		if x, ok := x.Msg.(*AgentMessage_Node); ok {
-			return x.Node
-		}
-	}
-	return nil
-}
-
-func (x *AgentMessage) GetContainer() *Container {
-	if x != nil {
-		if x, ok := x.Msg.(*AgentMessage_Container); ok {
-			return x.Container
-		}
-	}
-	return nil
-}
-
-func (x *AgentMessage) GetContainerGone() *ContainerGone {
-	if x != nil {
-		if x, ok := x.Msg.(*AgentMessage_ContainerGone); ok {
-			return x.ContainerGone
-		}
-	}
-	return nil
-}
-
-func (x *AgentMessage) GetContainerList() *ContainerList {
-	if x != nil {
-		if x, ok := x.Msg.(*AgentMessage_ContainerList); ok {
-			return x.ContainerList
+		if x, ok := x.Msg.(*AgentMessage_State); ok {
+			return x.State
 		}
 	}
 	return nil
@@ -1072,48 +1042,32 @@ type isAgentMessage_Msg interface {
 	isAgentMessage_Msg()
 }
 
-type AgentMessage_Node struct {
-	// Node facts and heartbeat; sent first and then every 10s.
-	Node *Node `protobuf:"bytes,1,opt,name=node,proto3,oneof"`
-}
-
-type AgentMessage_Container struct {
-	// Full status of one container; the agent is the source of truth.
-	Container *Container `protobuf:"bytes,2,opt,name=container,proto3,oneof"`
-}
-
-type AgentMessage_ContainerGone struct {
-	ContainerGone *ContainerGone `protobuf:"bytes,3,opt,name=container_gone,json=containerGone,proto3,oneof"`
-}
-
-type AgentMessage_ContainerList struct {
-	// All containers sent after (re)connecting; containers missing from it are gone.
-	ContainerList *ContainerList `protobuf:"bytes,4,opt,name=container_list,json=containerList,proto3,oneof"`
+type AgentMessage_State struct {
+	// The node's state as a sync stream: its Node (status only, re-sent as a
+	// heartbeat every 10s) and every container on it. The agent is the
+	// source of truth for what runs on its node; the Manager waits for the
+	// first snapshot before sending desired state, so nothing running is
+	// removed by a Manager that just restarted.
+	State *Changes `protobuf:"bytes,1,opt,name=state,proto3,oneof"`
 }
 
 type AgentMessage_PeerHealth struct {
-	PeerHealth *PeerHealth `protobuf:"bytes,5,opt,name=peer_health,json=peerHealth,proto3,oneof"`
+	PeerHealth *PeerHealth `protobuf:"bytes,2,opt,name=peer_health,json=peerHealth,proto3,oneof"`
 }
 
 type AgentMessage_Event struct {
-	Event *Event `protobuf:"bytes,6,opt,name=event,proto3,oneof"`
+	Event *Event `protobuf:"bytes,3,opt,name=event,proto3,oneof"`
 }
 
 type AgentMessage_Flows struct {
-	Flows *FlowBatch `protobuf:"bytes,7,opt,name=flows,proto3,oneof"`
+	Flows *FlowBatch `protobuf:"bytes,4,opt,name=flows,proto3,oneof"`
 }
 
 type AgentMessage_Log struct {
-	Log *LogData `protobuf:"bytes,8,opt,name=log,proto3,oneof"`
+	Log *LogData `protobuf:"bytes,5,opt,name=log,proto3,oneof"`
 }
 
-func (*AgentMessage_Node) isAgentMessage_Msg() {}
-
-func (*AgentMessage_Container) isAgentMessage_Msg() {}
-
-func (*AgentMessage_ContainerGone) isAgentMessage_Msg() {}
-
-func (*AgentMessage_ContainerList) isAgentMessage_Msg() {}
+func (*AgentMessage_State) isAgentMessage_Msg() {}
 
 func (*AgentMessage_PeerHealth) isAgentMessage_Msg() {}
 
@@ -1122,50 +1076,6 @@ func (*AgentMessage_Event) isAgentMessage_Msg() {}
 func (*AgentMessage_Flows) isAgentMessage_Msg() {}
 
 func (*AgentMessage_Log) isAgentMessage_Msg() {}
-
-type ContainerList struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Items         []*Container           `protobuf:"bytes,1,rep,name=items,proto3" json:"items,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ContainerList) Reset() {
-	*x = ContainerList{}
-	mi := &file_atellar_v1_internal_proto_msgTypes[16]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ContainerList) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ContainerList) ProtoMessage() {}
-
-func (x *ContainerList) ProtoReflect() protoreflect.Message {
-	mi := &file_atellar_v1_internal_proto_msgTypes[16]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ContainerList.ProtoReflect.Descriptor instead.
-func (*ContainerList) Descriptor() ([]byte, []int) {
-	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{16}
-}
-
-func (x *ContainerList) GetItems() []*Container {
-	if x != nil {
-		return x.Items
-	}
-	return nil
-}
 
 type AgentUpdate struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1180,7 +1090,7 @@ type AgentUpdate struct {
 
 func (x *AgentUpdate) Reset() {
 	*x = AgentUpdate{}
-	mi := &file_atellar_v1_internal_proto_msgTypes[17]
+	mi := &file_atellar_v1_internal_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1192,7 +1102,7 @@ func (x *AgentUpdate) String() string {
 func (*AgentUpdate) ProtoMessage() {}
 
 func (x *AgentUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_atellar_v1_internal_proto_msgTypes[17]
+	mi := &file_atellar_v1_internal_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1205,7 +1115,7 @@ func (x *AgentUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentUpdate.ProtoReflect.Descriptor instead.
 func (*AgentUpdate) Descriptor() ([]byte, []int) {
-	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{17}
+	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *AgentUpdate) GetMsg() isAgentUpdate_Msg {
@@ -1254,18 +1164,10 @@ type ManagerMessage struct {
 	// Types that are valid to be assigned to Msg:
 	//
 	//	*ManagerMessage_Report
-	//	*ManagerMessage_Node
-	//	*ManagerMessage_Container
-	//	*ManagerMessage_ContainerGone
-	//	*ManagerMessage_ContainerList
+	//	*ManagerMessage_State
 	//	*ManagerMessage_Event
 	//	*ManagerMessage_Flows
 	//	*ManagerMessage_Log
-	//	*ManagerMessage_Segment
-	//	*ManagerMessage_SegmentGone
-	//	*ManagerMessage_Path
-	//	*ManagerMessage_PathGone
-	//	*ManagerMessage_WorkloadStatus
 	Msg           isManagerMessage_Msg `protobuf_oneof:"msg"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1273,7 +1175,7 @@ type ManagerMessage struct {
 
 func (x *ManagerMessage) Reset() {
 	*x = ManagerMessage{}
-	mi := &file_atellar_v1_internal_proto_msgTypes[18]
+	mi := &file_atellar_v1_internal_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1285,7 +1187,7 @@ func (x *ManagerMessage) String() string {
 func (*ManagerMessage) ProtoMessage() {}
 
 func (x *ManagerMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_atellar_v1_internal_proto_msgTypes[18]
+	mi := &file_atellar_v1_internal_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1298,7 +1200,7 @@ func (x *ManagerMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ManagerMessage.ProtoReflect.Descriptor instead.
 func (*ManagerMessage) Descriptor() ([]byte, []int) {
-	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{18}
+	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *ManagerMessage) GetMsg() isManagerMessage_Msg {
@@ -1317,37 +1219,10 @@ func (x *ManagerMessage) GetReport() *ClusterReport {
 	return nil
 }
 
-func (x *ManagerMessage) GetNode() *Node {
+func (x *ManagerMessage) GetState() *Changes {
 	if x != nil {
-		if x, ok := x.Msg.(*ManagerMessage_Node); ok {
-			return x.Node
-		}
-	}
-	return nil
-}
-
-func (x *ManagerMessage) GetContainer() *Container {
-	if x != nil {
-		if x, ok := x.Msg.(*ManagerMessage_Container); ok {
-			return x.Container
-		}
-	}
-	return nil
-}
-
-func (x *ManagerMessage) GetContainerGone() *ContainerGone {
-	if x != nil {
-		if x, ok := x.Msg.(*ManagerMessage_ContainerGone); ok {
-			return x.ContainerGone
-		}
-	}
-	return nil
-}
-
-func (x *ManagerMessage) GetContainerList() *ContainerList {
-	if x != nil {
-		if x, ok := x.Msg.(*ManagerMessage_ContainerList); ok {
-			return x.ContainerList
+		if x, ok := x.Msg.(*ManagerMessage_State); ok {
+			return x.State
 		}
 	}
 	return nil
@@ -1380,51 +1255,6 @@ func (x *ManagerMessage) GetLog() *LogData {
 	return nil
 }
 
-func (x *ManagerMessage) GetSegment() *Segment {
-	if x != nil {
-		if x, ok := x.Msg.(*ManagerMessage_Segment); ok {
-			return x.Segment
-		}
-	}
-	return nil
-}
-
-func (x *ManagerMessage) GetSegmentGone() string {
-	if x != nil {
-		if x, ok := x.Msg.(*ManagerMessage_SegmentGone); ok {
-			return x.SegmentGone
-		}
-	}
-	return ""
-}
-
-func (x *ManagerMessage) GetPath() *Path {
-	if x != nil {
-		if x, ok := x.Msg.(*ManagerMessage_Path); ok {
-			return x.Path
-		}
-	}
-	return nil
-}
-
-func (x *ManagerMessage) GetPathGone() string {
-	if x != nil {
-		if x, ok := x.Msg.(*ManagerMessage_PathGone); ok {
-			return x.PathGone
-		}
-	}
-	return ""
-}
-
-func (x *ManagerMessage) GetWorkloadStatus() *Resource {
-	if x != nil {
-		if x, ok := x.Msg.(*ManagerMessage_WorkloadStatus); ok {
-			return x.WorkloadStatus
-		}
-	}
-	return nil
-}
-
 type isManagerMessage_Msg interface {
 	isManagerMessage_Msg()
 }
@@ -1434,81 +1264,35 @@ type ManagerMessage_Report struct {
 	Report *ClusterReport `protobuf:"bytes,1,opt,name=report,proto3,oneof"`
 }
 
-type ManagerMessage_Node struct {
-	// Node status; nodes are created and deleted only by the Hub.
-	Node *Node `protobuf:"bytes,2,opt,name=node,proto3,oneof"`
-}
-
-type ManagerMessage_Container struct {
-	Container *Container `protobuf:"bytes,4,opt,name=container,proto3,oneof"`
-}
-
-type ManagerMessage_ContainerGone struct {
-	ContainerGone *ContainerGone `protobuf:"bytes,5,opt,name=container_gone,json=containerGone,proto3,oneof"`
-}
-
-type ManagerMessage_ContainerList struct {
-	ContainerList *ContainerList `protobuf:"bytes,6,opt,name=container_list,json=containerList,proto3,oneof"`
+type ManagerMessage_State struct {
+	// The cluster's state as a sync stream: node statuses, containers
+	// (workload containers are created and removed this way), segments,
+	// owned paths and workload statuses. Keys missing from a snapshot are
+	// gone.
+	State *Changes `protobuf:"bytes,2,opt,name=state,proto3,oneof"`
 }
 
 type ManagerMessage_Event struct {
-	Event *Event `protobuf:"bytes,7,opt,name=event,proto3,oneof"`
+	Event *Event `protobuf:"bytes,3,opt,name=event,proto3,oneof"`
 }
 
 type ManagerMessage_Flows struct {
-	Flows *FlowBatch `protobuf:"bytes,8,opt,name=flows,proto3,oneof"`
+	Flows *FlowBatch `protobuf:"bytes,4,opt,name=flows,proto3,oneof"`
 }
 
 type ManagerMessage_Log struct {
-	Log *LogData `protobuf:"bytes,9,opt,name=log,proto3,oneof"`
-}
-
-type ManagerMessage_Segment struct {
-	Segment *Segment `protobuf:"bytes,10,opt,name=segment,proto3,oneof"`
-}
-
-type ManagerMessage_SegmentGone struct {
-	SegmentGone string `protobuf:"bytes,11,opt,name=segment_gone,json=segmentGone,proto3,oneof"`
-}
-
-type ManagerMessage_Path struct {
-	Path *Path `protobuf:"bytes,12,opt,name=path,proto3,oneof"`
-}
-
-type ManagerMessage_PathGone struct {
-	PathGone string `protobuf:"bytes,13,opt,name=path_gone,json=pathGone,proto3,oneof"`
-}
-
-type ManagerMessage_WorkloadStatus struct {
-	// Workload status computed by the Manager.
-	WorkloadStatus *Resource `protobuf:"bytes,14,opt,name=workload_status,json=workloadStatus,proto3,oneof"`
+	Log *LogData `protobuf:"bytes,5,opt,name=log,proto3,oneof"`
 }
 
 func (*ManagerMessage_Report) isManagerMessage_Msg() {}
 
-func (*ManagerMessage_Node) isManagerMessage_Msg() {}
-
-func (*ManagerMessage_Container) isManagerMessage_Msg() {}
-
-func (*ManagerMessage_ContainerGone) isManagerMessage_Msg() {}
-
-func (*ManagerMessage_ContainerList) isManagerMessage_Msg() {}
+func (*ManagerMessage_State) isManagerMessage_Msg() {}
 
 func (*ManagerMessage_Event) isManagerMessage_Msg() {}
 
 func (*ManagerMessage_Flows) isManagerMessage_Msg() {}
 
 func (*ManagerMessage_Log) isManagerMessage_Msg() {}
-
-func (*ManagerMessage_Segment) isManagerMessage_Msg() {}
-
-func (*ManagerMessage_SegmentGone) isManagerMessage_Msg() {}
-
-func (*ManagerMessage_Path) isManagerMessage_Msg() {}
-
-func (*ManagerMessage_PathGone) isManagerMessage_Msg() {}
-
-func (*ManagerMessage_WorkloadStatus) isManagerMessage_Msg() {}
 
 type ClusterReport struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1519,7 +1303,7 @@ type ClusterReport struct {
 
 func (x *ClusterReport) Reset() {
 	*x = ClusterReport{}
-	mi := &file_atellar_v1_internal_proto_msgTypes[19]
+	mi := &file_atellar_v1_internal_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1531,7 +1315,7 @@ func (x *ClusterReport) String() string {
 func (*ClusterReport) ProtoMessage() {}
 
 func (x *ClusterReport) ProtoReflect() protoreflect.Message {
-	mi := &file_atellar_v1_internal_proto_msgTypes[19]
+	mi := &file_atellar_v1_internal_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1544,7 +1328,7 @@ func (x *ClusterReport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClusterReport.ProtoReflect.Descriptor instead.
 func (*ClusterReport) Descriptor() ([]byte, []int) {
-	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{19}
+	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *ClusterReport) GetVersion() string {
@@ -1568,7 +1352,7 @@ type HubUpdate struct {
 
 func (x *HubUpdate) Reset() {
 	*x = HubUpdate{}
-	mi := &file_atellar_v1_internal_proto_msgTypes[20]
+	mi := &file_atellar_v1_internal_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1580,7 +1364,7 @@ func (x *HubUpdate) String() string {
 func (*HubUpdate) ProtoMessage() {}
 
 func (x *HubUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_atellar_v1_internal_proto_msgTypes[20]
+	mi := &file_atellar_v1_internal_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1593,7 +1377,7 @@ func (x *HubUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HubUpdate.ProtoReflect.Descriptor instead.
 func (*HubUpdate) Descriptor() ([]byte, []int) {
-	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{20}
+	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *HubUpdate) GetMsg() isHubUpdate_Msg {
@@ -1669,7 +1453,7 @@ type WorkloadMessage struct {
 
 func (x *WorkloadMessage) Reset() {
 	*x = WorkloadMessage{}
-	mi := &file_atellar_v1_internal_proto_msgTypes[21]
+	mi := &file_atellar_v1_internal_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1681,7 +1465,7 @@ func (x *WorkloadMessage) String() string {
 func (*WorkloadMessage) ProtoMessage() {}
 
 func (x *WorkloadMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_atellar_v1_internal_proto_msgTypes[21]
+	mi := &file_atellar_v1_internal_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1694,7 +1478,7 @@ func (x *WorkloadMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkloadMessage.ProtoReflect.Descriptor instead.
 func (*WorkloadMessage) Descriptor() ([]byte, []int) {
-	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{21}
+	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *WorkloadMessage) GetMsg() isWorkloadMessage_Msg {
@@ -1797,7 +1581,7 @@ type Subscribe struct {
 
 func (x *Subscribe) Reset() {
 	*x = Subscribe{}
-	mi := &file_atellar_v1_internal_proto_msgTypes[22]
+	mi := &file_atellar_v1_internal_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1809,7 +1593,7 @@ func (x *Subscribe) String() string {
 func (*Subscribe) ProtoMessage() {}
 
 func (x *Subscribe) ProtoReflect() protoreflect.Message {
-	mi := &file_atellar_v1_internal_proto_msgTypes[22]
+	mi := &file_atellar_v1_internal_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1822,7 +1606,7 @@ func (x *Subscribe) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Subscribe.ProtoReflect.Descriptor instead.
 func (*Subscribe) Descriptor() ([]byte, []int) {
-	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{22}
+	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *Subscribe) GetKinds() []string {
@@ -1853,7 +1637,7 @@ type WorkloadUpdate struct {
 
 func (x *WorkloadUpdate) Reset() {
 	*x = WorkloadUpdate{}
-	mi := &file_atellar_v1_internal_proto_msgTypes[23]
+	mi := &file_atellar_v1_internal_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1865,7 +1649,7 @@ func (x *WorkloadUpdate) String() string {
 func (*WorkloadUpdate) ProtoMessage() {}
 
 func (x *WorkloadUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_atellar_v1_internal_proto_msgTypes[23]
+	mi := &file_atellar_v1_internal_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1878,7 +1662,7 @@ func (x *WorkloadUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkloadUpdate.ProtoReflect.Descriptor instead.
 func (*WorkloadUpdate) Descriptor() ([]byte, []int) {
-	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{23}
+	return file_atellar_v1_internal_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *WorkloadUpdate) GetMsg() isWorkloadUpdate_Msg {
@@ -1942,7 +1726,7 @@ var File_atellar_v1_internal_proto protoreflect.FileDescriptor
 const file_atellar_v1_internal_proto_rawDesc = "" +
 	"\n" +
 	"\x19atellar/v1/internal.proto\x12\n" +
-	"atellar.v1\x1a\x1batellar/v1/containers.proto\x1a\x17atellar/v1/events.proto\x1a\x16atellar/v1/flows.proto\x1a\x16atellar/v1/nodes.proto\x1a\x15atellar/v1/sync.proto\x1a\x19atellar/v1/topology.proto\"\x8a\x02\n" +
+	"atellar.v1\x1a\x1batellar/v1/containers.proto\x1a\x17atellar/v1/events.proto\x1a\x16atellar/v1/flows.proto\x1a\x15atellar/v1/sync.proto\"\x8a\x02\n" +
 	"\x13RegisterNodeRequest\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12C\n" +
@@ -2011,39 +1795,25 @@ const file_atellar_v1_internal_proto_rawDesc = "" +
 	"\x05flows\x18\x01 \x03(\v2\x10.atellar.v1.FlowR\x05flows\"A\n" +
 	"\rContainerGone\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x12\n" +
-	"\x04name\x18\x02 \x01(\tR\x04name\"\xba\x03\n" +
-	"\fAgentMessage\x12&\n" +
-	"\x04node\x18\x01 \x01(\v2\x10.atellar.v1.NodeH\x00R\x04node\x125\n" +
-	"\tcontainer\x18\x02 \x01(\v2\x15.atellar.v1.ContainerH\x00R\tcontainer\x12B\n" +
-	"\x0econtainer_gone\x18\x03 \x01(\v2\x19.atellar.v1.ContainerGoneH\x00R\rcontainerGone\x12B\n" +
-	"\x0econtainer_list\x18\x04 \x01(\v2\x19.atellar.v1.ContainerListH\x00R\rcontainerList\x129\n" +
-	"\vpeer_health\x18\x05 \x01(\v2\x16.atellar.v1.PeerHealthH\x00R\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\"\x80\x02\n" +
+	"\fAgentMessage\x12+\n" +
+	"\x05state\x18\x01 \x01(\v2\x13.atellar.v1.ChangesH\x00R\x05state\x129\n" +
+	"\vpeer_health\x18\x02 \x01(\v2\x16.atellar.v1.PeerHealthH\x00R\n" +
 	"peerHealth\x12)\n" +
-	"\x05event\x18\x06 \x01(\v2\x11.atellar.v1.EventH\x00R\x05event\x12-\n" +
-	"\x05flows\x18\a \x01(\v2\x15.atellar.v1.FlowBatchH\x00R\x05flows\x12'\n" +
-	"\x03log\x18\b \x01(\v2\x13.atellar.v1.LogDataH\x00R\x03logB\x05\n" +
-	"\x03msg\"<\n" +
-	"\rContainerList\x12+\n" +
-	"\x05items\x18\x01 \x03(\v2\x15.atellar.v1.ContainerR\x05items\"q\n" +
+	"\x05event\x18\x03 \x01(\v2\x11.atellar.v1.EventH\x00R\x05event\x12-\n" +
+	"\x05flows\x18\x04 \x01(\v2\x15.atellar.v1.FlowBatchH\x00R\x05flows\x12'\n" +
+	"\x03log\x18\x05 \x01(\v2\x13.atellar.v1.LogDataH\x00R\x03logB\x05\n" +
+	"\x03msg\"q\n" +
 	"\vAgentUpdate\x12/\n" +
 	"\achanges\x18\x01 \x01(\v2\x13.atellar.v1.ChangesH\x00R\achanges\x12*\n" +
 	"\x03log\x18\x02 \x01(\v2\x16.atellar.v1.LogRequestH\x00R\x03logB\x05\n" +
-	"\x03msg\"\x94\x05\n" +
+	"\x03msg\"\xfc\x01\n" +
 	"\x0eManagerMessage\x123\n" +
-	"\x06report\x18\x01 \x01(\v2\x19.atellar.v1.ClusterReportH\x00R\x06report\x12&\n" +
-	"\x04node\x18\x02 \x01(\v2\x10.atellar.v1.NodeH\x00R\x04node\x125\n" +
-	"\tcontainer\x18\x04 \x01(\v2\x15.atellar.v1.ContainerH\x00R\tcontainer\x12B\n" +
-	"\x0econtainer_gone\x18\x05 \x01(\v2\x19.atellar.v1.ContainerGoneH\x00R\rcontainerGone\x12B\n" +
-	"\x0econtainer_list\x18\x06 \x01(\v2\x19.atellar.v1.ContainerListH\x00R\rcontainerList\x12)\n" +
-	"\x05event\x18\a \x01(\v2\x11.atellar.v1.EventH\x00R\x05event\x12-\n" +
-	"\x05flows\x18\b \x01(\v2\x15.atellar.v1.FlowBatchH\x00R\x05flows\x12'\n" +
-	"\x03log\x18\t \x01(\v2\x13.atellar.v1.LogDataH\x00R\x03log\x12/\n" +
-	"\asegment\x18\n" +
-	" \x01(\v2\x13.atellar.v1.SegmentH\x00R\asegment\x12#\n" +
-	"\fsegment_gone\x18\v \x01(\tH\x00R\vsegmentGone\x12&\n" +
-	"\x04path\x18\f \x01(\v2\x10.atellar.v1.PathH\x00R\x04path\x12\x1d\n" +
-	"\tpath_gone\x18\r \x01(\tH\x00R\bpathGone\x12?\n" +
-	"\x0fworkload_status\x18\x0e \x01(\v2\x14.atellar.v1.ResourceH\x00R\x0eworkloadStatusB\x05\n" +
+	"\x06report\x18\x01 \x01(\v2\x19.atellar.v1.ClusterReportH\x00R\x06report\x12+\n" +
+	"\x05state\x18\x02 \x01(\v2\x13.atellar.v1.ChangesH\x00R\x05state\x12)\n" +
+	"\x05event\x18\x03 \x01(\v2\x11.atellar.v1.EventH\x00R\x05event\x12-\n" +
+	"\x05flows\x18\x04 \x01(\v2\x15.atellar.v1.FlowBatchH\x00R\x05flows\x12'\n" +
+	"\x03log\x18\x05 \x01(\v2\x13.atellar.v1.LogDataH\x00R\x03logB\x05\n" +
 	"\x03msg\")\n" +
 	"\rClusterReport\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\tR\aversion\"\xb7\x01\n" +
@@ -2093,7 +1863,7 @@ func file_atellar_v1_internal_proto_rawDescGZIP() []byte {
 	return file_atellar_v1_internal_proto_rawDescData
 }
 
-var file_atellar_v1_internal_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
+var file_atellar_v1_internal_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
 var file_atellar_v1_internal_proto_goTypes = []any{
 	(*RegisterNodeRequest)(nil),      // 0: atellar.v1.RegisterNodeRequest
 	(*RegisterNodeResponse)(nil),     // 1: atellar.v1.RegisterNodeResponse
@@ -2111,87 +1881,71 @@ var file_atellar_v1_internal_proto_goTypes = []any{
 	(*FlowBatch)(nil),                // 13: atellar.v1.FlowBatch
 	(*ContainerGone)(nil),            // 14: atellar.v1.ContainerGone
 	(*AgentMessage)(nil),             // 15: atellar.v1.AgentMessage
-	(*ContainerList)(nil),            // 16: atellar.v1.ContainerList
-	(*AgentUpdate)(nil),              // 17: atellar.v1.AgentUpdate
-	(*ManagerMessage)(nil),           // 18: atellar.v1.ManagerMessage
-	(*ClusterReport)(nil),            // 19: atellar.v1.ClusterReport
-	(*HubUpdate)(nil),                // 20: atellar.v1.HubUpdate
-	(*WorkloadMessage)(nil),          // 21: atellar.v1.WorkloadMessage
-	(*Subscribe)(nil),                // 22: atellar.v1.Subscribe
-	(*WorkloadUpdate)(nil),           // 23: atellar.v1.WorkloadUpdate
-	nil,                              // 24: atellar.v1.RegisterNodeRequest.LabelsEntry
-	(*LogLine)(nil),                  // 25: atellar.v1.LogLine
-	(*Flow)(nil),                     // 26: atellar.v1.Flow
-	(*Node)(nil),                     // 27: atellar.v1.Node
-	(*Container)(nil),                // 28: atellar.v1.Container
-	(*Event)(nil),                    // 29: atellar.v1.Event
-	(*Changes)(nil),                  // 30: atellar.v1.Changes
-	(*Segment)(nil),                  // 31: atellar.v1.Segment
-	(*Path)(nil),                     // 32: atellar.v1.Path
-	(*Resource)(nil),                 // 33: atellar.v1.Resource
-	(*Certificate)(nil),              // 34: atellar.v1.Certificate
-	(*AcmeChallenge)(nil),            // 35: atellar.v1.AcmeChallenge
-	(*IPBlock)(nil),                  // 36: atellar.v1.IPBlock
+	(*AgentUpdate)(nil),              // 16: atellar.v1.AgentUpdate
+	(*ManagerMessage)(nil),           // 17: atellar.v1.ManagerMessage
+	(*ClusterReport)(nil),            // 18: atellar.v1.ClusterReport
+	(*HubUpdate)(nil),                // 19: atellar.v1.HubUpdate
+	(*WorkloadMessage)(nil),          // 20: atellar.v1.WorkloadMessage
+	(*Subscribe)(nil),                // 21: atellar.v1.Subscribe
+	(*WorkloadUpdate)(nil),           // 22: atellar.v1.WorkloadUpdate
+	nil,                              // 23: atellar.v1.RegisterNodeRequest.LabelsEntry
+	(*LogLine)(nil),                  // 24: atellar.v1.LogLine
+	(*Flow)(nil),                     // 25: atellar.v1.Flow
+	(*Changes)(nil),                  // 26: atellar.v1.Changes
+	(*Event)(nil),                    // 27: atellar.v1.Event
+	(*Certificate)(nil),              // 28: atellar.v1.Certificate
+	(*AcmeChallenge)(nil),            // 29: atellar.v1.AcmeChallenge
+	(*IPBlock)(nil),                  // 30: atellar.v1.IPBlock
 }
 var file_atellar_v1_internal_proto_depIdxs = []int32{
-	24, // 0: atellar.v1.RegisterNodeRequest.labels:type_name -> atellar.v1.RegisterNodeRequest.LabelsEntry
-	25, // 1: atellar.v1.LogData.lines:type_name -> atellar.v1.LogLine
+	23, // 0: atellar.v1.RegisterNodeRequest.labels:type_name -> atellar.v1.RegisterNodeRequest.LabelsEntry
+	24, // 1: atellar.v1.LogData.lines:type_name -> atellar.v1.LogLine
 	12, // 2: atellar.v1.PeerHealth.peers:type_name -> atellar.v1.PeerState
-	26, // 3: atellar.v1.FlowBatch.flows:type_name -> atellar.v1.Flow
-	27, // 4: atellar.v1.AgentMessage.node:type_name -> atellar.v1.Node
-	28, // 5: atellar.v1.AgentMessage.container:type_name -> atellar.v1.Container
-	14, // 6: atellar.v1.AgentMessage.container_gone:type_name -> atellar.v1.ContainerGone
-	16, // 7: atellar.v1.AgentMessage.container_list:type_name -> atellar.v1.ContainerList
-	11, // 8: atellar.v1.AgentMessage.peer_health:type_name -> atellar.v1.PeerHealth
-	29, // 9: atellar.v1.AgentMessage.event:type_name -> atellar.v1.Event
-	13, // 10: atellar.v1.AgentMessage.flows:type_name -> atellar.v1.FlowBatch
-	10, // 11: atellar.v1.AgentMessage.log:type_name -> atellar.v1.LogData
-	28, // 12: atellar.v1.ContainerList.items:type_name -> atellar.v1.Container
-	30, // 13: atellar.v1.AgentUpdate.changes:type_name -> atellar.v1.Changes
-	9,  // 14: atellar.v1.AgentUpdate.log:type_name -> atellar.v1.LogRequest
-	19, // 15: atellar.v1.ManagerMessage.report:type_name -> atellar.v1.ClusterReport
-	27, // 16: atellar.v1.ManagerMessage.node:type_name -> atellar.v1.Node
-	28, // 17: atellar.v1.ManagerMessage.container:type_name -> atellar.v1.Container
-	14, // 18: atellar.v1.ManagerMessage.container_gone:type_name -> atellar.v1.ContainerGone
-	16, // 19: atellar.v1.ManagerMessage.container_list:type_name -> atellar.v1.ContainerList
-	29, // 20: atellar.v1.ManagerMessage.event:type_name -> atellar.v1.Event
-	13, // 21: atellar.v1.ManagerMessage.flows:type_name -> atellar.v1.FlowBatch
-	10, // 22: atellar.v1.ManagerMessage.log:type_name -> atellar.v1.LogData
-	31, // 23: atellar.v1.ManagerMessage.segment:type_name -> atellar.v1.Segment
-	32, // 24: atellar.v1.ManagerMessage.path:type_name -> atellar.v1.Path
-	33, // 25: atellar.v1.ManagerMessage.workload_status:type_name -> atellar.v1.Resource
-	30, // 26: atellar.v1.HubUpdate.changes:type_name -> atellar.v1.Changes
-	9,  // 27: atellar.v1.HubUpdate.log:type_name -> atellar.v1.LogRequest
-	14, // 28: atellar.v1.HubUpdate.delete_container:type_name -> atellar.v1.ContainerGone
-	22, // 29: atellar.v1.WorkloadMessage.subscribe:type_name -> atellar.v1.Subscribe
-	34, // 30: atellar.v1.WorkloadMessage.certificate:type_name -> atellar.v1.Certificate
-	35, // 31: atellar.v1.WorkloadMessage.acme_challenge:type_name -> atellar.v1.AcmeChallenge
-	30, // 32: atellar.v1.WorkloadUpdate.changes:type_name -> atellar.v1.Changes
-	4,  // 33: atellar.v1.HubService.RegisterManager:input_type -> atellar.v1.RegisterManagerRequest
-	0,  // 34: atellar.v1.HubService.RegisterNode:input_type -> atellar.v1.RegisterNodeRequest
-	2,  // 35: atellar.v1.HubService.RenewNode:input_type -> atellar.v1.RenewNodeRequest
-	6,  // 36: atellar.v1.HubService.AllocateBlock:input_type -> atellar.v1.AllocateBlockRequest
-	7,  // 37: atellar.v1.HubService.IssueCertificate:input_type -> atellar.v1.IssueCertificateRequest
-	18, // 38: atellar.v1.HubService.Sync:input_type -> atellar.v1.ManagerMessage
-	0,  // 39: atellar.v1.ManagerService.RegisterNode:input_type -> atellar.v1.RegisterNodeRequest
-	2,  // 40: atellar.v1.ManagerService.RenewNode:input_type -> atellar.v1.RenewNodeRequest
-	15, // 41: atellar.v1.ManagerService.Sync:input_type -> atellar.v1.AgentMessage
-	21, // 42: atellar.v1.ManagerService.Subscribe:input_type -> atellar.v1.WorkloadMessage
-	5,  // 43: atellar.v1.HubService.RegisterManager:output_type -> atellar.v1.RegisterManagerResponse
-	1,  // 44: atellar.v1.HubService.RegisterNode:output_type -> atellar.v1.RegisterNodeResponse
-	3,  // 45: atellar.v1.HubService.RenewNode:output_type -> atellar.v1.RenewNodeResponse
-	36, // 46: atellar.v1.HubService.AllocateBlock:output_type -> atellar.v1.IPBlock
-	8,  // 47: atellar.v1.HubService.IssueCertificate:output_type -> atellar.v1.IssueCertificateResponse
-	20, // 48: atellar.v1.HubService.Sync:output_type -> atellar.v1.HubUpdate
-	1,  // 49: atellar.v1.ManagerService.RegisterNode:output_type -> atellar.v1.RegisterNodeResponse
-	3,  // 50: atellar.v1.ManagerService.RenewNode:output_type -> atellar.v1.RenewNodeResponse
-	17, // 51: atellar.v1.ManagerService.Sync:output_type -> atellar.v1.AgentUpdate
-	23, // 52: atellar.v1.ManagerService.Subscribe:output_type -> atellar.v1.WorkloadUpdate
-	43, // [43:53] is the sub-list for method output_type
-	33, // [33:43] is the sub-list for method input_type
-	33, // [33:33] is the sub-list for extension type_name
-	33, // [33:33] is the sub-list for extension extendee
-	0,  // [0:33] is the sub-list for field type_name
+	25, // 3: atellar.v1.FlowBatch.flows:type_name -> atellar.v1.Flow
+	26, // 4: atellar.v1.AgentMessage.state:type_name -> atellar.v1.Changes
+	11, // 5: atellar.v1.AgentMessage.peer_health:type_name -> atellar.v1.PeerHealth
+	27, // 6: atellar.v1.AgentMessage.event:type_name -> atellar.v1.Event
+	13, // 7: atellar.v1.AgentMessage.flows:type_name -> atellar.v1.FlowBatch
+	10, // 8: atellar.v1.AgentMessage.log:type_name -> atellar.v1.LogData
+	26, // 9: atellar.v1.AgentUpdate.changes:type_name -> atellar.v1.Changes
+	9,  // 10: atellar.v1.AgentUpdate.log:type_name -> atellar.v1.LogRequest
+	18, // 11: atellar.v1.ManagerMessage.report:type_name -> atellar.v1.ClusterReport
+	26, // 12: atellar.v1.ManagerMessage.state:type_name -> atellar.v1.Changes
+	27, // 13: atellar.v1.ManagerMessage.event:type_name -> atellar.v1.Event
+	13, // 14: atellar.v1.ManagerMessage.flows:type_name -> atellar.v1.FlowBatch
+	10, // 15: atellar.v1.ManagerMessage.log:type_name -> atellar.v1.LogData
+	26, // 16: atellar.v1.HubUpdate.changes:type_name -> atellar.v1.Changes
+	9,  // 17: atellar.v1.HubUpdate.log:type_name -> atellar.v1.LogRequest
+	14, // 18: atellar.v1.HubUpdate.delete_container:type_name -> atellar.v1.ContainerGone
+	21, // 19: atellar.v1.WorkloadMessage.subscribe:type_name -> atellar.v1.Subscribe
+	28, // 20: atellar.v1.WorkloadMessage.certificate:type_name -> atellar.v1.Certificate
+	29, // 21: atellar.v1.WorkloadMessage.acme_challenge:type_name -> atellar.v1.AcmeChallenge
+	26, // 22: atellar.v1.WorkloadUpdate.changes:type_name -> atellar.v1.Changes
+	4,  // 23: atellar.v1.HubService.RegisterManager:input_type -> atellar.v1.RegisterManagerRequest
+	0,  // 24: atellar.v1.HubService.RegisterNode:input_type -> atellar.v1.RegisterNodeRequest
+	2,  // 25: atellar.v1.HubService.RenewNode:input_type -> atellar.v1.RenewNodeRequest
+	6,  // 26: atellar.v1.HubService.AllocateBlock:input_type -> atellar.v1.AllocateBlockRequest
+	7,  // 27: atellar.v1.HubService.IssueCertificate:input_type -> atellar.v1.IssueCertificateRequest
+	17, // 28: atellar.v1.HubService.Sync:input_type -> atellar.v1.ManagerMessage
+	0,  // 29: atellar.v1.ManagerService.RegisterNode:input_type -> atellar.v1.RegisterNodeRequest
+	2,  // 30: atellar.v1.ManagerService.RenewNode:input_type -> atellar.v1.RenewNodeRequest
+	15, // 31: atellar.v1.ManagerService.Sync:input_type -> atellar.v1.AgentMessage
+	20, // 32: atellar.v1.ManagerService.Subscribe:input_type -> atellar.v1.WorkloadMessage
+	5,  // 33: atellar.v1.HubService.RegisterManager:output_type -> atellar.v1.RegisterManagerResponse
+	1,  // 34: atellar.v1.HubService.RegisterNode:output_type -> atellar.v1.RegisterNodeResponse
+	3,  // 35: atellar.v1.HubService.RenewNode:output_type -> atellar.v1.RenewNodeResponse
+	30, // 36: atellar.v1.HubService.AllocateBlock:output_type -> atellar.v1.IPBlock
+	8,  // 37: atellar.v1.HubService.IssueCertificate:output_type -> atellar.v1.IssueCertificateResponse
+	19, // 38: atellar.v1.HubService.Sync:output_type -> atellar.v1.HubUpdate
+	1,  // 39: atellar.v1.ManagerService.RegisterNode:output_type -> atellar.v1.RegisterNodeResponse
+	3,  // 40: atellar.v1.ManagerService.RenewNode:output_type -> atellar.v1.RenewNodeResponse
+	16, // 41: atellar.v1.ManagerService.Sync:output_type -> atellar.v1.AgentUpdate
+	22, // 42: atellar.v1.ManagerService.Subscribe:output_type -> atellar.v1.WorkloadUpdate
+	33, // [33:43] is the sub-list for method output_type
+	23, // [23:33] is the sub-list for method input_type
+	23, // [23:23] is the sub-list for extension type_name
+	23, // [23:23] is the sub-list for extension extendee
+	0,  // [0:23] is the sub-list for field type_name
 }
 
 func init() { file_atellar_v1_internal_proto_init() }
@@ -2202,51 +1956,38 @@ func file_atellar_v1_internal_proto_init() {
 	file_atellar_v1_containers_proto_init()
 	file_atellar_v1_events_proto_init()
 	file_atellar_v1_flows_proto_init()
-	file_atellar_v1_nodes_proto_init()
 	file_atellar_v1_sync_proto_init()
-	file_atellar_v1_topology_proto_init()
 	file_atellar_v1_internal_proto_msgTypes[15].OneofWrappers = []any{
-		(*AgentMessage_Node)(nil),
-		(*AgentMessage_Container)(nil),
-		(*AgentMessage_ContainerGone)(nil),
-		(*AgentMessage_ContainerList)(nil),
+		(*AgentMessage_State)(nil),
 		(*AgentMessage_PeerHealth)(nil),
 		(*AgentMessage_Event)(nil),
 		(*AgentMessage_Flows)(nil),
 		(*AgentMessage_Log)(nil),
 	}
-	file_atellar_v1_internal_proto_msgTypes[17].OneofWrappers = []any{
+	file_atellar_v1_internal_proto_msgTypes[16].OneofWrappers = []any{
 		(*AgentUpdate_Changes)(nil),
 		(*AgentUpdate_Log)(nil),
 	}
-	file_atellar_v1_internal_proto_msgTypes[18].OneofWrappers = []any{
+	file_atellar_v1_internal_proto_msgTypes[17].OneofWrappers = []any{
 		(*ManagerMessage_Report)(nil),
-		(*ManagerMessage_Node)(nil),
-		(*ManagerMessage_Container)(nil),
-		(*ManagerMessage_ContainerGone)(nil),
-		(*ManagerMessage_ContainerList)(nil),
+		(*ManagerMessage_State)(nil),
 		(*ManagerMessage_Event)(nil),
 		(*ManagerMessage_Flows)(nil),
 		(*ManagerMessage_Log)(nil),
-		(*ManagerMessage_Segment)(nil),
-		(*ManagerMessage_SegmentGone)(nil),
-		(*ManagerMessage_Path)(nil),
-		(*ManagerMessage_PathGone)(nil),
-		(*ManagerMessage_WorkloadStatus)(nil),
 	}
-	file_atellar_v1_internal_proto_msgTypes[20].OneofWrappers = []any{
+	file_atellar_v1_internal_proto_msgTypes[19].OneofWrappers = []any{
 		(*HubUpdate_Changes)(nil),
 		(*HubUpdate_Log)(nil),
 		(*HubUpdate_DeleteContainer)(nil),
 	}
-	file_atellar_v1_internal_proto_msgTypes[21].OneofWrappers = []any{
+	file_atellar_v1_internal_proto_msgTypes[20].OneofWrappers = []any{
 		(*WorkloadMessage_Subscribe)(nil),
 		(*WorkloadMessage_CsrPem)(nil),
 		(*WorkloadMessage_Certificate)(nil),
 		(*WorkloadMessage_AcmeChallenge)(nil),
 		(*WorkloadMessage_AcquireLease)(nil),
 	}
-	file_atellar_v1_internal_proto_msgTypes[23].OneofWrappers = []any{
+	file_atellar_v1_internal_proto_msgTypes[22].OneofWrappers = []any{
 		(*WorkloadUpdate_Changes)(nil),
 		(*WorkloadUpdate_CertPem)(nil),
 		(*WorkloadUpdate_Lease)(nil),
@@ -2257,7 +1998,7 @@ func file_atellar_v1_internal_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_atellar_v1_internal_proto_rawDesc), len(file_atellar_v1_internal_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   25,
+			NumMessages:   24,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

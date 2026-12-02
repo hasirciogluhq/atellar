@@ -22,6 +22,11 @@ const batch = 256
 // Key is the stream key of a resource: "<kind>/<id>".
 func Key(kind, id string) string { return kind + "/" + id }
 
+// ObjectKey is the key of an API object: "<kind>/<namespace>/<name>".
+func ObjectKey(kind string, o interface{ GetMeta() *v1.Meta }) string {
+	return Key(kind, o.GetMeta().GetNamespace()+"/"+o.GetMeta().GetName())
+}
+
 // Feed is a keyed set of resources served to one or more subscribers.
 type Feed struct {
 	mu    sync.Mutex

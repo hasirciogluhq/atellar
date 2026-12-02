@@ -25,12 +25,11 @@ func Wrap(m proto.Message) *v1.Resource {
 	panic(fmt.Sprintf("stream: %s is not a Resource kind", name))
 }
 
-// Unwrap returns the message inside a Resource and its kind (the oneof field
-// name, e.g. "namespace"), or nil and "" for an empty Resource.
-func Unwrap(r *v1.Resource) (proto.Message, string) {
+// Unwrap returns the message inside a Resource, or nil for an empty one.
+func Unwrap(r *v1.Resource) proto.Message {
 	f := r.ProtoReflect().WhichOneof(kindOneof)
 	if f == nil {
-		return nil, ""
+		return nil
 	}
-	return r.ProtoReflect().Get(f).Message().Interface(), string(f.Name())
+	return r.ProtoReflect().Get(f).Message().Interface()
 }

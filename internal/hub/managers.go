@@ -30,6 +30,8 @@ type managerConn struct {
 	// container deletes); dropped when the Manager is gone.
 	out    chan *v1.HubUpdate
 	cancel context.CancelFunc
+	// state mirrors the Manager's state stream; only the receive loop uses it.
+	state *stream.Mirror
 }
 
 // hubService implements atellarv1connect.HubServiceHandler for Managers.
@@ -278,7 +280,7 @@ func (s hubService) Sync(ctx context.Context, bidi *connect.BidiStream[v1.Manage
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	conn := &managerConn{cluster: cluster, feed: stream.NewFeed(), out: make(chan *v1.HubUpdate, 64), cancel: cancel}
+	conn := &managerConn{cluster: cluster, feed: stream.NewFeed(), out: make(chan *v1.HubUpdate, 64), cancel: cancel, state: stream.NewMirror()}
 	h.mu.Lock()
 	if old := h.managers[cluster]; old != nil {
 		old.cancel()
@@ -338,7 +340,7 @@ func (s hubService) Sync(ctx context.Context, bidi *connect.BidiStream[v1.Manage
 			}
 			return err
 		}
-		if err := h.handleManager(ctx, cluster, msg); err != nil {
+		if err := h.handleManager(ctx, conn, msg); err != nil {
 			h.log.Warn("manager message", "cluster", cluster, "err", err)
 		}
 	}
@@ -379,31 +381,22 @@ func (h *Hub) setConnected(ctx context.Context, cluster string, connected bool, 
 	}
 }
 
-// handleManager applies one report of a Manager.
-func (h *Hub) handleManager(ctx context.Context, cluster string, msg *v1.ManagerMessage) error {
+// handleManager applies one message of a Manager.
+func (h *Hub) handleManager(ctx context.Context, conn *managerConn, msg *v1.ManagerMessage) error {
+	cluster := conn.cluster
 	switch m := msg.Msg.(type) {
 	case *v1.ManagerMessage_Report:
 		h.setConnected(ctx, cluster, true, m.Report.GetVersion())
-	case *v1.ManagerMessage_Node:
-		_, err := store.Table[*v1.Node]{S: h.store, Kind: store.Nodes}.Mutate(ctx, "", m.Node.GetMeta().GetName(), func(n *v1.Node) bool {
-			if n.GetCluster() != cluster {
-				return false
+	case *v1.ManagerMessage_State:
+		wasSynced := conn.state.Synced()
+		for _, u := range conn.state.Apply(m.State) {
+			if err := h.applyState(ctx, cluster, u); err != nil {
+				h.log.Warn("manager state", "cluster", cluster, "key", u.Key, "err", err)
 			}
-			st := proto.Clone(m.Node.GetStatus()).(*v1.NodeStatus)
-			st.BackboneIp = n.GetStatus().GetBackboneIp()
-			if proto.Equal(st, n.GetStatus()) {
-				return false
-			}
-			n.Status = st
-			return true
-		})
-		return ignoreNotFound(err)
-	case *v1.ManagerMessage_Container:
-		return h.upsertContainer(ctx, cluster, m.Container)
-	case *v1.ManagerMessage_ContainerGone:
-		return h.containerGone(ctx, cluster, m.ContainerGone.GetNamespace(), m.ContainerGone.GetName())
-	case *v1.ManagerMessage_ContainerList:
-		return h.containerList(ctx, cluster, m.ContainerList.GetItems())
+		}
+		if !wasSynced && conn.state.Synced() {
+			return h.pruneCluster(ctx, cluster, conn.state.Items())
+		}
 	case *v1.ManagerMessage_Event:
 		return h.upsertEvent(ctx, cluster, m.Event)
 	case *v1.ManagerMessage_Flows:
@@ -422,18 +415,94 @@ func (h *Hub) handleManager(ctx context.Context, cluster string, msg *v1.Manager
 			default:
 			}
 		}
-	case *v1.ManagerMessage_Segment:
-		return h.upsertSegment(ctx, cluster, m.Segment)
-	case *v1.ManagerMessage_SegmentGone:
-		_, err := h.store.Delete(ctx, store.Segments, "", m.SegmentGone)
+	}
+	return nil
+}
+
+// applyState stores one change of a Manager's state.
+func (h *Hub) applyState(ctx context.Context, cluster string, u stream.Update) error {
+	if u.Put == nil {
+		switch o := stream.Unwrap(u.Old).(type) {
+		case *v1.Container:
+			return h.containerGone(ctx, cluster, o.GetMeta().GetNamespace(), o.GetMeta().GetName())
+		case *v1.Segment:
+			_, err := h.store.Delete(ctx, store.Segments, "", o.GetMeta().GetName())
+			return ignoreNotFound(err)
+		case *v1.Path:
+			_, err := h.store.Delete(ctx, store.Paths, "", o.GetMeta().GetName())
+			return ignoreNotFound(err)
+		}
+		return nil
+	}
+	switch o := stream.Unwrap(u.Put).(type) {
+	case *v1.Node:
+		_, err := store.Table[*v1.Node]{S: h.store, Kind: store.Nodes}.Mutate(ctx, "", o.GetMeta().GetName(), func(n *v1.Node) bool {
+			if n.GetCluster() != cluster {
+				return false
+			}
+			st := proto.Clone(o.GetStatus()).(*v1.NodeStatus)
+			st.BackboneIp = n.GetStatus().GetBackboneIp()
+			if proto.Equal(st, n.GetStatus()) {
+				return false
+			}
+			n.Status = st
+			return true
+		})
 		return ignoreNotFound(err)
-	case *v1.ManagerMessage_Path:
-		return h.upsertPath(ctx, m.Path)
-	case *v1.ManagerMessage_PathGone:
-		_, err := h.store.Delete(ctx, store.Paths, "", m.PathGone)
-		return ignoreNotFound(err)
-	case *v1.ManagerMessage_WorkloadStatus:
-		return h.workloadStatus(ctx, cluster, m.WorkloadStatus)
+	case *v1.Container:
+		return h.upsertContainer(ctx, cluster, o)
+	case *v1.Segment:
+		return h.upsertSegment(ctx, cluster, o)
+	case *v1.Path:
+		return h.upsertPath(ctx, o)
+	default:
+		return h.workloadStatus(ctx, cluster, u.Put)
+	}
+}
+
+// pruneCluster removes what a Manager's first full snapshot no longer
+// contains: workload containers, its segments and the paths it owns (those
+// whose node_a is in its cluster).
+func (h *Hub) pruneCluster(ctx context.Context, cluster string, items map[string]*v1.Resource) error {
+	has := func(kind string, o store.Object) bool { _, ok := items[stream.ObjectKey(kind, o)]; return ok }
+	containers, err := store.Table[*v1.Container]{S: h.store, Kind: store.Containers}.List(ctx, store.ListOptions{Fields: map[string]string{"cluster": cluster}})
+	if err != nil {
+		return err
+	}
+	for _, c := range containers {
+		if !has("containers", c) {
+			if err := h.containerGone(ctx, cluster, c.GetMeta().GetNamespace(), c.GetMeta().GetName()); err != nil {
+				return err
+			}
+		}
+	}
+	segments, err := h.store.List(ctx, store.Segments, store.ListOptions{Fields: map[string]string{"cluster": cluster}})
+	if err != nil {
+		return err
+	}
+	for _, s := range segments {
+		if !has("segments", s) {
+			if _, err := h.store.Delete(ctx, store.Segments, "", s.GetMeta().GetName()); ignoreNotFound(err) != nil {
+				return err
+			}
+		}
+	}
+	nodes, err := store.Table[*v1.Node]{S: h.store, Kind: store.Nodes}.List(ctx, store.ListOptions{Fields: map[string]string{"cluster": cluster}})
+	if err != nil {
+		return err
+	}
+	for _, n := range nodes {
+		paths, err := h.store.List(ctx, store.Paths, store.ListOptions{Fields: map[string]string{"node_a": n.GetMeta().GetName()}})
+		if err != nil {
+			return err
+		}
+		for _, p := range paths {
+			if !has("paths", p) {
+				if _, err := h.store.Delete(ctx, store.Paths, "", p.GetMeta().GetName()); ignoreNotFound(err) != nil {
+					return err
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -466,9 +535,7 @@ func (h *Hub) upsertContainer(ctx context.Context, cluster string, c *v1.Contain
 		n := proto.Clone(c).(*v1.Container)
 		n.Meta = &v1.Meta{Name: c.GetMeta().GetName(), Namespace: c.GetMeta().GetNamespace(), Labels: c.GetMeta().GetLabels()}
 		_, err = table.Create(ctx, n, "")
-		if errors.Is(err, store.ErrExists) {
-			return nil
-		}
+		return ignoreExists(err)
 	}
 	return ignoreNotFound(err)
 }
@@ -485,29 +552,6 @@ func (h *Hub) containerGone(ctx context.Context, cluster, namespace, name string
 	}
 	_, err = h.store.Delete(ctx, store.Containers, namespace, name)
 	return ignoreNotFound(err)
-}
-
-// containerList reconciles the cluster's workload containers with a full report.
-func (h *Hub) containerList(ctx context.Context, cluster string, items []*v1.Container) error {
-	present := map[string]bool{}
-	for _, c := range items {
-		present[c.GetMeta().GetNamespace()+"/"+c.GetMeta().GetName()] = true
-		if err := h.upsertContainer(ctx, cluster, c); err != nil {
-			h.log.Warn("container report", "err", err)
-		}
-	}
-	all, err := store.Table[*v1.Container]{S: h.store, Kind: store.Containers}.List(ctx, store.ListOptions{Fields: map[string]string{"cluster": cluster}})
-	if err != nil {
-		return err
-	}
-	for _, c := range all {
-		if c.GetOwner() != "" && !present[c.GetMeta().GetNamespace()+"/"+c.GetMeta().GetName()] {
-			if err := h.containerGone(ctx, cluster, c.GetMeta().GetNamespace(), c.GetMeta().GetName()); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 func (h *Hub) upsertEvent(ctx context.Context, cluster string, e *v1.Event) error {

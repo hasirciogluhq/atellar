@@ -41,6 +41,8 @@ message Path {
   int64 rtt_micros = 7;
   google.protobuf.Timestamp last_ok = 8;
   PathOverride override = 9;
+  // UDP port on the relay assigned to this pair.
+  int32 relay_port = 10;
 }
 
 message PathOverride {

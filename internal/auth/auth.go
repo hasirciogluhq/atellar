@@ -80,14 +80,29 @@ type Claims struct {
 	Name    string         `json:"n"`
 	Cluster string         `json:"c"`
 	Expires int64          `json:"e"`
-	Nonce   string         `json:"r"`
+	Nonce   string         `json:"r,omitempty"`
 }
 
 const tokenPrefix = "atl."
 
 // Sign returns a token "atl.<payload>.<mac>" valid for KeyTTL.
 func Sign(key []byte, typ v1.SubjectType, name, cluster string, now time.Time) string {
-	c := Claims{Type: typ, Name: name, Cluster: cluster, Expires: now.Add(KeyTTL).Unix(), Nonce: NewSecret()[:16]}
+	return sign(key, Claims{Type: typ, Name: name, Cluster: cluster, Expires: now.Add(KeyTTL).Unix(), Nonce: NewSecret()[:16]})
+}
+
+// WorkloadPeriod is how long a workload token stays the same; it is valid
+// for two periods, so the current one is always valid for at least one.
+const WorkloadPeriod = 90 * 24 * time.Hour
+
+// WorkloadToken returns the token of a system workload. It is the same
+// during a whole period, so the Manager can put it into container specs
+// without changing them (and recreating the containers) on every restart.
+func WorkloadToken(key []byte, name, cluster string, now time.Time) string {
+	expires := now.Truncate(WorkloadPeriod).Add(2 * WorkloadPeriod)
+	return sign(key, Claims{Type: v1.SubjectType_SUBJECT_TYPE_WORKLOAD, Name: name, Cluster: cluster, Expires: expires.Unix()})
+}
+
+func sign(key []byte, c Claims) string {
 	payload, _ := json.Marshal(c)
 	p := base64.RawURLEncoding.EncodeToString(payload)
 	return tokenPrefix + p + "." + base64.RawURLEncoding.EncodeToString(mac(key, p))

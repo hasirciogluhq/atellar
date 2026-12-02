@@ -87,10 +87,6 @@ func (h *Hub) rebuild(ctx context.Context, c *managerConn) error {
 	return nil
 }
 
-func key(kind string, o store.Object) string {
-	return stream.Key(kind, o.GetMeta().GetNamespace()+"/"+o.GetMeta().GetName())
-}
-
 // desired is everything a cluster's Manager gets from the Hub: global
 // objects, the workloads placed on it, its IP blocks, and the nodes and
 // ready endpoints of other clusters for cross-cluster routes and peering.
@@ -101,7 +97,7 @@ func (h *Hub) desired(ctx context.Context, cluster string) (map[string]*v1.Resou
 	add := func(kind string, objs []store.Object, keep func(store.Object) bool) {
 		for _, o := range objs {
 			if keep == nil || keep(o) {
-				out[key(kind, o)] = stream.Wrap(o)
+				out[stream.ObjectKey(kind, o)] = stream.Wrap(o)
 			}
 		}
 	}
@@ -122,7 +118,7 @@ func (h *Hub) desired(ctx context.Context, cluster string) (map[string]*v1.Resou
 		return nil, err
 	}
 	for _, s := range secrets {
-		out[key("secrets", s)] = stream.Wrap(h.openedSecret(s.(*v1.Secret)))
+		out[stream.ObjectKey("secrets", s)] = stream.Wrap(h.openedSecret(s.(*v1.Secret)))
 	}
 	for _, k := range []*store.Kind{store.Deployments, store.Jobs, store.CronJobs, store.IPBlocks, store.Segments} {
 		objs, err := list(k, inCluster)
@@ -152,7 +148,7 @@ func (h *Hub) desired(ctx context.Context, cluster string) (map[string]*v1.Resou
 	for _, n := range nodes {
 		backbone[n.GetMeta().GetName()] = n.GetStatus().GetBackboneIp()
 		local[n.GetMeta().GetName()] = n.GetCluster() == cluster
-		out[key("nodes", n)] = stream.Wrap(n)
+		out[stream.ObjectKey("nodes", n)] = stream.Wrap(n)
 	}
 	paths, err := list(store.Paths, nil)
 	if err != nil {
@@ -179,7 +175,7 @@ func (h *Hub) desired(ctx context.Context, cluster string) (map[string]*v1.Resou
 		st := c.GetStatus()
 		switch {
 		case st.GetCluster() == cluster && c.GetOwner() == "":
-			out[key("containers", c)] = stream.Wrap(c)
+			out[stream.ObjectKey("containers", c)] = stream.Wrap(c)
 		case st.GetCluster() != cluster && st.GetIpv4() != "" && st.GetPhase() == v1.ContainerPhase_CONTAINER_PHASE_RUNNING:
 			ep := &v1.Endpoint{
 				Namespace: c.GetMeta().GetNamespace(), NamespaceId: nsID[c.GetMeta().GetNamespace()],
@@ -187,7 +183,7 @@ func (h *Hub) desired(ctx context.Context, cluster string) (map[string]*v1.Resou
 				Labels: c.GetMeta().GetLabels(), Cluster: st.GetCluster(), Node: st.GetNode(),
 				NodeBackboneIp: backbone[st.GetNode()], Ready: st.GetReady(),
 			}
-			out[key("endpoints", c)] = stream.Wrap(ep)
+			out[stream.ObjectKey("endpoints", c)] = stream.Wrap(ep)
 		}
 	}
 	return out, nil

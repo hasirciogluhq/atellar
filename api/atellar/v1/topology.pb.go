@@ -162,16 +162,18 @@ func (x *Segment) GetTrusted() bool {
 
 // Path is the chosen way between two nodes; written by Managers, overrides set by operators.
 type Path struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Meta          *Meta                  `protobuf:"bytes,1,opt,name=meta,proto3" json:"meta,omitempty"`
-	NodeA         string                 `protobuf:"bytes,2,opt,name=node_a,json=nodeA,proto3" json:"node_a,omitempty"`
-	NodeB         string                 `protobuf:"bytes,3,opt,name=node_b,json=nodeB,proto3" json:"node_b,omitempty"`
-	Type          PathType               `protobuf:"varint,4,opt,name=type,proto3,enum=atellar.v1.PathType" json:"type,omitempty"`
-	Relay         string                 `protobuf:"bytes,5,opt,name=relay,proto3" json:"relay,omitempty"`
-	Up            bool                   `protobuf:"varint,6,opt,name=up,proto3" json:"up,omitempty"`
-	RttMicros     int64                  `protobuf:"varint,7,opt,name=rtt_micros,json=rttMicros,proto3" json:"rtt_micros,omitempty"`
-	LastOk        *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=last_ok,json=lastOk,proto3" json:"last_ok,omitempty"`
-	Override      *PathOverride          `protobuf:"bytes,9,opt,name=override,proto3" json:"override,omitempty"`
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Meta      *Meta                  `protobuf:"bytes,1,opt,name=meta,proto3" json:"meta,omitempty"`
+	NodeA     string                 `protobuf:"bytes,2,opt,name=node_a,json=nodeA,proto3" json:"node_a,omitempty"`
+	NodeB     string                 `protobuf:"bytes,3,opt,name=node_b,json=nodeB,proto3" json:"node_b,omitempty"`
+	Type      PathType               `protobuf:"varint,4,opt,name=type,proto3,enum=atellar.v1.PathType" json:"type,omitempty"`
+	Relay     string                 `protobuf:"bytes,5,opt,name=relay,proto3" json:"relay,omitempty"`
+	Up        bool                   `protobuf:"varint,6,opt,name=up,proto3" json:"up,omitempty"`
+	RttMicros int64                  `protobuf:"varint,7,opt,name=rtt_micros,json=rttMicros,proto3" json:"rtt_micros,omitempty"`
+	LastOk    *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=last_ok,json=lastOk,proto3" json:"last_ok,omitempty"`
+	Override  *PathOverride          `protobuf:"bytes,9,opt,name=override,proto3" json:"override,omitempty"`
+	// UDP port on the relay assigned to this pair.
+	RelayPort     int32 `protobuf:"varint,10,opt,name=relay_port,json=relayPort,proto3" json:"relay_port,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -267,6 +269,13 @@ func (x *Path) GetOverride() *PathOverride {
 		return x.Override
 	}
 	return nil
+}
+
+func (x *Path) GetRelayPort() int32 {
+	if x != nil {
+		return x.RelayPort
+	}
+	return 0
 }
 
 type PathOverride struct {
@@ -543,7 +552,7 @@ const file_atellar_v1_topology_proto_rawDesc = "" +
 	"\acluster\x18\x02 \x01(\tR\acluster\x12\x12\n" +
 	"\x04cidr\x18\x03 \x01(\tR\x04cidr\x12\x14\n" +
 	"\x05nodes\x18\x04 \x03(\tR\x05nodes\x12\x18\n" +
-	"\atrusted\x18\x05 \x01(\bR\atrusted\"\xb4\x02\n" +
+	"\atrusted\x18\x05 \x01(\bR\atrusted\"\xd3\x02\n" +
 	"\x04Path\x12$\n" +
 	"\x04meta\x18\x01 \x01(\v2\x10.atellar.v1.MetaR\x04meta\x12\x15\n" +
 	"\x06node_a\x18\x02 \x01(\tR\x05nodeA\x12\x15\n" +
@@ -554,7 +563,10 @@ const file_atellar_v1_topology_proto_rawDesc = "" +
 	"\n" +
 	"rtt_micros\x18\a \x01(\x03R\trttMicros\x123\n" +
 	"\alast_ok\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\x06lastOk\x124\n" +
-	"\boverride\x18\t \x01(\v2\x18.atellar.v1.PathOverrideR\boverride\"\x8d\x01\n" +
+	"\boverride\x18\t \x01(\v2\x18.atellar.v1.PathOverrideR\boverride\x12\x1d\n" +
+	"\n" +
+	"relay_port\x18\n" +
+	" \x01(\x05R\trelayPort\"\x8d\x01\n" +
 	"\fPathOverride\x12&\n" +
 	"\x03pin\x18\x01 \x01(\x0e2\x14.atellar.v1.PathTypeR\x03pin\x12\x14\n" +
 	"\x05relay\x18\x02 \x01(\tR\x05relay\x12#\n" +

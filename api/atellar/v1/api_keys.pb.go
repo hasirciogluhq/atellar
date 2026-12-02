@@ -30,6 +30,8 @@ const (
 	SubjectType_SUBJECT_TYPE_AUTOMATION  SubjectType = 2
 	SubjectType_SUBJECT_TYPE_MANAGER     SubjectType = 3
 	SubjectType_SUBJECT_TYPE_NODE        SubjectType = 4
+	// System workload (dns, ingress); only its Manager accepts it.
+	SubjectType_SUBJECT_TYPE_WORKLOAD SubjectType = 5
 )
 
 // Enum value maps for SubjectType.
@@ -40,6 +42,7 @@ var (
 		2: "SUBJECT_TYPE_AUTOMATION",
 		3: "SUBJECT_TYPE_MANAGER",
 		4: "SUBJECT_TYPE_NODE",
+		5: "SUBJECT_TYPE_WORKLOAD",
 	}
 	SubjectType_value = map[string]int32{
 		"SUBJECT_TYPE_UNSPECIFIED": 0,
@@ -47,6 +50,7 @@ var (
 		"SUBJECT_TYPE_AUTOMATION":  2,
 		"SUBJECT_TYPE_MANAGER":     3,
 		"SUBJECT_TYPE_NODE":        4,
+		"SUBJECT_TYPE_WORKLOAD":    5,
 	}
 )
 
@@ -509,13 +513,14 @@ const file_atellar_v1_api_keys_proto_rawDesc = "" +
 	"\x05items\x18\x01 \x03(\v2\x12.atellar.v1.ApiKeyR\x05items\"d\n" +
 	"\vApiKeyEvent\x12)\n" +
 	"\x04type\x18\x01 \x01(\x0e2\x15.atellar.v1.EventTypeR\x04type\x12*\n" +
-	"\x06object\x18\x02 \x01(\v2\x12.atellar.v1.ApiKeyR\x06object*\x90\x01\n" +
+	"\x06object\x18\x02 \x01(\v2\x12.atellar.v1.ApiKeyR\x06object*\xab\x01\n" +
 	"\vSubjectType\x12\x1c\n" +
 	"\x18SUBJECT_TYPE_UNSPECIFIED\x10\x00\x12\x15\n" +
 	"\x11SUBJECT_TYPE_USER\x10\x01\x12\x1b\n" +
 	"\x17SUBJECT_TYPE_AUTOMATION\x10\x02\x12\x18\n" +
 	"\x14SUBJECT_TYPE_MANAGER\x10\x03\x12\x15\n" +
-	"\x11SUBJECT_TYPE_NODE\x10\x042\xba\x04\n" +
+	"\x11SUBJECT_TYPE_NODE\x10\x04\x12\x19\n" +
+	"\x15SUBJECT_TYPE_WORKLOAD\x10\x052\xba\x04\n" +
 	"\rApiKeyService\x12G\n" +
 	"\vListApiKeys\x12\x17.atellar.v1.ListRequest\x1a\x1f.atellar.v1.ListApiKeysResponse\x127\n" +
 	"\tGetApiKey\x12\x16.atellar.v1.GetRequest\x1a\x12.atellar.v1.ApiKey\x12C\n" +

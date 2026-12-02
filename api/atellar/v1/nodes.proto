@@ -44,6 +44,10 @@ message NodeStatus {
   google.protobuf.Timestamp last_heartbeat = 12;
   // Runtime classes available on the node.
   repeated RuntimeClass runtime_classes = 13;
+  // Public address the Manager reached with a UDP probe, so other nodes can
+  // dial it directly; empty behind NAT. May differ from every interface
+  // address (1:1 NAT as on AWS).
+  string public_ip = 14;
 }
 
 message NodeResources {

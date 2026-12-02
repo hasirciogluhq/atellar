@@ -5,9 +5,7 @@ package atellar.v1;
 import "atellar/v1/containers.proto";
 import "atellar/v1/events.proto";
 import "atellar/v1/flows.proto";
-import "atellar/v1/nodes.proto";
 import "atellar/v1/sync.proto";
-import "atellar/v1/topology.proto";
 
 option go_package = "github.com/hasirciogluhq/atellar/api/atellar/v1;atellarv1";
 
@@ -119,22 +117,17 @@ message ContainerGone {
 
 message AgentMessage {
   oneof msg {
-    // Node facts and heartbeat; sent first and then every 10s.
-    Node node = 1;
-    // Full status of one container; the agent is the source of truth.
-    Container container = 2;
-    ContainerGone container_gone = 3;
-    // All containers sent after (re)connecting; containers missing from it are gone.
-    ContainerList container_list = 4;
-    PeerHealth peer_health = 5;
-    Event event = 6;
-    FlowBatch flows = 7;
-    LogData log = 8;
+    // The node's state as a sync stream: its Node (status only, re-sent as a
+    // heartbeat every 10s) and every container on it. The agent is the
+    // source of truth for what runs on its node; the Manager waits for the
+    // first snapshot before sending desired state, so nothing running is
+    // removed by a Manager that just restarted.
+    Changes state = 1;
+    PeerHealth peer_health = 2;
+    Event event = 3;
+    FlowBatch flows = 4;
+    LogData log = 5;
   }
-}
-
-message ContainerList {
-  repeated Container items = 1;
 }
 
 message AgentUpdate {
@@ -148,20 +141,14 @@ message ManagerMessage {
   oneof msg {
     // Cluster facts and heartbeat.
     ClusterReport report = 1;
-    // Node status; nodes are created and deleted only by the Hub.
-    Node node = 2;
-    Container container = 4;
-    ContainerGone container_gone = 5;
-    ContainerList container_list = 6;
-    Event event = 7;
-    FlowBatch flows = 8;
-    LogData log = 9;
-    Segment segment = 10;
-    string segment_gone = 11;
-    Path path = 12;
-    string path_gone = 13;
-    // Workload status computed by the Manager.
-    Resource workload_status = 14;
+    // The cluster's state as a sync stream: node statuses, containers
+    // (workload containers are created and removed this way), segments,
+    // owned paths and workload statuses. Keys missing from a snapshot are
+    // gone.
+    Changes state = 2;
+    Event event = 3;
+    FlowBatch flows = 4;
+    LogData log = 5;
   }
 }
 

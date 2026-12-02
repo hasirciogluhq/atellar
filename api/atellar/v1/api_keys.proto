@@ -13,6 +13,8 @@ enum SubjectType {
   SUBJECT_TYPE_AUTOMATION = 2;
   SUBJECT_TYPE_MANAGER = 3;
   SUBJECT_TYPE_NODE = 4;
+  // System workload (dns, ingress); only its Manager accepts it.
+  SUBJECT_TYPE_WORKLOAD = 5;
 }
 
 // ApiKey is a bearer credential; only its SHA-256 hash is stored.
