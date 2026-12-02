@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/hasirciogluhq/atellar/client"
+	"github.com/hasirciogluhq/atellar/internal/auth"
 	"github.com/hasirciogluhq/atellar/internal/host"
 	"github.com/hasirciogluhq/atellar/internal/hub"
 	"github.com/hasirciogluhq/atellar/internal/manager"
@@ -158,5 +159,37 @@ func TestOperatorFlow(t *testing.T) {
 		if !strings.Contains(out, s.want) {
 			t.Fatalf("%v: output %q does not contain %q", s.args, out, s.want)
 		}
+	}
+
+	// A context whose API key is a third into its lifetime gets a new key
+	// on the next command, and keeps working with it.
+	if _, err := run("users", "create", "ops"); err != nil {
+		t.Fatal(err)
+	}
+	key, err := run("api-keys", "create", "--user", "ops")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run("login", "--hub", cfg.Listen, "--token", strings.TrimSpace(key), "--ca-cert-hash", h.CAHash(), "--name", "ops"); err != nil {
+		t.Fatal(err)
+	}
+	if err := editConfig(func(c *cliConfig) error {
+		c.Contexts["ops"].Renewed = time.Now().Add(-auth.KeyTTL / 2)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run("whoami"); err != nil || !strings.Contains(out, "ops") {
+		t.Fatalf("whoami = %q, %v", out, err)
+	}
+	c, _, err := loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ops := c.Contexts["ops"]; ops.Token == strings.TrimSpace(key) || time.Since(ops.Renewed) > time.Minute {
+		t.Fatalf("key not renewed: %+v", ops)
+	}
+	if out, err := run("whoami"); err != nil || !strings.Contains(out, "ops") {
+		t.Fatalf("whoami with the renewed key = %q, %v", out, err)
 	}
 }

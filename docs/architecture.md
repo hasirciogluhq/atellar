@@ -55,7 +55,7 @@ Every role is the same `atellar` binary.
   `agent join`.
 - Every caller sends a bearer credential: the Hub admin token, a user or automation API key, or
   the keys and tokens issued to Managers and nodes at join and to system workloads by their
-  Manager. Keys and tokens last 30 days; Managers and agents renew theirs automatically.
+  Manager. Keys and tokens last 30 days; Managers, agents and the CLI renew theirs automatically.
 - Users and automations get permissions through roles and role bindings, optionally limited to one
   namespace. Every write is recorded in the audit log (`atellar audit`).
 - Secrets are encrypted at rest in the Hub (AES-256-GCM) and kept on tmpfs on nodes.

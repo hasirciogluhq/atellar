@@ -2,6 +2,7 @@ package cli
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,12 +10,14 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"connectrpc.com/connect"
 	"github.com/spf13/cobra"
 
 	v1 "github.com/hasirciogluhq/atellar/api/atellar/v1"
 	"github.com/hasirciogluhq/atellar/client"
+	"github.com/hasirciogluhq/atellar/internal/auth"
 	"github.com/hasirciogluhq/atellar/internal/pki"
 )
 
@@ -23,6 +26,9 @@ type hubContext struct {
 	Hub   string `json:"hub"`
 	Token string `json:"token"`
 	CAPEM string `json:"ca_pem"`
+	// Renewed is when Token was saved; an API key is replaced after a third
+	// of its lifetime, so a context in use never expires.
+	Renewed time.Time `json:"renewed"`
 }
 
 // cliConfig is the operator's CLI configuration file.
@@ -84,7 +90,7 @@ func (e *env) client() (*client.Client, error) {
 	if e.hub != nil {
 		return e.hub, nil
 	}
-	cfg, _, err := loadConfig()
+	cfg, path, err := loadConfig()
 	if err != nil {
 		return nil, err
 	}
@@ -93,8 +99,36 @@ func (e *env) client() (*client.Client, error) {
 	if hc == nil {
 		return nil, errors.New("no Hub selected; run `atellar login` first")
 	}
-	e.hub, err = client.New(hc.Hub, hc.Token, []byte(hc.CAPEM))
-	return e.hub, err
+	if e.hub, err = client.New(hc.Hub, hc.Token, []byte(hc.CAPEM)); err != nil {
+		return nil, err
+	}
+	if time.Since(hc.Renewed) > auth.KeyTTL/3 {
+		e.renew(cfg, path, hc)
+	}
+	return e.hub, nil
+}
+
+// renew replaces the context's API key. The Hub admin token cannot be
+// renewed and is kept; an unreachable Hub leaves the key for the next
+// command to renew.
+func (e *env) renew(cfg *cliConfig, path string, hc *hubContext) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	res, err := e.hub.APIKeys.RenewApiKey(ctx, connect.NewRequest(&v1.RenewApiKeyRequest{}))
+	switch {
+	case err == nil:
+		c, err := client.New(hc.Hub, res.Msg.GetSecret(), []byte(hc.CAPEM))
+		if err != nil {
+			return
+		}
+		e.hub, hc.Token = c, res.Msg.GetSecret()
+	case connect.CodeOf(err) != connect.CodeFailedPrecondition:
+		return
+	}
+	hc.Renewed = time.Now()
+	if err := cfg.save(path); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: saving the renewed API key: %v\n", err)
+	}
 }
 
 func (e *env) loginCmd() *cobra.Command {
@@ -127,7 +161,7 @@ join token).`,
 				return err
 			}
 			name = cmp.Or(name, hub)
-			cfg.Contexts[name] = &hubContext{Hub: hub, Token: token, CAPEM: string(caPEM)}
+			cfg.Contexts[name] = &hubContext{Hub: hub, Token: token, CAPEM: string(caPEM), Renewed: time.Now()}
 			cfg.Current = name
 			if err := cfg.save(path); err != nil {
 				return err

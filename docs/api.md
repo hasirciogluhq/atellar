@@ -36,7 +36,8 @@ Each kind has `List<Kinds>`, `Get<Kind>`, `Watch<Kinds>`, `Create<Kind>`, `Updat
 
 Every call sends `Authorization: Bearer <token>`: the Hub admin token or an API key of a user or an
 automation (`atellar api-keys create`). Keys are stored only as hashes and expire after 30 days;
-`RenewApiKey` issues a new key for the calling one.
+`RenewApiKey` issues a new key for the calling one. The CLI renews the key of a saved context
+after 10 days of use.
 What a key may do comes from its role bindings, see
 [operations.md](operations.md#users-and-access). Unauthenticated calls fail with
 `UNAUTHENTICATED`, forbidden ones with `PERMISSION_DENIED`.
