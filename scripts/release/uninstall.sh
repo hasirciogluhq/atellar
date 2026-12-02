@@ -4,23 +4,28 @@ set -euo pipefail
 # Set at release build time by package.sh (empty in repo).
 RELEASE_VERSION=""
 
-# Removes the atellar binary, configuration, logs, migrations, systemd units,
-# local containers and overlay links. It does not remove the node from the API
-# server; run `atellar nodes evict <NODE>` for that.
+# Removes every Atellar role from this machine: the atellar-hub,
+# atellar-manager and atellar-agent services (systemd or OpenRC), the
+# node's containers, the network state the agent created, configuration,
+# state, logs and the binary. Every step tolerates what is already gone, so
+# it can run again. It does not remove the node or cluster from the Hub; run
+# `atellar nodes delete <NODE>` there.
 
-INSTALL_BIN="/usr/local/bin"
-INSTALL_SHARE="/usr/share/atellar"
-CONFIG_DIR="/etc/atellar"
-LOG_DIR="/var/log/atellar"
-API_UNIT="/etc/systemd/system/atellar-server.service"
-AGENT_UNIT="/etc/systemd/system/atellar-agent.service"
-LINKS=(atellar-vx atellar0)
+SERVICES=(atellar-agent atellar-manager atellar-hub)
 CONTAINERD_NS="atellar"
+# Routing tables of the agent's domains: 1000 + zone (uint16).
+TABLE_MIN=1000
+TABLE_MAX=66535
+# Protocol of the agent's backbone routes in the main table (0xa7).
+BACKBONE_PROTO=167
+DIRS=(/etc/atellar /var/lib/atellar /var/log/atellar /run/atellar /sys/fs/bpf/atellar)
+BINARY="/usr/local/bin/atellar"
 
 YES=0
 
 die() { echo "error: $*" >&2; exit 1; }
-require_root() { [[ "${EUID}" -eq 0 ]] || die "run as root (sudo)"; }
+warn() { echo "warning: $*" >&2; }
+have() { command -v "$1" >/dev/null 2>&1; }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -33,44 +38,98 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-require_root
+[[ "${EUID}" -eq 0 ]] || die "run as root (sudo)"
 
 if [[ "${YES}" -ne 1 ]]; then
-  echo "this will remove atellar, its configuration, logs, migrations and local containers."
+  echo "this removes the Atellar services, containers, network state, configuration and logs."
   read -r -p "continue? [y/N] " reply
   [[ "${reply}" =~ ^[Yy]$ ]] || die "aborted"
 fi
 
-for svc in atellar-agent atellar-server; do
-  systemctl stop "${svc}" 2>/dev/null || true
-  systemctl disable "${svc}" 2>/dev/null || true
-done
-
-rm -f "${API_UNIT}" "${AGENT_UNIT}"
-systemctl daemon-reload
-
-if command -v ctr >/dev/null 2>&1; then
-  if ctr namespace ls 2>/dev/null | awk '{print $1}' | grep -qx "${CONTAINERD_NS}"; then
-    mapfile -t containers < <(ctr -n "${CONTAINERD_NS}" containers ls -q 2>/dev/null || true)
-    for id in "${containers[@]:-}"; do
-      [[ -z "${id}" ]] && continue
-      ctr -n "${CONTAINERD_NS}" tasks kill -a "${id}" 2>/dev/null || true
-      ctr -n "${CONTAINERD_NS}" tasks rm "${id}" 2>/dev/null || true
-      ctr -n "${CONTAINERD_NS}" containers rm "${id}" 2>/dev/null || true
-    done
-  fi
+# Services first, so the agent does not recreate what follows.
+if [[ -d /run/systemd/system ]]; then
+  for svc in "${SERVICES[@]}"; do
+    systemctl disable --now "${svc}" 2>/dev/null || true
+    rm -f "/etc/systemd/system/${svc}.service"
+  done
+  systemctl daemon-reload 2>/dev/null || true
 fi
-
-if command -v ip >/dev/null 2>&1; then
-  for link in "${LINKS[@]}"; do
-    ip link show "${link}" >/dev/null 2>&1 || continue
-    ip link set "${link}" down 2>/dev/null || true
-    ip link del "${link}" 2>/dev/null || true
+if have rc-service; then
+  for svc in "${SERVICES[@]}"; do
+    [[ -e "/etc/init.d/${svc}" ]] || continue
+    rc-service "${svc}" stop 2>/dev/null || true
+    rc-update del "${svc}" default 2>/dev/null || true
+    rm -f "/etc/init.d/${svc}"
   done
 fi
 
-rm -rf "${CONFIG_DIR}" "${LOG_DIR}" "${INSTALL_SHARE}"
-rm -f "${INSTALL_BIN}/atellar"
+# Containers, their snapshots and images in the agent's containerd namespace.
+if have ctr && ctr namespaces ls -q 2>/dev/null | grep -qx "${CONTAINERD_NS}"; then
+  for id in $(ctr -n "${CONTAINERD_NS}" containers ls -q 2>/dev/null); do
+    ctr -n "${CONTAINERD_NS}" tasks kill -a -s SIGKILL "${id}" 2>/dev/null || true
+    ctr -n "${CONTAINERD_NS}" tasks delete -f "${id}" >/dev/null 2>&1 || true
+    ctr -n "${CONTAINERD_NS}" containers delete "${id}" 2>/dev/null || true
+  done
+  for image in $(ctr -n "${CONTAINERD_NS}" images ls -q 2>/dev/null); do
+    ctr -n "${CONTAINERD_NS}" images rm "${image}" >/dev/null 2>&1 || true
+  done
+  ctr namespaces remove "${CONTAINERD_NS}" 2>/dev/null || true
+fi
+
+# Container network namespaces, bound at /run/netns/<namespace>_<name>.
+for ns in /run/netns/*_*; do
+  [[ -e "${ns}" ]] || continue
+  umount -l "${ns}" 2>/dev/null || true
+  rm -f "${ns}"
+done
+
+if have ip; then
+  # VRFs atl-vrf<N>, their atl-tx<N>, atl-wg, atl-bb and host veths atl<hex>.
+  for dev in /sys/class/net/atl*; do
+    [[ -e "${dev}" ]] || continue
+    ip link delete "${dev##*/}" 2>/dev/null || true
+  done
+  ip -4 route flush proto "${BACKBONE_PROTO}" 2>/dev/null || true
+  for family in -4 -6; do
+    # Zone fwmark rules.
+    while ip "${family}" rule del pref 1001 2>/dev/null; do :; done
+    # The agent moved the local table rule from 0 to 1002. Remove the moved
+    # one only once rule 0 is back, so local addresses never stop working.
+    if ip "${family}" rule show | grep -Eq '^0:[[:space:]]+from all lookup local' ||
+      ip "${family}" rule add pref 0 lookup local 2>/dev/null; then
+      while ip "${family}" rule del pref 1002 lookup local 2>/dev/null; do :; done
+    fi
+    for table in $(ip "${family}" route show table all 2>/dev/null | sed -n 's/.*[[:space:]]table \([0-9][0-9]*\).*/\1/p' | sort -u); do
+      if (( table >= TABLE_MIN && table <= TABLE_MAX )); then
+        ip "${family}" route flush table "${table}" 2>/dev/null || true
+      fi
+    done
+  done
+else
+  warn "ip (iproute2) not found: on a node, atl-* links, routing rules and tables are left in place (reboot clears them)"
+fi
+
+# On kernels without TCX the decapsulation program is a clsact filter named
+# atellar on the ingress of trusted underlay interfaces.
+if have tc; then
+  for dev in /sys/class/net/*; do
+    dev="${dev##*/}"
+    if tc filter show dev "${dev}" ingress 2>/dev/null | grep -q atellar; then
+      tc filter del dev "${dev}" ingress pref 1 2>/dev/null || true
+    fi
+  done
+fi
+
+if have nft; then
+  nft delete table inet atellar 2>/dev/null || true
+else
+  warn "nft not found: on a node, the nftables table inet atellar is left in place (reboot clears it)"
+fi
+
+# Removing the pins under /sys/fs/bpf/atellar also detaches the TCX and
+# cgroup programs, since the stopped agent holds no other reference.
+rm -rf "${DIRS[@]}"
+rm -f "${BINARY}"
 
 if [[ -n "${RELEASE_VERSION}" ]]; then
   echo "Atellar v${RELEASE_VERSION#v} uninstalled."

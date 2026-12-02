@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"connectrpc.com/connect"
 	"context"
 	"fmt"
 	"io"
@@ -11,6 +10,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"connectrpc.com/connect"
 	"github.com/spf13/cobra"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -275,8 +275,6 @@ func (e *env) create(ctx context.Context, k *kind, req proto.Message) error {
 	return e.print(k, res)
 }
 
-// update reads an object, changes it and writes it back; the server
-// rejects the write if someone else changed it in between.
 // update reads, changes and writes an object; a write that lost a race
 // with another writer (status updates are frequent) starts over.
 func update[T proto.Message](e *env, ctx context.Context, k *kind, ns, name string, change func(T) error) error {

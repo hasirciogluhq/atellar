@@ -5,7 +5,7 @@
 // cluster) carries real traffic.
 import { beforeAll, describe, expect, test } from "bun:test";
 import { NODES } from "../../tools/ts/topology";
-import { cli, exec, nat } from "../../tools/ts/local";
+import { cli, exec, nat, nodeIP } from "../../tools/ts/local";
 
 const WORKERS = NODES.filter((n) => n.role === "worker");
 const NS = "e2e";
@@ -115,6 +115,33 @@ describe("local topology", () => {
     const r = await fetch(NS, web("c2-w2"), "http://example.com/");
     expect(r.code).toBe(0);
   });
+
+  // The ingress nodes are c1-w1 and c2-w1; clients are on the public network (nat-a).
+  test("an HTTP Ingress serves HTTPS with an ACME certificate on every ingress node", async () => {
+    await create("ingresses", "create", "web", "-n", NS, "--host", "web.e2e.test", "--service", "web", "--service-port", "80");
+    await until("certificate", async () => {
+      const [i] = await json("ingresses", "get", "web", "-n", NS);
+      return i?.status?.certificateReady ? true : undefined;
+    }, 120);
+    for (const node of ["c1-w1", "c2-w1"]) {
+      const r = await until(`https on ${node}`, async () => {
+        const r = await exec("nat-a", `curl -sk --max-time 5 --resolve web.e2e.test:443:${nodeIP(node)} https://web.e2e.test/`);
+        return r.code === 0 && r.out.startsWith("web-") ? r : undefined;
+      }, 60);
+      expect(r.out).toStartWith("web-");
+      const redirect = await exec("nat-a", `curl -s -o /dev/null -w '%{http_code}' --max-time 5 -H 'Host: web.e2e.test' http://${nodeIP(node)}/`);
+      expect(redirect.out).toBe("308");
+    }
+  }, 200_000);
+
+  test("a TCP Ingress forwards a public port", async () => {
+    await create("ingresses", "create", "web-tcp", "-n", NS, "--protocol", "tcp", "--port", "9000", "--service", "web", "--service-port", "80");
+    const r = await until("tcp ingress", async () => {
+      const r = await exec("nat-a", `curl -s --max-time 5 http://${nodeIP("c1-w1")}:9000/`);
+      return r.code === 0 && r.out.startsWith("web-") ? r : undefined;
+    }, 60);
+    expect(r.out).toStartWith("web-");
+  }, 90_000);
 
   // c1-w2 and c2-w2 sit behind different NATs in different clusters.
   const pair = "c1-w2--c2-w2";

@@ -86,7 +86,7 @@ SOC: Hub decides *which cluster*, Manager decides *which node* and everything in
 | | Hub | Manager |
 |---|---|---|
 | Store | PostgreSQL (required) | PostgreSQL, or memory |
-| Replicas | 1 (default) or N behind any load balancer, all active (stateless processes) | 1 (default) or N with Postgres; one leader via a lease in Postgres, standbys reject streams with the leader's address |
+| Replicas | 1 (default) or N behind any load balancer, all active (stateless processes) | 1 (default) or N with Postgres; one leader via a lease in Postgres, standbys reject streams with the leader's address (`Atellar-Leader` header) |
 | Memory store | — | exactly 1 replica, rebuilt on restart |
 
 - Neither process keeps long-lived local state (no local files, nothing that must survive a restart).
@@ -167,7 +167,7 @@ There are no pods: the unit is the container.
 - **Deployment**: desired replica count; scaling changes `replicas`, never creates loose containers. Rolling update (`maxSurge`, `maxUnavailable`), gated by readiness. Keeps the last 10 revisions; `atellar rollout undo` rolls back. Replica names: `<deployment>-<5 random chars>`.
 - **DaemonSet**: one container per node matching its cluster and node selectors. Never rescheduled elsewhere.
 - **Job**: runs to completion, `backoffLimit` retries, `parallelism`. **CronJob**: creates Jobs on a cron schedule, `concurrencyPolicy` (`Allow`, `Forbid`, `Replace`). Run by the Manager leader.
-- **Health checks** (all workload kinds): `startup`, `liveness`, `readiness` probes of type `exec`, `http`, `tcp`, with `initialDelay`, `period`, `timeout`, `failureThreshold`. The agent runs them inside the container's netns, so overlapping IPs never matter. Liveness failure restarts; readiness gates Service backends and rollouts.
+- **Health checks** (all workload kinds): `startup`, `liveness`, `readiness` probes of type `exec`, `http`, `tcp`, with `initialDelay`, `period`, `timeout`, `failureThreshold`. The agent runs exec probes in the container and network probes from the host through the container's VRF (`SO_BINDTODEVICE` + `SO_MARK`), so overlapping IPs never matter and NetworkPolicy never blocks them. Liveness failure restarts; readiness gates Service backends and rollouts.
 - **Resources**: `cpu`, `memory` requests (scheduling) and limits (enforced, cgroup v2), `pids`, optional `bandwidth`.
 
 ## Node failure
@@ -220,12 +220,12 @@ No dedicated relay server: any node with a public IP labeled `atellar.io/relay=t
 Automatic on join:
 
 1. Agent reports interface addresses and its WireGuard public key to the Manager.
-2. A public node sees a NAT'd node's mapped endpoint on the first handshake (`wg show endpoints`) and reports it. NAT'd nodes keep mappings open with `PersistentKeepalive`.
+2. A node with a direct WireGuard path to a NAT'd node sees that node's mapped endpoint on the handshake (`wg show endpoints`) and reports it (only for direct paths: through a relay or underlay it is no NAT mapping). The NAT'd node's Manager publishes the mappings in `NodeStatus.nat_endpoints`, so Managers of other clusters can plan hole punching too; the endpoint most peers report comes first. NAT'd nodes keep mappings open with `PersistentKeepalive`.
 3. Manager sends each agent the addresses/endpoints of the peers it needs.
-4. Agents probe peers' private addresses (UDP on the encap port) and hole-punch NAT'd peers from both sides at once.
+4. Agents probe peers' candidate addresses with a UDP echo on port 7474 (`ATLP` + 8 bytes, answered unchanged, from the address it was sent to) and hole-punch NAT'd peers from both sides at once: each side's WireGuard sends to the other's mapping. A NAT whose firewall confirms an unsolicited packet in conntrack before the other side's mapping exists breaks this (the mapping gets another port); common home routers drop such packets first.
 5. Manager builds segments, picks a path per pair (trusted underlay > wireguard underlay > direct > relay), pushes it with its path type. Agents program WireGuard peers, backbone routes and the `nodes` map.
 6. Segments and paths go to the Hub; WebUI/CLI show them with health and allow overrides (pin path, choose/forbid relays, untrusted segment, disable peer). Overrides live in the Hub.
-7. Agents keep probing; a failing path falls back locally and returns after a few good probes.
+7. Agents probe every peer's backbone IP over its path (port 7474, every 5s; up while one of the last three answered) and report health. The Manager re-plans from it: a hole punch not up within 30s relays for 10 minutes, then is tried again.
 
 A node with no public IP and no shared underlay needs at least one public node in its cluster. Cross-cluster pairs (pairs sharing a namespace, and ingress nodes ↔ nodes hosting backends of an Ingress) follow the same flow, coordinated by the Hub.
 
@@ -338,7 +338,7 @@ The mark comes from `from_container` (container traffic), from `SO_MARK` (host p
 ### Internet egress
 
 - VRF default route leaks to the host uplink.
-- nftables: the zone set at raw prerouting (see Conntrack zones) + `masquerade` (IPv4) / NAT66 masquerade (IPv6), `ct mark` = zone, so overlapping IPs never collide in conntrack.
+- nftables: connections leaving the domain to the uplink get the zone on their original direction only (`ct original zone`, decided at raw prerouting with a FIB lookup); their replies arrive unmarked in zone 0, where `masquerade` (IPv4) / NAT66 masquerade (IPv6) keeps identical address:port pairs of different domains apart. A both-direction zone would never match the replies. Masquerade stores the zone in `ct mark`.
 - Reply: `meta mark set ct mark` → `ip rule fwmark <zone> lookup <VRF table>`.
 - UDP 7472 is accepted on input only from WireGuard devices and trusted-segment interfaces (defense in depth next to the `from_backbone` check).
 
@@ -399,7 +399,8 @@ Ingress is split in two tiers so ingress nodes never hold per-namespace state (a
 ```
 client ─TLS─► ingress (edge, L7 or L4)
                 │  route: host/path or port → backends {node, namespace_id, ip, port}
-                │  HTTP/2 CONNECT over mTLS (node certificates from the Atellar CA)
+                │  HTTP/2 CONNECT over mTLS (Atellar CA: the edge presents its ingress
+                │  workload certificate, the origin its node certificate for the backbone IP)
                 ▼  backbone (WireGuard or trusted underlay)
           agent origin listener (backend's node, <backbone ip>:7473)
                 │  {namespace_id, ip} must be in endpoints_local, else 403
@@ -412,7 +413,7 @@ client ─TLS─► ingress (edge, L7 or L4)
 - **Origin** (inside `atellar agent`, `internal/network/origin`): accepts tunnels only from identities with the `ingress` workload scope and only to endpoints on its own node, then splices bytes to the container through the local VRF (present because the container runs there). Multiplexed: one HTTP/2 connection per edge↔node pair, one stream per client connection.
 - Ingress objects (`host`, `path` → Service + port) are global like namespaces, so every ingress instance in every cluster knows every route. Traffic may enter any ingress node in any cluster; the Hub peers ingress nodes with the nodes hosting their backends.
 - **L4 ingress**: `Ingress{protocol: tcp, port: N}` maps a public port on ingress nodes to a Service over the same tunnel (databases, non-HTTP protocols). Optional PROXY protocol v2 header so the backend sees the client address. UDP is out of scope for now.
-- TLS: automatic Let's Encrypt (ACME HTTP-01 and TLS-ALPN-01). One instance per hostname (lease) runs the ACME order; challenge tokens are distributed so any instance can answer. Certificates are stored as Secrets in the system namespace.
+- TLS: automatic Let's Encrypt (ACME HTTP-01 and TLS-ALPN-01, alternating on retries). One instance per hostname runs the ACME order under a Hub lease (`acme/<host>`, 2 minutes, renewed by the holder). Challenges are Configs `acme-<hash>` in the system namespace, so every instance in every cluster can answer them; the holder asks the ACME server to validate only once the challenge is back in its own feed. Certificates are Secrets `tls-<host>-<hash>` in the system namespace and set `certificate_ready` on the host's Ingresses. The Hub's `--acme-directory`, `--acme-email` and `--acme-ca` reach the ingress DaemonSet (the CA as a mounted Config).
 - HTTP → HTTPS redirect, HTTP/2, WebSocket, configurable timeouts.
 
 ## NetworkPolicy
@@ -438,7 +439,7 @@ Applies only to Default namespaces (the API rejects it in Private ones). Default
 
 # Observability
 
-- **Logs**: the agent writes stdout/stderr to `/var/log/atellar/containers/<namespace>/<name>/<instance>.log` (JSON lines, rotated 10MB × 5). `atellar logs [-f]` streams through Manager → agent. Shipping elsewhere (OpenObserve, Loki, ...) is a DaemonSet mounting `/var/log/atellar` via `hostPath`; Atellar ships nothing itself.
+- **Logs**: the agent writes stdout/stderr to `/var/log/atellar/containers/<namespace>/<name>.log` (Docker json-file lines `{time, stream, log}`, rotated 10MB × 5, so log shippers' Docker parsers read it). `atellar logs [-f]` streams through Manager → agent. Shipping elsewhere (OpenObserve, Loki, ...) is a DaemonSet mounting `/var/log/atellar` via `hostPath`; Atellar ships nothing itself.
 - **Metrics**: every component exposes `/metrics` (Prometheus). The agent covers the node and every container (cgroup v2 CPU/memory/IO/pids, per-veth traffic from eBPF, probe results). Manager and Hub expose scheduling, sync and API metrics.
 - **Events**: `Event` objects (`type`, `reason`, `object`, `message`, `count`), kept for 1h in the Manager and forwarded to the Hub. `atellar events [-w]`.
 
@@ -479,8 +480,9 @@ Identity != what identity could do!
 Join tokens are stored hashed, single or multi use, with expiry. Registration consumes the token, creates the node and issues its API key in one transaction.
 
 1. Admin creates a join token in the Hub; the token carries a `cluster_id` (or a `kind = manager` for registering a new cluster's Manager).
-2. `atellar node join --manager <addr> --token <t> --ca-cert-hash sha256:...`: the agent pins the CA and calls `Register` on its Manager.
+2. `atellar agent join --manager <addr> --token <t> --ca-cert-hash sha256:...`: the agent pins the CA and calls `Register` on its Manager.
 3. The Manager forwards `Register` to the Hub, which runs the transaction (validate, consume token, create node, issue API key) and returns the response through the Manager. Joins need the Hub online (rare, acceptable).
+4. `atellar agent install` writes the run flags to `/etc/atellar/agent.env` and installs the `atellar-agent` service (systemd or OpenRC). The Hub (`hub install`) and Managers (`manager join`, then `manager install`) install the same way.
 
 ## Rotation
 
@@ -511,7 +513,7 @@ tanstack-start, file router, shadcn (base: mira). Everything native shadcn; no c
 # Data plane testing
 
 - eBPF programs get unit tests without VMs through `BPF_PROG_TEST_RUN` (`cilium/ebpf` `Program.Test`): encapsulation (including GSO packets), decapsulation, the `spoof` drop (wrong source, wrong arrival interface), anti-spoofing, the Private fast path and the Default `STACK` path.
-- The Lima e2e topology covers what needs real kernels: `bpf_redirect` into WireGuard, VRF lookups on the minimum kernel, conntrack zones with overlapping IPs on one node, Default egress policy with replies across nodes, the DNAT fallback with a gVisor container, origin tunnels (HTTP and L4), and relayed pairs (the relay must only see ciphertext).
+- The e2e topology (`tools/ts`: local Docker containers, AWS spot instances) covers what needs real kernels: `bpf_redirect` into WireGuard, VRF lookups on the minimum kernel, conntrack zones with overlapping IPs on one node, Default egress policy with replies across nodes, the DNAT fallback with a gVisor container, origin tunnels (HTTP and L4), and relayed pairs (the relay must only see ciphertext).
 
 # Out of scope (for now)
 

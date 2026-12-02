@@ -105,7 +105,7 @@ atellar/
 │   ├── ipam/                     address blocks and allocations, cooldown (pure)
 │   ├── stream/                   snapshot + delta + revision protocol shared by all bidi streams
 │   ├── events/                   in-process broker that feeds watches
-│   ├── host/                     files and systemd units written by install commands
+│   ├── host/                     files and services (systemd, OpenRC) written by install commands
 │   └── version/                  build version (set with -ldflags)
 ├── web/                          WebUI (TanStack Start), own package.json
 ├── scripts/

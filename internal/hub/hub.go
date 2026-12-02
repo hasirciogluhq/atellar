@@ -42,6 +42,11 @@ type Config struct {
 	DefaultPool4, DefaultPool6, ServicePool4, ServicePool6, BackbonePool netip.Prefix
 	// SystemImage runs the DNS and ingress DaemonSets.
 	SystemImage string
+	// ACME settings of the ingress: directory URL (empty: Let's Encrypt),
+	// account email, and the CA of the ACME server when it is not publicly
+	// trusted (a test CA such as Pebble's).
+	ACMEDirectory, ACMEEmail string
+	ACMECA                   []byte
 }
 
 // DefaultConfig fills the pools.

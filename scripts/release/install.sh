@@ -13,8 +13,6 @@ RELEASE_VERSION=""
 
 GITHUB_REPO="hasirciogluhq/atellar"
 INSTALL_BIN="/usr/local/bin"
-CONFIG_DIR="/etc/atellar"
-LOG_DIR="/var/log/atellar"
 
 VERSION=""
 LOCAL=0
@@ -186,8 +184,6 @@ echo "binary source: ${BIN_DIR}"
 echo "installing atellar (linux/${ARCH})..."
 install -m 0755 "${BIN_DIR}/atellar" "${INSTALL_BIN}/atellar"
 
-mkdir -p "${CONFIG_DIR}" "${LOG_DIR}"
-
 INSTALLED_VERSION="${VERSION}"
 if [[ -z "${INSTALLED_VERSION}" && -f "${WORK_DIR}/VERSION" ]]; then
   INSTALLED_VERSION="$(tr -d '[:space:]' < "${WORK_DIR}/VERSION" | sed 's/^v//')"
@@ -196,35 +192,29 @@ fi
 
 cat <<EOF
 
-Atellar v${INSTALLED_VERSION#v} installed (linux/${ARCH}).
+Atellar v${INSTALLED_VERSION#v} installed to ${INSTALL_BIN}/atellar (linux/${ARCH}).
+Every role runs from this binary. Run the install commands as root; they
+add a systemd or OpenRC service and start it.
 
-Installed files:
-  ${INSTALL_BIN}/atellar
-  ${CONFIG_DIR}/          (configuration)
-  ${LOG_DIR}/             (container logs)
+Hub (needs PostgreSQL; the secret key is 32 random bytes, base64, e.g.
+"openssl rand -base64 32"):
+  atellar hub install --database-url "postgres://user:pass@localhost:5432/atellar" \\
+    --admin-token <ADMIN_TOKEN> --secret-key <SECRET_KEY>
 
-Next steps:
+Operator machine (the CA hash is in the Hub's log):
+  atellar login --hub <HUB>:7440 --token <ADMIN_TOKEN> --ca-cert-hash <CA_HASH>
+  atellar clusters create <CLUSTER>
+  atellar join-tokens create --kind manager --cluster <CLUSTER>
+  atellar join-tokens create --cluster <CLUSTER>
 
-  # 1) API server (needs PostgreSQL). Prints the generated admin token.
-  sudo atellar server install \\
-    --database-url "postgresql://user:pass@localhost:5432/atellar?sslmode=disable"
+Manager of the cluster (a separate host, not a node):
+  atellar manager join --hub <HUB>:7440 --token <MANAGER_TOKEN> --ca-cert-hash <CA_HASH>
+  atellar manager install --advertise <MANAGER_IP>:7441
 
-  # 2) Point the CLI at the API server
-  atellar config set-cluster default --address <API_HOST> --token <ADMIN_TOKEN>
-  atellar config set-context default --cluster default
-  atellar config use-context default
+Every node (install and start containerd first):
+  atellar agent join --manager <MANAGER_IP>:7441 --token <NODE_TOKEN> --ca-cert-hash <CA_HASH>
+  atellar agent install
 
-  # 3) Create a join token
-  atellar join-tokens create
-
-  # 4) On every node (containerd must be running)
-  sudo atellar node install
-  sudo atellar node join --join-token <TOKEN> --name node-1 \\
-    --private-ip <PRIVATE_IP> --control-plane-address <API_HOST>
-
-  # 5) Check the cluster
-  atellar nodes list
-
-Documentation: https://github.com/${GITHUB_REPO}/blob/main/docs/getting-started.md
+Remove everything again with uninstall.sh.
 
 EOF

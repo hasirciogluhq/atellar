@@ -24,6 +24,7 @@ const ip = (cidr: string, host: number) => cidr.replace(/\.0\/24$/, `.${host}`);
 
 const HUB = ip(PUBLIC, 2);
 const POSTGRES = ip(PUBLIC, 3);
+const PEBBLE = ip(PUBLIC, 4);
 const CLUSTERS = [...new Set(NODES.flatMap((n) => (n.cluster ? [n.cluster] : [])))];
 const managerIP = (c: string) => ip(PUBLIC, 10 + CLUSTERS.indexOf(c));
 const nodeIndex = (n: Node) => 20 + NODES.indexOf(n);
@@ -87,9 +88,15 @@ async function up() {
   await until("postgres", async () => (await exec("postgres", "pg_isready -U postgres")).code === 0);
   await until("postgres db", async () => (await exec("postgres", "psql -U postgres -c 'create database c1'")).code === 0);
   const pg = (db: string) => `postgres://postgres:atellar@${POSTGRES}:5432/${db}?sslmode=disable`;
+  // ACME test server for the ingress certificates; it skips validation, so test host names
+  // need no DNS. Ingress nodes reach it as "pebble", a name in its certificate.
+  await run("pebble", [{ net: "public", ip: PEBBLE }], "ghcr.io/letsencrypt/pebble:latest", [],
+    ["--network-alias", "pebble", "-e", "PEBBLE_VA_ALWAYS_VALID=1", "-e", "PEBBLE_VA_NOSLEEP=1"]);
+  await docker("cp", `${P}-pebble:/test/certs/pebble.minica.pem`, `${DIR}/pebble.pem`);
   await run("hub", [{ net: "public", ip: HUB }], IMAGE,
-    ["hub", "run", "--database-url", pg("hub"), "--admin-token", ADMIN, "--secret-key", SECRET_KEY, "--system-image", `docker.io/library/${IMAGE}`],
-    ["-p", "127.0.0.1:7440:7440"]);
+    ["hub", "run", "--database-url", pg("hub"), "--admin-token", ADMIN, "--secret-key", SECRET_KEY, "--system-image", `docker.io/library/${IMAGE}`,
+      "--acme-directory", "https://pebble:14000/dir", "--acme-ca", "/etc/atellar/pebble.pem"],
+    ["-p", "127.0.0.1:7440:7440", "-v", `${process.cwd()}/${DIR}/pebble.pem:/etc/atellar/pebble.pem:ro`]);
   let caHash = "";
   await until("hub", async () => {
     caHash = (await docker("logs", `${P}-hub`)).err.match(/ca=(sha256:[0-9a-f]+)/)?.[1] ?? "";
@@ -119,7 +126,7 @@ async function up() {
   for (const n of NODES.filter((n) => n.role === "nat")) {
     const cidr = SEG[n.segment!];
     await run(n.name, [{ net: "public", ip: publicIP(n) }, { net: n.segment!, ip: ip(cidr, 2) }], "alpine:3.22", ["sleep", "infinity"], ["--cap-add", "NET_ADMIN", "--sysctl", "net.ipv4.ip_forward=1"]);
-    await exec(n.name, "apk add -q iptables conntrack-tools");
+    await exec(n.name, "apk add -q iptables conntrack-tools curl");
     await nat(n.name, "cone");
   }
 
@@ -213,4 +220,4 @@ async function main() {
 }
 
 if (import.meta.main) await main();
-export { CLUSTERS, managerIP, publicIP, segmentIP };
+export const nodeIP = (name: string) => publicIP(NODES.find((n) => n.name === name)!);

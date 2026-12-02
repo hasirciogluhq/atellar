@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 
 	"google.golang.org/protobuf/proto"
 
@@ -39,6 +40,12 @@ func (h *Hub) seed(ctx context.Context) error {
 	} else if err != nil {
 		return err
 	}
+	if len(h.cfg.ACMECA) > 0 {
+		ca := &v1.Config{Meta: &v1.Meta{Name: acmeCAConfig, Namespace: auth.SystemNamespace}, Data: map[string]string{"ca.pem": string(h.cfg.ACMECA)}}
+		if err := h.ensure(ctx, store.Configs, ca); err != nil {
+			return err
+		}
+	}
 	for _, ds := range h.systemDaemonSets() {
 		if err := h.ensure(ctx, store.DaemonSets, ds); err != nil {
 			return err
@@ -47,8 +54,11 @@ func (h *Hub) seed(ctx context.Context) error {
 	return nil
 }
 
-// ensure creates obj or resets the stored copy to it, keeping status fields
-// that are not set in obj.
+// acmeCAConfig holds the ACME server's CA for the ingress.
+const acmeCAConfig = "acme-ca"
+
+// ensure creates obj or resets the stored copy to it, keeping the stored
+// meta (identity, times) apart from labels, and the stored status.
 func (h *Hub) ensure(ctx context.Context, k *store.Kind, obj store.Object) error {
 	m := obj.GetMeta()
 	old, err := h.store.Get(ctx, k, m.GetNamespace(), m.GetName())
@@ -62,13 +72,20 @@ func (h *Hub) ensure(ctx context.Context, k *store.Kind, obj store.Object) error
 	if err != nil {
 		return err
 	}
-	merged := proto.Clone(old).(store.Object)
-	proto.Merge(merged, obj)
-	if proto.Equal(merged, old) {
+	next := proto.Clone(obj).(store.Object)
+	meta := proto.Clone(old.GetMeta()).(*v1.Meta)
+	meta.Labels = m.GetLabels()
+	proto.Reset(next.GetMeta())
+	proto.Merge(next.GetMeta(), meta)
+	r := next.ProtoReflect()
+	if f := r.Descriptor().Fields().ByName("status"); f != nil && !r.Has(f) && old.ProtoReflect().Has(f) {
+		r.Set(f, old.ProtoReflect().Get(f))
+	}
+	if proto.Equal(next, old) {
 		return nil
 	}
-	merged.GetMeta().ResourceVersion = 0
-	_, err = h.store.Update(ctx, k, merged)
+	next.GetMeta().ResourceVersion = 0
+	_, err = h.store.Update(ctx, k, next)
 	return err
 }
 
@@ -85,6 +102,18 @@ func (h *Hub) systemDaemonSets() []*v1.DaemonSet {
 		}
 	}
 	bpf := &v1.Mount{Path: "/sys/fs/bpf", Source: &v1.Mount_HostPath{HostPath: "/sys/fs/bpf"}, ReadOnly: true}
+	ingress := spec("ingress")
+	for name, v := range map[string]string{"ATELLAR_ACME_DIRECTORY": h.cfg.ACMEDirectory, "ATELLAR_ACME_EMAIL": h.cfg.ACMEEmail} {
+		if v != "" {
+			ingress.Env = append(ingress.Env, &v1.EnvVar{Name: name, Source: &v1.EnvVar_Value{Value: v}})
+		}
+	}
+	if len(h.cfg.ACMECA) > 0 {
+		const path = "/etc/atellar/acme-ca.pem"
+		ingress.Env = append(ingress.Env, &v1.EnvVar{Name: "ATELLAR_ACME_CA", Source: &v1.EnvVar_Value{Value: path}})
+		ingress.Mounts = append(ingress.Mounts, &v1.Mount{Path: path, Source: &v1.Mount_Config{Config: &v1.KeyRef{Name: acmeCAConfig, Key: "ca.pem"}}})
+	}
+	slices.SortFunc(ingress.Env, func(a, b *v1.EnvVar) int { return strings.Compare(a.GetName(), b.GetName()) })
 	return []*v1.DaemonSet{
 		{
 			Meta:     &v1.Meta{Name: "dns", Namespace: auth.SystemNamespace, Labels: map[string]string{"atellar.io/system": "dns"}},
@@ -92,7 +121,7 @@ func (h *Hub) systemDaemonSets() []*v1.DaemonSet {
 		},
 		{
 			Meta:      &v1.Meta{Name: "ingress", Namespace: auth.SystemNamespace, Labels: map[string]string{"atellar.io/system": "ingress"}},
-			Template:  &v1.Template{Labels: map[string]string{"atellar.io/system": "ingress"}, Spec: spec("ingress")},
+			Template:  &v1.Template{Labels: map[string]string{"atellar.io/system": "ingress"}, Spec: ingress},
 			Placement: &v1.Placement{NodeSelector: map[string]string{"atellar.io/ingress": "true"}},
 		},
 	}

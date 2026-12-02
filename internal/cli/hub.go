@@ -5,85 +5,133 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
+	"github.com/hasirciogluhq/atellar/internal/host"
 	"github.com/hasirciogluhq/atellar/internal/hub"
 	"github.com/hasirciogluhq/atellar/internal/store/postgres"
 )
 
 func (e *env) hubCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "hub", Short: "Run the Hub"}
-	cmd.AddCommand(e.hubRunCmd())
+	cmd := &cobra.Command{Use: "hub", Short: "Run and install the Hub"}
+	cmd.AddCommand(e.hubRunCmd(), e.hubInstallCmd())
 	return cmd
 }
 
-func (e *env) hubRunCmd() *cobra.Command {
-	cfg := hub.DefaultConfig()
-	var dbURL, secretKeys, sans string
-	pools := map[string]*netip.Prefix{
-		"default-pool-v4": &cfg.DefaultPool4, "default-pool-v6": &cfg.DefaultPool6,
-		"service-pool-v4": &cfg.ServicePool4, "service-pool-v6": &cfg.ServicePool6,
-		"backbone-pool": &cfg.BackbonePool,
+// hubFlags are the flags of hub run and hub install.
+type hubFlags struct {
+	cfg                             hub.Config
+	dbURL, secretKeys, sans, acmeCA string
+	pools                           map[*netip.Prefix]*string
+}
+
+func newHubFlags(f *pflag.FlagSet) *hubFlags {
+	h := &hubFlags{cfg: hub.DefaultConfig(), pools: map[*netip.Prefix]*string{}}
+	envFlag(f, &h.cfg.Listen, "listen", h.cfg.Listen, "listen address")
+	envFlag(f, &h.dbURL, "database-url", "", "PostgreSQL URL")
+	envFlag(f, &h.cfg.AdminToken, "admin-token", "", "bootstrap admin token")
+	envFlag(f, &h.secretKeys, "secret-key", "", "secret encryption keys, base64, comma-separated")
+	envFlag(f, &h.sans, "san", "", "extra certificate names or IPs, comma-separated")
+	envFlag(f, &h.cfg.SystemImage, "system-image", h.cfg.SystemImage, "image of the DNS and ingress DaemonSets")
+	envFlag(f, &h.cfg.ACMEDirectory, "acme-directory", "", "ACME directory of the ingress certificates; empty means Let's Encrypt")
+	envFlag(f, &h.cfg.ACMEEmail, "acme-email", "", "contact email of the ACME account")
+	envFlag(f, &h.acmeCA, "acme-ca", "", "PEM file of the ACME server's CA when it is not publicly trusted")
+	for name, p := range map[string]*netip.Prefix{
+		"default-pool-v4": &h.cfg.DefaultPool4, "default-pool-v6": &h.cfg.DefaultPool6,
+		"service-pool-v4": &h.cfg.ServicePool4, "service-pool-v6": &h.cfg.ServicePool6,
+		"backbone-pool": &h.cfg.BackbonePool,
+	} {
+		h.pools[p] = new(string)
+		envFlag(f, h.pools[p], name, p.String(), "address pool")
 	}
-	poolFlags := map[string]*string{}
+	return h
+}
+
+// config validates the flags and completes cfg.
+func (h *hubFlags) config() error {
+	if h.dbURL == "" {
+		return errors.New("--database-url is required")
+	}
+	for _, k := range splitList(h.secretKeys) {
+		b, err := base64.StdEncoding.DecodeString(k)
+		if err != nil {
+			return fmt.Errorf("secret key: %w", err)
+		}
+		h.cfg.SecretKeys = append(h.cfg.SecretKeys, b)
+	}
+	for p, v := range h.pools {
+		var err error
+		if *p, err = netip.ParsePrefix(*v); err != nil {
+			return fmt.Errorf("address pool: %w", err)
+		}
+	}
+	h.cfg.SANs = splitList(h.sans)
+	if h.acmeCA != "" {
+		var err error
+		if h.cfg.ACMECA, err = os.ReadFile(h.acmeCA); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+const hubKeysHelp = `The secret key encrypts Secrets and the CA key: 32 bytes, base64. Pass a
+comma-separated list to rotate keys; the first encrypts, the others only
+decrypt, and values under older keys are re-encrypted on start.`
+
+func (e *env) hubRunCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "run",
-		Short: "Run the Hub process (systemd runs this)",
+		Short: "Run the Hub process (the service manager runs this)",
 		Long: `Run the Hub. Every flag can also be set from the environment variable
 shown in its help text.
 
-The secret key encrypts Secrets and the CA key: 32 bytes, base64. Pass a
-comma-separated list to rotate keys; the first encrypts, the others only
-decrypt, and values under older keys are re-encrypted on start.`,
+` + hubKeysHelp,
 		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if dbURL == "" {
-				return errors.New("--database-url is required")
-			}
-			for _, k := range splitList(secretKeys) {
-				b, err := base64.StdEncoding.DecodeString(k)
-				if err != nil {
-					return fmt.Errorf("secret key: %w", err)
-				}
-				cfg.SecretKeys = append(cfg.SecretKeys, b)
-			}
-			for name, v := range poolFlags {
-				if *v == "" {
-					continue
-				}
-				p, err := netip.ParsePrefix(*v)
-				if err != nil {
-					return fmt.Errorf("--%s: %w", name, err)
-				}
-				*pools[name] = p
-			}
-			cfg.SANs = splitList(sans)
-			ctx, cancel := signalContext()
-			defer cancel()
-			s, err := postgres.Open(ctx, dbURL)
-			if err != nil {
-				return err
-			}
-			defer s.Close()
-			h, err := hub.New(ctx, cfg, s, logger())
-			if err != nil {
-				return err
-			}
-			return h.Run(ctx)
-		},
 	}
-	f := cmd.Flags()
-	f.StringVar(&cfg.Listen, "listen", envDefault("ATELLAR_LISTEN", cfg.Listen), "listen address (ATELLAR_LISTEN)")
-	f.StringVar(&dbURL, "database-url", envDefault("ATELLAR_DATABASE_URL", ""), "PostgreSQL URL (ATELLAR_DATABASE_URL)")
-	f.StringVar(&cfg.AdminToken, "admin-token", envDefault("ATELLAR_ADMIN_TOKEN", ""), "bootstrap admin token (ATELLAR_ADMIN_TOKEN)")
-	f.StringVar(&secretKeys, "secret-key", envDefault("ATELLAR_SECRET_KEY", ""), "secret encryption keys, base64, comma-separated (ATELLAR_SECRET_KEY)")
-	f.StringVar(&sans, "san", envDefault("ATELLAR_SAN", ""), "extra certificate names or IPs, comma-separated (ATELLAR_SAN)")
-	f.StringVar(&cfg.SystemImage, "system-image", envDefault("ATELLAR_SYSTEM_IMAGE", cfg.SystemImage), "image of the DNS and ingress DaemonSets (ATELLAR_SYSTEM_IMAGE)")
-	for name, p := range pools {
-		v := new(string)
-		poolFlags[name] = v
-		f.StringVar(v, name, "", fmt.Sprintf("address pool (default %s)", p))
+	h := newHubFlags(cmd.Flags())
+	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
+		if err := h.config(); err != nil {
+			return err
+		}
+		ctx, cancel := signalContext()
+		defer cancel()
+		s, err := postgres.Open(ctx, h.dbURL)
+		if err != nil {
+			return err
+		}
+		defer s.Close()
+		hb, err := hub.New(ctx, h.cfg, s, logger())
+		if err != nil {
+			return err
+		}
+		return hb.Run(ctx)
 	}
 	return cmd
+}
+
+func (e *env) hubInstallCmd() *cobra.Command {
+	return e.installCmd(
+		host.Service{Name: "atellar-hub", Description: "Atellar Hub", Args: []string{"hub", "run"}},
+		`Install the Hub as the service atellar-hub (systemd or OpenRC) and start it.
+The flags are those of "hub run"; the ones set on the command line or in
+the environment are saved to /etc/atellar/hub.env (mode 0600, it holds
+the admin token, the secret key and the database URL), which the service
+reads on start. Run it again to change them. The service starts after
+PostgreSQL when the database URL points at this host.
+
+`+hubKeysHelp,
+		"next: atellar login --hub <this host>:7440 --token <admin token> --ca-cert-hash <the \"ca\" value in the service log>",
+		func(f *pflag.FlagSet) func() ([]string, error) {
+			h := newHubFlags(f)
+			return func() ([]string, error) {
+				if err := h.config(); err != nil {
+					return nil, err
+				}
+				return localPostgres(h.dbURL)
+			}
+		})
 }

@@ -34,18 +34,27 @@ each node, no custom resource definitions and no plugin system.
 # Every machine
 curl -fsSL https://github.com/hasirciogluhq/atellar/releases/latest/download/install.sh | sudo bash
 
-# API server (prints the CA hash and the admin token)
-sudo atellar server install --database-url "postgresql://atellar:secret@localhost:5432/atellar?sslmode=disable"
+# Hub (needs PostgreSQL; logs the CA hash). Keep the secret key, 32 random
+# bytes in base64 (openssl rand -base64 32): it encrypts Secrets and the CA key.
+sudo atellar hub install --database-url "postgres://atellar:secret@localhost:5432/atellar" \
+  --admin-token <ADMIN_TOKEN> --secret-key <SECRET_KEY>
 
 # Operator machine
-atellar config set-cluster prod --address 10.0.0.10 --ca-cert-hash <CA_HASH> --token <ADMIN_TOKEN>
-atellar config set-context prod --cluster prod
-atellar config use-context prod
-atellar join-tokens create
+atellar login --hub 10.0.0.10:7440 --token <ADMIN_TOKEN> --ca-cert-hash <CA_HASH>
+atellar clusters create prod
+atellar join-tokens create --kind manager --cluster prod
+atellar join-tokens create --cluster prod
+
+# Manager of the cluster (its own host)
+sudo atellar manager join --hub 10.0.0.10:7440 --token <MANAGER_TOKEN> --ca-cert-hash <CA_HASH>
+sudo atellar manager install --advertise 10.0.0.11:7441
 
 # Every node (containerd must be running)
-sudo atellar node install
-sudo atellar node join --join-token <TOKEN> --ca-cert-hash <CA_HASH> --name node-1 --private-ip 10.0.0.21 --control-plane-address 10.0.0.10
+sudo atellar agent join --manager 10.0.0.11:7441 --token <NODE_TOKEN> --ca-cert-hash <CA_HASH>
+sudo atellar agent install
+
+# Remove Atellar from a machine
+curl -fsSL https://github.com/hasirciogluhq/atellar/releases/latest/download/uninstall.sh | sudo bash -s -- --yes
 
 # Run something
 atellar containers create --image docker.io/library/nginx:1.27 --cpu 0.5 --memory 256
@@ -58,9 +67,9 @@ The full walkthrough is in [docs/getting-started.md](docs/getting-started.md).
 
 | Command | Purpose |
 |---------|---------|
-| `atellar server install`, `atellar server run` | Install and run the API server |
-| `atellar node install`, `node join`, `node renew-key`, `node trust-ca` | Install and register a node agent |
-| `atellar agent run` | The node agent process |
+| `atellar hub install`, `hub run` | Install and run the Hub |
+| `atellar manager join`, `manager install`, `manager run` | Register, install and run a cluster's Manager |
+| `atellar agent join`, `agent install`, `agent run` | Register, install and run a node agent |
 | `atellar config ...` | Clusters and contexts for the CLI |
 | `atellar nodes ...` | List, inspect, watch and evict nodes |
 | `atellar containers ...` | Create, list, inspect, watch and delete containers |
