@@ -1,7 +1,7 @@
 // AWS e2e topology: pure data, read by aws.ts and checked by topology.test.ts.
 // README.md explains the layout and how segments and NAT are modeled.
 
-export const REGION = "us-east-1";
+export const REGION = "eu-north-1";
 export const TAG = { Key: "Project", Value: "atellar-e2e" };
 
 export const VPC_CIDR = "10.90.0.0/16";

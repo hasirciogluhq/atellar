@@ -33,7 +33,7 @@ bun tools/ts/local.ts down
 
 ## AWS
 
-`aws.ts` builds the CLAUDE.md test topology on AWS (us-east-1, arm64 spot instances) and tears it
+`aws.ts` builds the CLAUDE.md test topology on AWS (eu-north-1, the cheapest region near Turkey; arm64 spot instances) and tears it
 down again. It only needs Bun and an authenticated `aws` CLI. Local files (key, ssh config, state,
 cost ledger) live in `.e2e/aws/` (gitignored).
 
@@ -119,7 +119,7 @@ another worker's private addresses only inside a shared segment.
 
 ### Cost
 
-About **$0.065/h** for the full topology in the cheapest zone (picked at `up` from current spot
-prices): system t4g.small ~$0.006, 6 x t4g.micro ~$0.015, 2 x t4g.nano ~$0.003, 7 public IPv4 x
-$0.005 = $0.035, ~40 GB gp3 ~$0.004. Public IPv4 is the largest item. `cost` keeps a ledger across
+About **$0.05/h** for the full topology in eu-north-1's cheapest zone (picked at `up` from
+current spot prices; December 2026): system t4g.small ~$0.003, 6 x t4g.micro ~$0.007, 2 x t4g.nano
+~$0.001, 7 public IPv4 x $0.005 = $0.035, ~40 GB gp3 ~$0.004. Public IPv4 is the largest item. `cost` keeps a ledger across
 runs; with a $2 budget that is roughly 30 hours of uptime, so run `down` when idle.
