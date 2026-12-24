@@ -15,10 +15,16 @@ atellar-pki.workspace = true
 anyhow.workspace = true
 connectrpc.workspace = true
 futures.workspace = true
-thiserror.workspace = true
+http.workspace = true
 tokio.workspace = true
-tokio-util.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+atellar-pki = { workspace = true, features = ["testing"] }
+axum.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tokio-util.workspace = true
 
 [lints]
 workspace = true
