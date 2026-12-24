@@ -31,12 +31,7 @@ pub async fn run(manager: &Manager) -> ! {
         });
         let mut changed = false;
         for (node, public) in join_all(probes).await {
-            let mut live = manager.live();
-            let old = match public {
-                Some(addr) => live.facts.public.insert(node, addr),
-                None => live.facts.public.remove(&node),
-            };
-            changed |= old != public;
+            changed |= manager.live().facts.public.insert(node, public) != Some(public);
         }
         if changed {
             manager.changed();

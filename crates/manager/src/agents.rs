@@ -171,6 +171,7 @@ impl Manager {
             (live.facts.public.get(&agent.node).copied(), live.facts.nat_endpoints(&agent.node))
         };
         let text = |a: Option<IpAddr>| a.map(|a| a.to_string()).unwrap_or_default();
+        // What this replica has not found out yet stays as the last one left it.
         let mut returned = false;
         let merge = |node: &mut v1::Node| {
             let old = &node.status;
@@ -181,8 +182,8 @@ impl Manager {
                 allocated: old.allocated.clone(),
                 last_heartbeat: old.last_heartbeat.clone(),
                 observed_ip: text(agent.observed),
-                public_ip: text(public),
-                nat_endpoints: nat_endpoints.clone(),
+                public_ip: public.map_or_else(|| old.public_ip.clone(), text),
+                nat_endpoints: nat_endpoints.clone().unwrap_or_else(|| old.nat_endpoints.clone()),
                 ..reported.clone()
             };
             let written = system_time(&old.last_heartbeat);

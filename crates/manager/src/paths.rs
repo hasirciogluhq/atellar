@@ -20,8 +20,9 @@ const INGRESS_LABEL: &str = "atellar.io/ingress";
 pub struct Facts {
     /// By reporting node and peer.
     pub links: HashMap<(String, String), Link>,
-    /// The address nodes were reached on from outside.
-    pub public: HashMap<String, IpAddr>,
+    /// The address nodes were reached on from outside, `None` for those that did
+    /// not answer.
+    pub public: HashMap<String, Option<IpAddr>>,
 }
 
 /// A peer as one node sees it.
@@ -65,13 +66,21 @@ impl Facts {
         (changed, up)
     }
 
-    /// The NAT mappings of a node as its direct peers see them, in order.
-    pub fn nat_endpoints(&self, node: &str) -> Vec<String> {
-        let endpoints = self.links.iter().filter(|((_, peer), _)| peer == node).filter_map(|(_, l)| l.endpoint);
-        let mut endpoints: Vec<_> = endpoints.map(|e| e.to_string()).collect();
+    /// The public address of a node. Until it is probed, the one in its status
+    /// counts, so that a restarted Manager keeps the paths.
+    fn public(&self, node: &v1::Node) -> Option<IpAddr> {
+        self.public.get(&node.meta.name).copied().unwrap_or_else(|| node.status.public_ip.parse().ok())
+    }
+
+    /// The NAT mappings of a node as its direct peers see them, in order; `None`
+    /// until a peer reported about it.
+    pub fn nat_endpoints(&self, node: &str) -> Option<Vec<String>> {
+        let mut links = self.links.iter().filter(|((_, peer), _)| peer == node).map(|(_, l)| l).peekable();
+        links.peek()?;
+        let mut endpoints: Vec<_> = links.filter_map(|l| l.endpoint).map(|e| e.to_string()).collect();
         endpoints.sort_unstable();
         endpoints.dedup();
-        endpoints
+        Some(endpoints)
     }
 
     /// Forgets everything about a node.
@@ -109,7 +118,7 @@ pub fn plan_input<'a>(view: &'a View<'a>, facts: &Facts, now: SystemTime) -> Inp
             relay: labeled(n, RELAY_LABEL),
         }
     };
-    let local = view.nodes.iter().map(|n| node(n, facts.public.get(&n.meta.name).copied()));
+    let local = view.nodes.iter().map(|n| node(n, facts.public(n)));
     let remote = view.hub.nodes.values().filter(|n| n.cluster != view.cluster);
     let nodes = local.chain(remote.map(|n| node(n, n.status.public_ip.parse().ok()))).collect();
 
@@ -235,10 +244,10 @@ mod tests {
             let up = state.up;
             let got = facts.report("a", v1::PeerHealth { peers: vec![state], ..Default::default() });
             assert_eq!(got, (changed, if up { vec!["b".to_owned()] } else { vec![] }), "{name}");
-            assert_eq!(facts.nat_endpoints("b"), endpoints, "{name}");
+            assert_eq!(facts.nat_endpoints("b").unwrap(), endpoints, "{name}");
         }
         facts.forget("b");
-        assert!(facts.links.is_empty());
+        assert!(facts.links.is_empty() && facts.nat_endpoints("b").is_none());
     }
 
     #[test]
@@ -310,7 +319,8 @@ mod tests {
         let view = View::new("eu", &hub, &nodes, &containers);
         assert_eq!(view.ingress_backends()[0].backend.port, 8080);
 
-        let facts = Facts { public: [("worker".to_owned(), "10.9.9.9".parse().unwrap())].into(), ..Default::default() };
+        let public = |a: &str| a.parse().ok();
+        let facts = Facts { public: [("worker".to_owned(), public("10.9.9.9"))].into(), ..Default::default() };
         let input = plan_input(&view, &facts, SystemTime::now());
         let mut pairs = input.pairs.clone();
         pairs.sort_unstable();
@@ -320,8 +330,15 @@ mod tests {
         let worker = input.nodes.iter().find(|n| n.name == "worker").unwrap();
         let underlay: Vec<_> = worker.underlay.iter().map(|p| p.to_string()).collect();
         assert_eq!((underlay, worker.relay), (vec!["10.0.1.5/24".to_owned(), "fd12::1/64".to_owned()], true));
-        assert_eq!(worker.public, Some("10.9.9.9".parse().unwrap()));
+        assert_eq!(worker.public, public("10.9.9.9"));
         let remote = input.nodes.iter().find(|n| n.name == "us-web").unwrap();
-        assert_eq!(remote.public, Some("203.0.113.9".parse().unwrap()));
+        assert_eq!(remote.public, public("203.0.113.9"));
+
+        // Before the first probe the status counts, after it the probe.
+        let known = v1::NodeStatus { public_ip: "203.0.113.5".into(), ..Default::default() };
+        let known = v1::Node { status: known.into(), ..Default::default() };
+        assert_eq!(Facts::default().public(&known), public("203.0.113.5"));
+        let facts = Facts { public: [(String::new(), None)].into(), ..Default::default() };
+        assert_eq!(facts.public(&known), None);
     }
 }

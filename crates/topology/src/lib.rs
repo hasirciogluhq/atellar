@@ -95,6 +95,9 @@ pub struct Output {
 #[derive(Debug, Default)]
 pub struct Planner {
     punches: HashMap<String, Punch>,
+    /// The paths that relayed at the first plan and had no hole punch since. A
+    /// restarted Manager keeps them for a backoff, as the last one did.
+    relayed: Option<HashSet<String>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -132,6 +135,10 @@ impl Planner {
         pairs.sort_by_key(|(a, b)| (&a.name, &b.name));
         pairs.dedup_by_key(|(a, b)| (&a.name, &b.name));
 
+        self.relayed.get_or_insert_with(|| {
+            let relayed = input.paths.iter().filter(|p| p.r#type == PathType::WireguardRelay);
+            relayed.map(|p| p.meta.name.clone()).collect()
+        });
         let mut punches = HashMap::new();
         let mut paths = Vec::new();
         // Paths decided by the Manager of the other node's cluster.
@@ -200,11 +207,11 @@ impl Planner {
 
     /// Advances the hole punching state of a pair behind NAT on both sides and
     /// tells whether to keep punching instead of relaying.
-    fn punching(&self, path: &str, plan: &Plan<'_>, a: &Node, b: &Node, next: &mut HashMap<String, Punch>) -> bool {
+    fn punching(&mut self, path: &str, plan: &Plan<'_>, a: &Node, b: &Node, next: &mut HashMap<String, Punch>) -> bool {
         let now = plan.input.now;
         let up = plan.health.get(&(a.name.as_str(), b.name.as_str())).is_some_and(|h| h.up);
         let punch = match self.punches.get(path).copied() {
-            None => Punch { since: now, failed: false },
+            None => Punch { since: now, failed: self.relayed.as_mut().is_some_and(|r| r.remove(path)) },
             Some(p) => {
                 let elapsed = now.duration_since(p.since).unwrap_or_default();
                 match p.failed {
@@ -1017,6 +1024,18 @@ mod tests {
             case.health("c1-w2", "c2-w2", up, 0);
             paths = case.plan_with(&mut planner).paths;
             assert_eq!(summary(&paths[0]), want, "at {at}");
+        }
+
+        // A restarted Manager does not interrupt a relayed pair to punch again.
+        for (after, want) in [(0, RELAYED), (599, RELAYED), (600, "wireguard_direct")] {
+            let mut case = Case::aws();
+            case.input.pairs.clear();
+            case.pair("c1-w2", "c2-w2");
+            case.paths = vec![relay_path("c1-w2--c2-w2", "c1-w1", 51900)];
+            let mut planner = Planner::default();
+            case.plan_with(&mut planner);
+            case.input.now += Duration::from_secs(after);
+            assert_eq!(summary(&case.plan_with(&mut planner).paths[0]), want, "{after}s after a restart");
         }
     }
 

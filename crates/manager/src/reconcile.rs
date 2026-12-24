@@ -198,7 +198,9 @@ impl Reconciler {
             return Ok(());
         }
 
-        let plan: Output = self.planner.plan(&plan_input(&view, &facts, now));
+        // Without the Hub's paths the plan is not one to continue from.
+        let planner = if synced { &mut self.planner } else { &mut Planner::default() };
+        let plan: Output = planner.plan(&plan_input(&view, &facts, now));
         let mut items = up(&view, &forms, &plan);
         items.extend(statuses);
         manager.up.sync("", items);
