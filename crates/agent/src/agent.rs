@@ -13,7 +13,6 @@ use tokio_util::sync::CancellationToken;
 
 use crate::container::{Dirs, Node};
 use crate::credentials::Credentials;
-use crate::desired::saved_namespaces;
 use crate::manager::Manager;
 use crate::network::NodeNetwork;
 use crate::reconcile::Reconciler;
@@ -50,7 +49,7 @@ pub async fn run(config: Config, shutdown: CancellationToken) -> Result<()> {
     let client = Client::open(&config.containerd).await;
     let client = Arc::new(client.with_context(|| format!("containerd at {}", config.containerd.display()))?);
     let pin_dir = atellar_datapath::PIN_DIR.as_ref();
-    let network = NodeNetwork::open(pin_dir, backbone_ip, &wireguard_key, saved_namespaces(&dirs.state)).await?;
+    let network = NodeNetwork::open(pin_dir, &dirs.state, backbone_ip, &wireguard_key).await?;
     let network = Arc::new(network);
     let (messages, queued) = mpsc::channel(MESSAGE_QUEUE);
     let manager = Arc::new(Manager::new(credentials, config.credentials, dirs.log.clone(), key_pair.clone(), queued));

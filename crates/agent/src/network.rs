@@ -6,6 +6,7 @@
 //! routes and nftables are always replaced as a whole.
 
 use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::hash::Hash;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -26,7 +27,7 @@ use nix::net::if_::{if_indextoname, if_nametoindex};
 use tokio::net::TcpListener;
 use tokio::time::sleep;
 
-use crate::desired::{self, Assignment, veth_name};
+use crate::desired::{self, Assignment, saved_namespaces, veth_name};
 
 const RETRY_AFTER: Duration = Duration::from_secs(5);
 
@@ -56,6 +57,8 @@ pub trait Network: Send + Sync {
 }
 
 pub struct NodeNetwork {
+    /// The saved relay sessions.
+    relays: PathBuf,
     backbone_ip: Ipv4Addr,
     endpoints: Endpoints,
     backbone: Backbone,
@@ -72,6 +75,8 @@ struct State {
     routes: HashMap<(u32, IpNet), atellar_datapath::Route>,
     nodes: HashMap<Ipv4Addr, atellar_datapath::Node>,
     services: HashMap<atellar_datapath::Service, Backends>,
+    /// As in their file.
+    relays: Vec<v1::RelaySession>,
     /// Interfaces that decapsulate, by ifindex.
     backbone: HashMap<u32, String>,
 }
@@ -113,15 +118,18 @@ impl Errors {
 }
 
 impl NodeNetwork {
-    /// Opens the data plane, keeping what an earlier agent set up. `namespaces`
-    /// are those of the containers it left running.
-    pub async fn open(
-        pin_dir: &Path,
-        backbone_ip: Ipv4Addr,
-        key: &PrivateKey,
-        namespaces: impl IntoIterator<Item = v1::Namespace>,
-    ) -> Result<Self> {
+    /// Opens the data plane, keeping what an earlier agent set up for the
+    /// containers it left running.
+    pub async fn open(pin_dir: &Path, state_dir: &Path, backbone_ip: Ipv4Addr, key: &PrivateKey) -> Result<Self> {
         let backbone = Backbone::open(backbone_ip, key).await.context("backbone")?;
+        // Unlike the rest, relaying stops with the agent, so it goes on at once
+        // and not only when the Manager is back.
+        let relays_path = state_dir.join("relays.json");
+        let saved = fs::read(&relays_path).ok().and_then(|saved| serde_json::from_slice(&saved).ok());
+        let relays: Vec<v1::RelaySession> = saved.unwrap_or_default();
+        if let Err(e) = backbone.set_relays(&relays).await {
+            tracing::warn!("saved relay sessions: {e:#}");
+        }
         let mut datapath = Datapath::open(pin_dir, backbone_ip)?;
         datapath.attach_cgroup(Path::new("/sys/fs/cgroup"))?;
         let endpoints = Endpoints::open()?;
@@ -132,13 +140,21 @@ impl NodeNetwork {
         let state = State {
             datapath,
             domains: domains.collect(),
-            namespaces: namespaces.into_iter().map(|ns| (ns.namespace_id, ns)).collect(),
+            namespaces: saved_namespaces(state_dir).into_iter().map(|ns| (ns.namespace_id, ns)).collect(),
             routes: HashMap::new(),
             nodes: HashMap::new(),
             services: HashMap::new(),
+            relays,
             backbone: HashMap::new(),
         };
-        Ok(Self { backbone_ip, endpoints, backbone, state: state.into(), local: Default::default() })
+        Ok(Self {
+            relays: relays_path,
+            backbone_ip,
+            endpoints,
+            backbone,
+            state: state.into(),
+            local: Default::default(),
+        })
     }
 
     pub async fn flows(&self) -> Result<Flows> {
@@ -235,6 +251,12 @@ impl NodeNetwork {
     async fn sync_backbone(&self, state: &mut State, wanted: &desired::Network, errors: &mut Errors) {
         errors.note(self.backbone.set_peers(&wanted.peers).await);
         errors.note(self.backbone.set_relays(&wanted.relays).await);
+        if state.relays != wanted.relays {
+            let saved = serde_json::to_vec(&wanted.relays).map_err(anyhow::Error::from);
+            if errors.note(saved.and_then(|saved| atellar_host::write_private(&self.relays, &saved))).is_some() {
+                state.relays.clone_from(&wanted.relays);
+            }
+        }
         let nodes = self.backbone.nodes();
         let State { datapath, nodes: current, backbone, .. } = state;
         for ifindex in nodes.values().map(|n| n.ifindex).filter(|i| *i != 0) {
@@ -512,7 +534,8 @@ mod tests {
         let node = Node::new().await;
         let pin_dir = PathBuf::from(format!("/sys/fs/bpf/atltest-{}", std::process::id()));
         let key = PrivateKey::generate();
-        let open = |namespaces| NodeNetwork::open(&pin_dir, "100.64.0.1".parse().unwrap(), &key, namespaces);
+        let state = tempfile::tempdir().unwrap();
+        let open = || NodeNetwork::open(&pin_dir, state.path(), "100.64.0.1".parse().unwrap(), &key);
         let assignment = |name: &str, host: u8, namespace_id, network_type: v1::NetworkType| {
             let mut a = assignment(container(name));
             let status = a.container.status.get_or_insert_default();
@@ -533,12 +556,16 @@ mod tests {
             backends: vec![backend],
             ..Default::default()
         };
-        let mut wanted = desired::Network { services: vec![service], ..Default::default() };
+        let (a_ip, b_ip) = ("192.0.2.1".into(), "192.0.2.2".into());
+        let relay = v1::RelaySession { port: 51900, a_ip, b_ip, ..Default::default() };
+        let relaying = || std::net::UdpSocket::bind("0.0.0.0:51900").is_err();
+        let mut wanted = desired::Network { services: vec![service], relays: vec![relay], ..Default::default() };
         for a in all {
+            a.save(state.path()).unwrap();
             wanted.include(&a.id(), Some(a));
         }
 
-        let network = open(Vec::new()).await.unwrap();
+        let network = open().await.unwrap();
         let mut namespaces = Vec::new();
         for a in all {
             namespaces.push(network.attach(a).await.unwrap().netns);
@@ -571,10 +598,16 @@ mod tests {
         };
         let before = links();
 
+        assert!(relaying());
         drop(network);
+        // Its sessions are tasks, which end when the test yields.
+        while relaying() {
+            sleep(Duration::from_millis(10)).await;
+        }
         passes(b"without an agent");
         assert_eq!(reachable().await, [true, true, true, false]);
-        let network = open(all.map(|a| a.namespace.clone()).to_vec()).await.unwrap();
+        let network = open().await.unwrap();
+        assert!(relaying());
         passes(b"opened");
         for (a, netns) in all.iter().zip(&namespaces) {
             assert_eq!(network.attach(a).await.unwrap().netns, *netns);
@@ -588,6 +621,7 @@ mod tests {
         let mut wanted = desired::Network::default();
         wanted.include(&server.id(), Some(&server));
         network.apply(&wanted).await.unwrap();
+        assert!(!relaying());
         let inventory = node.endpoints.list().await.unwrap();
         assert_eq!(inventory.veths, [veth_name(&server.id())]);
         assert_eq!(inventory.zones.into_keys().collect::<Vec<_>>(), [DEFAULT_DOMAIN]);
@@ -595,7 +629,7 @@ mod tests {
         for a in all {
             network.detach(&a.id()).await.unwrap();
         }
-        std::fs::remove_dir_all(pin_dir).unwrap();
+        fs::remove_dir_all(pin_dir).unwrap();
     }
 
     #[test]
