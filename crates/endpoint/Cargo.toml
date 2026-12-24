@@ -8,16 +8,18 @@ license-file.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Test nodes with routing domains and containers, for the tests of other crates.
+testing = []
+
 [dependencies]
 anyhow.workspace = true
+atellar-datapath-abi.workspace = true
+futures.workspace = true
 ipnet.workspace = true
 nix.workspace = true
 rtnetlink.workspace = true
-futures.workspace = true
 tokio.workspace = true
-tracing.workspace = true
-sha2.workspace = true
-hex.workspace = true
 
 [lints]
 workspace = true
