@@ -109,6 +109,16 @@ impl Operator {
             .await
     }
 
+    /// Runs `command` and looks for `want` in its output or error.
+    async fn check(&self, command: &str, want: Result<&str, &str>) {
+        let output = self.run(&command.split_whitespace().collect::<Vec<_>>()).await;
+        let matches = match (&output, want) {
+            (Ok(output), Ok(want)) | (Err(output), Err(want)) => output.contains(want),
+            _ => false,
+        };
+        assert!(matches, "{command}: {output:?}, want {want:?}");
+    }
+
     fn read_config(&self) -> Value {
         serde_json::from_slice(&std::fs::read(self.config()).unwrap()).unwrap()
     }
@@ -334,6 +344,7 @@ async fn usage_errors_and_help() {
         (&[][..], "Run and operate Atellar"),
         (&["deployments"], "Manage deployments"),
         (&["deployments", "list", "--help"], "List deployments"),
+        (&["secrets"], "Manage secrets"),
         (&["--version"], "atellar version v"),
         (&["version"], "v"),
         (&["completion", "bash"], "_atellar()"),
@@ -343,6 +354,12 @@ async fn usage_errors_and_help() {
         assert!(output.status.success() && String::from_utf8(output.stdout).unwrap().starts_with(want), "{args:?}");
     }
 }
+
+const POSTGRES: &str = r#"
+- deployment:
+    template:
+      spec: { image: "postgres:{{ version }}" }
+"#;
 
 /// From an empty Hub to a cluster with workloads, with the commands of the
 /// documentation.
@@ -378,30 +395,77 @@ async fn operates_a_cluster() {
     .expect("the Manager did not connect");
 
     let deployment = "deployments create api -n web --image nginx --replicas 2 --cpu 250m --memory 64Mi --env A=1 \
-                      --env-config MODE=app/mode --readiness-probe http:80/healthz";
+                      --env-config MODE=app/mode --env-from config/app --role viewer --readiness-probe http:80/healthz";
     for (command, want) in [
         ("whoami", Ok("admin")),
         ("contexts list", Ok("*  ")),
         ("namespaces create web --label team=a", Ok("web")),
         ("namespaces create bad --type public", Err(r#""public" is not one of default, private"#)),
         ("namespaces list -l team=a", Ok("default")),
-        ("configs create app -n web --from-literal mode=prod", Ok("app")),
+        ("configs set app -n web mode=prod", Ok("app")),
         (deployment, Ok("0/2")),
         ("deployments scale api 3 -n web", Ok("0/3")),
         ("deployments set-image api nginx:1.27 -n web", Ok("nginx:1.27")),
         ("deployments get api -n web", Ok(r#""250""#)),
         ("-o json deployments list -n web", Ok(r#""nginx:1.27""#)),
         ("services create api -n web --selector app=api --port http:80:8080", Ok("80:8080/tcp")),
+        (
+            "ingresses create web -n web --host a.com --service api --service-port 80",
+            Ok("http      a.com  /     0     api:80"),
+        ),
+        (
+            "ingresses create shop -n web --host b.com --host *.b.com --path /api=api:80 --path /=web:80 --tls-secret cert",
+            Ok("b.com,*.b.com  /api,/  0,0   api:80,web:80  no"),
+        ),
+        ("ingresses create bad -n web --host *.c.com --path /=web:80", Err("needs tls_secret or tls_passthrough")),
         ("clusters label eu region=eu", Ok("eu")),
         ("deployments delete api -n web", Ok("api deleted")),
         ("deployments get api -n web", Err("not_found")),
     ] {
-        let output = operator.run(&command.split_whitespace().collect::<Vec<_>>()).await;
-        let matches = match (&output, want) {
-            (Ok(output), Ok(want)) | (Err(output), Err(want)) => output.contains(want),
-            _ => false,
-        };
-        assert!(matches, "{command}: {output:?}, want {want:?}");
+        operator.check(command, want).await;
+    }
+
+    let env_file = operator.dir.path().join(".env");
+    std::fs::write(&env_file, "# local\nexport USER='app'\nPASSWORD=\"p$1\"\n").unwrap();
+    let template = operator.dir.path().join("postgres.yaml");
+    std::fs::write(&template, POSTGRES).unwrap();
+    let kind = format!(
+        "kinds create postgres --field version=string --field replicas=int:1 --template {}",
+        template.display()
+    );
+    let secret = format!("secrets set db -n web PASSWORD=old --from-env-file {}", env_file.display());
+    for (command, want) in [
+        ("configs set app -n web mode=dev level=debug", Ok("app   2     2")),
+        ("configs unset app -n web level", Ok("app   1     3")),
+        ("configs unset app -n web level", Err("app has no key \"level\"")),
+        ("configs set app -n web", Err("give KEY=VALUE")),
+        ("configs history app -n web", Ok("  level,mode\n3")),
+        ("configs rollback app -n web", Ok("app   2     4")),
+        ("configs rollback app -n web --to 1", Ok("app   1     5")),
+        ("configs get app -n web", Ok("\"mode\": \"prod\"")),
+        (&secret, Ok("db    2     1")),
+        ("secrets get db -n web", Ok("\"PASSWORD\": \"<hidden>\"")),
+        ("-o json secrets list -n web", Ok("\"USER\": \"<hidden>\"")),
+        ("-o json secrets set db -n web PASSWORD=p$2", Ok("\"PASSWORD\": \"<hidden>\"")),
+        ("secrets rollback db -n web", Ok("db    2     3")),
+        ("secrets get db -n web --show-values", Ok("\"PASSWORD\": \"old\"")),
+        (&kind, Ok("version=string,replicas=int:1  yes")),
+        ("create postgres mydb -n web", Err("field version is required")),
+        ("create postgres mydb -n web --set version=17", Ok("replicas=1,version=17")),
+        ("update postgres mydb -n web --set replicas=2", Ok("replicas=2,version=17")),
+        ("update postgres mydb -n web --unset replicas", Ok("replicas=1,version=17")),
+        ("list postgres", Ok("postgres  mydb")),
+        ("get postgres mydb -n web", Ok("\"version\": \"17\"")),
+        ("deployments list -n web", Ok("postgres:17")),
+        (
+            "kinds update postgres --field tls=bool:false --remove-field replicas",
+            Ok("version=string,tls=bool:false  yes"),
+        ),
+        ("kinds delete postgres", Err("there are still 1 objects")),
+        ("delete postgres mydb -n web", Ok("mydb deleted")),
+        ("kinds delete postgres", Ok("postgres deleted")),
+    ] {
+        operator.check(command, want).await;
     }
 
     // An API key a third into its lifetime is replaced by the next command, and

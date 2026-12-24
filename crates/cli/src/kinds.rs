@@ -1,24 +1,32 @@
 use anyhow::Result;
 use atellar_api::v1;
 use atellar_client::Client;
-use clap::{Arg, ArgMatches, Args, Command, Subcommand};
+use clap::{Arg, ArgAction, ArgMatches, Args, Command, Subcommand};
 use connectrpc::{ConnectError, ErrorCode};
 use serde::Serialize;
 
 use crate::print::{Table, enum_name};
 use crate::{Env, until_stopped};
 
+/// What tables and JSON show of an object.
+pub trait Row: Serialize {
+    const COLUMNS: &'static [&'static str];
+
+    fn row(&self) -> Vec<String>;
+    /// Changes the JSON of the object before it is printed; `values` asks for
+    /// the values of a Secret.
+    fn json(_: &mut serde_json::Value, _values: bool) {}
+}
+
 /// One API kind as a CLI noun; [`kind!`] implements it.
-pub trait Kind: Serialize + Default + 'static {
+pub trait Kind: Row + Default + 'static {
     const NOUN: &'static str;
     const NAMESPACED: bool;
     /// The standard verbs its service has.
     const VERBS: &'static [&'static str];
-    const COLUMNS: &'static [&'static str];
     /// The kind's own commands (create, scale, ...).
     type Verb: Verb;
 
-    fn row(&self) -> Vec<String>;
     fn meta_mut(&mut self) -> &mut v1::Meta;
 
     async fn list(hub: &Client, req: v1::ListRequest) -> Result<Vec<Self>, ConnectError>;
@@ -51,7 +59,8 @@ impl Verb for std::convert::Infallible {
 }
 
 /// Declares a kind: its message, noun, own verbs, client methods and table
-/// columns. `namespaced` before the noun gives its verbs `-n`.
+/// columns. `namespaced` before the noun gives its verbs `-n`, `json` after the
+/// columns names a [`Row::json`].
 macro_rules! kind {
     (@namespaced) => { false };
     (@namespaced namespaced) => { true };
@@ -59,7 +68,20 @@ macro_rules! kind {
     ($msg:ident: $($namespaced:ident)? $noun:literal, $verb:ty, $client:ident {
         $list:ident, $watch:ident
         $(, get $get:ident)? $(, update $update:ident)? $(, delete $delete:ident)?
-    }, |$o:ident| { $($column:literal: $value:expr),* $(,)? }) => {
+    }, |$o:ident| { $($column:literal: $value:expr),* $(,)? } $(, json $json:path)?) => {
+        impl $crate::kinds::Row for ::atellar_api::v1::$msg {
+            const COLUMNS: &'static [&'static str] = &[$($column),*];
+
+            fn row(&self) -> Vec<String> {
+                let $o = self;
+                vec![$($value.to_string()),*]
+            }
+
+            $(fn json(json: &mut ::serde_json::Value, values: bool) {
+                $json(json, values);
+            })?
+        }
+
         impl $crate::kinds::Kind for ::atellar_api::v1::$msg {
             const NOUN: &'static str = $noun;
             const NAMESPACED: bool = $crate::kinds::kind!(@namespaced $($namespaced)?);
@@ -69,13 +91,7 @@ macro_rules! kind {
                 "watch",
                 $($crate::kinds::kind!(@verb "delete" $delete),)?
             ];
-            const COLUMNS: &'static [&'static str] = &[$($column),*];
             type Verb = $verb;
-
-            fn row(&self) -> Vec<String> {
-                let $o = self;
-                vec![$($value.to_string()),*]
-            }
 
             fn meta_mut(&mut self) -> &mut ::atellar_api::v1::Meta {
                 self.meta.get_or_insert_default()
@@ -157,6 +173,7 @@ nouns!(
     NetworkPolicy,
     Config,
     Secret,
+    CustomKind,
     Segment,
     Path,
     Event,
@@ -181,6 +198,8 @@ impl Namespace {
     }
 }
 
+const SHOW_VALUES: &str = "show-values";
+
 fn noun<K: Kind>() -> Command {
     let verbs = K::VERBS.iter().map(|&verb| {
         let name = Arg::new("name").value_name("NAME").required(true);
@@ -193,6 +212,12 @@ fn noun<K: Kind>() -> Command {
             _ => (format!("Delete {}", K::NOUN), name.num_args(1..)),
         };
         let cmd = Command::new(verb).arg(arg);
+        let cmd = if verb == "get" && K::NOUN == v1::Secret::NOUN {
+            let help = "print the values, those that are no text in base64 after \"base64:\"";
+            cmd.arg(Arg::new(SHOW_VALUES).long(SHOW_VALUES).action(ArgAction::SetTrue).help(help))
+        } else {
+            cmd
+        };
         let cmd = if K::NAMESPACED { Namespace::augment_args(cmd) } else { cmd };
         cmd.about(about)
     });
@@ -215,12 +240,13 @@ async fn run_verb<K: Kind>(env: &mut Env<'_>, matches: &ArgMatches) -> Result<()
         }
         "get" => {
             let req = v1::GetRequest { namespace: arg("namespace"), name: arg("name"), ..Default::default() };
-            env.print_json(&K::get(&hub, req).await?)
+            let values = args.try_get_one(SHOW_VALUES).ok().flatten().copied().unwrap_or_default();
+            env.print_json(&K::get(&hub, req).await?, values)
         }
         "watch" => {
             let req =
                 v1::WatchRequest { namespace: arg("namespace"), label_selector: arg("selector"), ..Default::default() };
-            until_stopped(watch::<K>(env, &hub, req)).await
+            until_stopped(K::watch(&hub, req, env.changes())).await
         }
         _ => {
             for name in args.get_many::<String>("name").expect("required") {
@@ -233,24 +259,25 @@ async fn run_verb<K: Kind>(env: &mut Env<'_>, matches: &ArgMatches) -> Result<()
     }
 }
 
-/// Prints the current objects, then every change.
-async fn watch<K: Kind>(env: &mut Env<'_>, hub: &Client, req: v1::WatchRequest) -> Result<()> {
-    let mut table = Table::new(&[&["EVENT"], K::COLUMNS].concat());
-    K::watch(hub, req, |event, object| {
-        if event == v1::EventType::Synced {
-            return Ok(());
+/// Reads, changes and writes an object; a write that lost a race with another
+/// writer (status updates are frequent) starts over.
+pub async fn rewrite<T>(
+    read: impl AsyncFn() -> Result<T, ConnectError>,
+    change: impl Fn(&mut T) -> Result<()>,
+    write: impl AsyncFn(T) -> Result<T, ConnectError>,
+) -> Result<T> {
+    loop {
+        let mut object = read().await?;
+        change(&mut object)?;
+        match write(object).await {
+            Err(e) if e.code == ErrorCode::Aborted => {}
+            written => return Ok(written?),
         }
-        let mut row = vec![enum_name(event.into()).to_uppercase()];
-        row.extend(object.row());
-        table.row(row);
-        Ok(table.flush(env.out)?)
-    })
-    .await
+    }
 }
 
 impl Env<'_> {
-    /// Reads, changes and writes an object; a write that lost a race with
-    /// another writer (status updates are frequent) starts over.
+    /// Reads, changes, writes and prints an object.
     pub async fn update<K: Kind>(
         &mut self,
         namespace: &str,
@@ -258,14 +285,22 @@ impl Env<'_> {
         change: impl Fn(&mut K) -> Result<()>,
     ) -> Result<()> {
         let hub = self.hub().await?;
-        loop {
-            let req = v1::GetRequest { namespace: namespace.into(), name: name.into(), ..Default::default() };
-            let mut object = K::get(&hub, req).await?;
-            change(&mut object)?;
-            match K::update(&hub, object).await {
-                Err(e) if e.code == ErrorCode::Aborted => {}
-                updated => return self.print(&[updated?]),
+        let req = v1::GetRequest { namespace: namespace.into(), name: name.into(), ..Default::default() };
+        let updated = rewrite(async || K::get(&hub, req.clone()).await, change, async |o| K::update(&hub, o).await);
+        self.print(&[updated.await?])
+    }
+
+    /// Prints every change of a watch as a row.
+    pub fn changes<R: Row>(&mut self) -> impl FnMut(v1::EventType, R) -> Result<()> {
+        let mut table = Table::new(&[&["EVENT"], R::COLUMNS].concat());
+        move |event, object| {
+            if event == v1::EventType::Synced {
+                return Ok(());
             }
+            let mut row = vec![enum_name(event.into()).to_uppercase()];
+            row.extend(object.row());
+            table.row(row);
+            Ok(table.flush(self.out)?)
         }
     }
 }

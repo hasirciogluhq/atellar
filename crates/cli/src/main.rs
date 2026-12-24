@@ -9,6 +9,7 @@ mod configs;
 mod containers;
 mod contexts;
 mod cronjobs;
+mod custom_kinds;
 mod daemonsets;
 mod deployments;
 #[cfg(target_os = "linux")]
@@ -26,6 +27,7 @@ mod manager;
 mod namespaces;
 mod network_policies;
 mod nodes;
+mod objects;
 mod print;
 mod secrets;
 mod services;
@@ -110,6 +112,8 @@ enum Command {
     Flows(flows::Flows),
     /// Show the most recent writes to the Hub
     Audit(flows::Audit),
+    #[command(flatten)]
+    Objects(objects::Command),
 }
 
 /// What every command of one invocation shares.
@@ -185,6 +189,7 @@ async fn run(args: impl IntoIterator<Item = OsString>, out: &mut dyn Write, host
         Command::Whoami => identity::whoami(env).await,
         Command::Flows(c) => c.run(env).await,
         Command::Audit(c) => c.run(env).await,
+        Command::Objects(c) => c.run(env).await,
     }
 }
 

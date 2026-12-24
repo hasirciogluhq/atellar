@@ -6,9 +6,8 @@ use std::time::SystemTime;
 use anyhow::Result;
 use atellar_api::{EnumValue, Enumeration, Timestamp, system_time, v1};
 use jiff::tz::TimeZone;
-use serde::Serialize;
 
-use crate::kinds::Kind;
+use crate::kinds::Row;
 use crate::{Env, Output};
 
 /// Left aligned columns, two spaces apart.
@@ -47,27 +46,29 @@ impl Table {
 
 impl Env<'_> {
     /// Writes objects as a table, or as JSON with `-o json`.
-    pub fn print<K: Kind>(&mut self, objects: &[K]) -> Result<()> {
+    pub fn print<R: Row>(&mut self, objects: &[R]) -> Result<()> {
         if self.output == Output::Json {
-            return objects.iter().try_for_each(|o| self.print_json(o));
+            return objects.iter().try_for_each(|o| self.print_json(o, false));
         }
-        let mut table = Table::new(K::COLUMNS);
+        let mut table = Table::new(R::COLUMNS);
         for o in objects {
             table.row(o.row());
         }
         Ok(table.flush(self.out)?)
     }
 
-    pub fn print_json(&mut self, message: &impl Serialize) -> Result<()> {
-        let mut json = serde_json::to_value(message)?;
+    /// `values` as in [`Row::json`].
+    pub fn print_json<R: Row>(&mut self, object: &R, values: bool) -> Result<()> {
+        let mut json = serde_json::to_value(object)?;
+        R::json(&mut json, values);
         sort_maps(&mut json);
         Ok(writeln!(self.out, "{json:#}")?)
     }
 }
 
 /// The JSON names of the API's map fields.
-const MAPS: [&str; 7] =
-    ["annotations", "clusterSelector", "data", "labels", "namespaceSelector", "nodeSelector", "selector"];
+const MAPS: [&str; 8] =
+    ["annotations", "clusterSelector", "data", "labels", "namespaceSelector", "nodeSelector", "selector", "values"];
 
 /// Sorts the entries of map fields, which are hash maps in the messages; other
 /// fields keep the order of the API.
