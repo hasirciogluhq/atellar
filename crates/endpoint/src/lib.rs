@@ -17,7 +17,7 @@
 #![cfg(target_os = "linux")]
 
 mod netns;
-mod rtnl;
+pub mod rtnl;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 #[cfg(test)]

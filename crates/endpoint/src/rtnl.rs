@@ -1,13 +1,14 @@
-//! rtnetlink requests in one network namespace.
+//! rtnetlink requests in one network namespace, for this crate and the
+//! backbone.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 
 use anyhow::{Context, Result, bail};
 use futures::StreamExt;
 use ipnet::IpNet;
 use nix::libc;
 use rtnetlink::{
-    Handle, LinkUnspec,
+    Handle, LinkUnspec, RouteMessageBuilder,
     packet_core::{NLM_F_DUMP, NLM_F_DUMP_INTR, NLM_F_REQUEST, NetlinkMessage, NetlinkPayload},
     packet_route::{
         AddressFamily, RouteNetlinkMessage,
@@ -186,6 +187,20 @@ impl Rtnl {
         tolerate(request.execute().await, libc::EEXIST)
     }
 
+    /// The IPv4 addresses of a link.
+    pub async fn ipv4_addresses(&self, link: u32) -> Result<Vec<Ipv4Addr>> {
+        let mut request = AddressMessage::default();
+        request.header.family = AddressFamily::Inet;
+        let addresses = self.dump(RouteNetlinkMessage::GetAddress(request)).await.context("list addresses")?;
+        Ok(addresses
+            .into_iter()
+            .filter_map(|m| if let RouteNetlinkMessage::NewAddress(a) = m { Some(a) } else { None })
+            .filter(|a| a.header.index == link)
+            .flat_map(|a| a.attributes)
+            .filter_map(|a| if let AddressAttribute::Local(IpAddr::V4(ip)) = a { Some(ip) } else { None })
+            .collect())
+    }
+
     /// Deletes an address of a single host; deleting a missing one is fine.
     pub async fn delete_address(&self, link: u32, addr: IpAddr) -> Result<()> {
         let mut message = AddressMessage::default();
@@ -210,6 +225,13 @@ impl Rtnl {
         let routes =
             routes.into_iter().filter_map(|m| if let RouteNetlinkMessage::NewRoute(r) = m { Some(r) } else { None });
         Ok(routes.filter(|r| route_table(r) == table).collect())
+    }
+
+    /// The route the host uses to reach an address.
+    pub async fn route_to(&self, addr: Ipv4Addr) -> Result<RouteMessage> {
+        let request = RouteMessageBuilder::<Ipv4Addr>::new().destination_prefix(addr, 32).build();
+        let route = Box::pin(self.0.route().get(request).execute()).next().await;
+        route.context("no answer")?.with_context(|| format!("route to {addr}"))
     }
 
     pub async fn set_route(&self, route: RouteMessage) -> Result<()> {
