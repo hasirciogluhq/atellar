@@ -17,6 +17,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use atellar_api::v1;
 use atellar_events::Subscription;
+use connectrpc::{ConnectError, ErrorCode};
 
 pub use kind::{AnyObject, Kind, Object};
 pub use memory::Memory;
@@ -36,6 +37,19 @@ pub enum Error {
     /// The storage backend failed.
     #[error(transparent)]
     Backend(#[from] anyhow::Error),
+}
+
+/// What the API answers when the store fails.
+impl From<Error> for ConnectError {
+    fn from(e: Error) -> Self {
+        let code = match e {
+            Error::NotFound => ErrorCode::NotFound,
+            Error::Exists => ErrorCode::AlreadyExists,
+            Error::Conflict => ErrorCode::Aborted,
+            Error::Backend(_) => ErrorCode::Internal,
+        };
+        ConnectError::new(code, format!("{e:#}"))
+    }
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
