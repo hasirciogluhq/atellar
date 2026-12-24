@@ -1,0 +1,58 @@
+syntax = "proto3";
+
+package atellar.v1;
+
+import "atellar/v1/meta.proto";
+
+option go_package = "github.com/hasirciogluhq/atellar/api/atellar/v1;atellarv1";
+
+enum FieldType {
+  FIELD_TYPE_UNSPECIFIED = 0;
+  FIELD_TYPE_STRING = 1;
+  FIELD_TYPE_INT = 2;
+  FIELD_TYPE_BOOL = 3;
+}
+
+message Field {
+  string name = 1;
+  // Default: string.
+  FieldType type = 2;
+  // A field without a default is required.
+  optional string default = 3;
+}
+
+// CustomKind defines a type of objects, which the ObjectService serves.
+message CustomKind {
+  Meta meta = 1;
+  repeated Field fields = 2;
+  // YAML or JSON list of the resources every object of this kind owns, each
+  // as in Resource. "{{ x }}" in a string is replaced by a field, by "name" or
+  // "namespace" of the object, or in Secrets by "random.<any name>", a
+  // generated value that never changes. The Hub keeps the resources of every
+  // object like this. Empty when an operator does it.
+  string template = 3;
+}
+
+message CreateKindRequest {
+  CustomKind kind = 1;
+  string request_id = 2;
+}
+
+message ListKindsResponse {
+  repeated CustomKind items = 1;
+}
+
+message KindEvent {
+  EventType type = 1;
+  CustomKind object = 2;
+}
+
+service KindService {
+  rpc ListKinds(ListRequest) returns (ListKindsResponse);
+  rpc GetKind(GetRequest) returns (CustomKind);
+  rpc WatchKinds(WatchRequest) returns (stream KindEvent);
+  rpc CreateKind(CreateKindRequest) returns (CustomKind);
+  rpc UpdateKind(CustomKind) returns (CustomKind);
+  // Fails while there are objects of the kind.
+  rpc DeleteKind(DeleteRequest) returns (DeleteResponse);
+}

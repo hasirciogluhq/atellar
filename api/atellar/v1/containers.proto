@@ -41,6 +41,10 @@ message ContainerSpec {
   bool host_network = 12;
   // System namespace only: all capabilities, no seccomp.
   bool privileged = 13;
+  // Role whose scopes the container has in its own namespace. It gets a
+  // short-lived credential for the Hub API, renewed in place. Whoever sets it
+  // needs these scopes too.
+  string role = 14;
 }
 
 message EnvVar {

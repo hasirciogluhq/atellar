@@ -108,6 +108,10 @@ macro_rules! kinds {
 }
 
 kinds! {
+    // Named "<kind>/<name>". First, so a namespace is deleted with its objects
+    // gone before what they own, which would otherwise be created again.
+    Objects: CustomObject, "objects", "obj", true, |o| {"kind": o.kind.clone()};
+    Kinds: CustomKind, "kinds", "kind", false, |_o| {};
     Namespaces: Namespace, "namespaces", "ns", false,
         |n| {"network_type": enum_name(n.network_type), "namespace_id": n.namespace_id.to_string()};
     Clusters: Cluster, "clusters", "cl", false, |_o| {};

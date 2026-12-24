@@ -1,0 +1,92 @@
+syntax = "proto3";
+
+package atellar.v1;
+
+import "atellar/v1/meta.proto";
+import "atellar/v1/sync.proto";
+
+option go_package = "github.com/hasirciogluhq/atellar/api/atellar/v1;atellarv1";
+
+// CustomObject is an object of a CustomKind. Deleting it deletes every object
+// whose meta.owner is "<kind>/<name>".
+message CustomObject {
+  Meta meta = 1;
+  // Name of its CustomKind.
+  string kind = 2;
+  // The values of the kind's fields; the server checks them and fills defaults.
+  map<string, string> spec = 3;
+  ObjectStatus status = 4;
+  // The random values of the template, sealed; never returned.
+  map<string, bytes> random = 5;
+}
+
+// ObjectStatus is written by the operator of the kind, or by the Hub when the
+// kind has a template.
+message ObjectStatus {
+  bool ready = 1;
+  string message = 2;
+  // Anything users of the object need, such as an address.
+  map<string, string> values = 3;
+}
+
+message ObjectRequest {
+  string kind = 1;
+  string namespace = 2;
+  string name = 3;
+}
+
+message ListObjectsRequest {
+  string kind = 1;
+  string namespace = 2;
+  string label_selector = 3;
+}
+
+message ListObjectsResponse {
+  repeated CustomObject items = 1;
+}
+
+message WatchObjectsRequest {
+  string kind = 1;
+  string namespace = 2;
+  string label_selector = 3;
+  // Also send an object as modified when something it owns changed.
+  bool owned = 4;
+}
+
+message ObjectEvent {
+  EventType type = 1;
+  CustomObject object = 2;
+}
+
+message CreateObjectRequest {
+  CustomObject object = 1;
+  string request_id = 2;
+}
+
+message UpdateObjectStatusRequest {
+  string kind = 1;
+  string namespace = 2;
+  string name = 3;
+  ObjectStatus status = 4;
+}
+
+message ApplyRequest {
+  // A workload, Service, Ingress, NetworkPolicy, Config or Secret.
+  Resource resource = 1;
+}
+
+// ObjectService serves the objects of every CustomKind.
+service ObjectService {
+  rpc ListObjects(ListObjectsRequest) returns (ListObjectsResponse);
+  rpc GetObject(ObjectRequest) returns (CustomObject);
+  rpc WatchObjects(WatchObjectsRequest) returns (stream ObjectEvent);
+  rpc CreateObject(CreateObjectRequest) returns (CustomObject);
+  // Keeps the status.
+  rpc UpdateObject(CustomObject) returns (CustomObject);
+  rpc UpdateObjectStatus(UpdateObjectStatusRequest) returns (CustomObject);
+  rpc DeleteObject(ObjectRequest) returns (DeleteResponse);
+  // Makes an owned object what the request says: creates it, changes it only
+  // where it differs, and returns the result. Refuses an object of another
+  // owner.
+  rpc Apply(ApplyRequest) returns (Resource);
+}

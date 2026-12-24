@@ -2,7 +2,10 @@ use anyhow::Context;
 use sqlx::{Connection, PgConnection};
 
 /// In the order they are applied; the names are recorded in the database.
-const MIGRATIONS: &[(&str, &str)] = &[("0001_init.sql", include_str!("../../migrations/0001_init.sql"))];
+const MIGRATIONS: &[(&str, &str)] = &[
+    ("0001_init.sql", include_str!("../../migrations/0001_init.sql")),
+    ("0002_custom_kinds.sql", include_str!("../../migrations/0002_custom_kinds.sql")),
+];
 
 /// Applies the migrations not applied yet in one transaction. The advisory lock
 /// makes replicas starting together wait for each other instead of racing. Not

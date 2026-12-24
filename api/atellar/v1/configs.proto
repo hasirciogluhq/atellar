@@ -3,12 +3,29 @@ syntax = "proto3";
 package atellar.v1;
 
 import "atellar/v1/meta.proto";
+import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/hasirciogluhq/atellar/api/atellar/v1;atellarv1";
 
 message Config {
   Meta meta = 1;
   map<string, string> data = 2;
+  // Last 10 versions of the data, newest last; written by the server.
+  repeated ConfigRevision history = 3;
+}
+
+// One version of the data.
+message ConfigRevision {
+  int64 version = 1;
+  map<string, string> data = 2;
+  google.protobuf.Timestamp create_time = 3;
+}
+
+message RollbackConfigRequest {
+  string namespace = 1;
+  string name = 2;
+  // 0 = the previous version.
+  int64 version = 3;
 }
 
 message CreateConfigRequest {
@@ -32,4 +49,6 @@ service ConfigService {
   rpc CreateConfig(CreateConfigRequest) returns (Config);
   rpc UpdateConfig(Config) returns (Config);
   rpc DeleteConfig(DeleteRequest) returns (DeleteResponse);
+  // Makes the data of an earlier version the newest version.
+  rpc RollbackConfig(RollbackConfigRequest) returns (Config);
 }

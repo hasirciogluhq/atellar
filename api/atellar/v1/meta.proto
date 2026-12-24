@@ -22,6 +22,9 @@ message Meta {
   int64 resource_version = 6;
   google.protobuf.Timestamp create_time = 7;
   google.protobuf.Timestamp update_time = 8;
+  // "<kind>/<name>" of the custom object in the same namespace this object
+  // belongs to and is deleted with. Fixed at creation.
+  string owner = 9;
 }
 
 message GetRequest {
