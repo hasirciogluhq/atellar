@@ -14,14 +14,22 @@ ARG BASE=alpine:3.22
 # The static binary, built on the target platform itself (use a builder of that architecture).
 FROM ubuntu:24.04 AS build
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    ca-certificates gcc libc6-dev make musl-tools protobuf-compiler rustup
+    ca-certificates curl gcc libc6-dev libprotobuf-dev make musl-tools protobuf-compiler rustup zstd
 WORKDIR /src
-# The toolchains and the eBPF linker change rarely, so they come before the sources.
+# The toolchains and the eBPF linker change rarely, so they come before the sources. The first use
+# of a toolchain installs what its rust-toolchain.toml names.
 COPY rust-toolchain.toml ./
-RUN rustup toolchain install && rustup target add "$(uname -m)-unknown-linux-musl"
+RUN rustc --version && rustup target add "$(uname -m)-unknown-linux-musl"
 COPY crates/datapath-ebpf/rust-toolchain.toml crates/datapath-ebpf/
-RUN cd crates/datapath-ebpf && rustup toolchain install
-RUN cargo install --root /usr/local --version 0.13.0 --locked bpf-linker
+RUN cd crates/datapath-ebpf && rustc --version
+# From source it needs the LLVM libraries of the nightly.
+RUN arch=$(uname -m) && case $arch in \
+      x86_64) sum=0e9b2b30f68898177f1cb6f0ecbfa909a82479473a49a0ef66529fd088e3e410 ;; \
+      aarch64) sum=248e25f5c6a7242b054bd8f705470abb7a5a79b2b7c07df347c5d7049b783452 ;; \
+    esac && \
+    curl -fsSLo /tmp/linker https://github.com/aya-rs/bpf-linker/releases/download/v0.13.0/bpf-linker-$arch-unknown-linux-musl.tar.zst && \
+    echo "$sum  /tmp/linker" | sha256sum -c && \
+    tar --zstd -xf /tmp/linker -C /usr/local/bin bpf-linker && rm /tmp/linker
 COPY Cargo.toml Cargo.lock LICENSE ./
 COPY api/ api/
 COPY crates/ crates/
