@@ -29,8 +29,9 @@ const RELAY_PORTS: RangeInclusive<i32> = 51900..=51999;
 const PUNCH_TIMEOUT: Duration = Duration::from_secs(30);
 const PUNCH_BACKOFF: Duration = Duration::from_secs(10 * 60);
 
-/// How old the reported health of a path that stays up gets. Every report comes
-/// back as a change of the input, so new ones each time would never settle.
+/// How old the reported health of a path that stays up gets. A new one goes to
+/// the Hub and comes back as a change of the input, so new ones with every plan
+/// would never settle.
 const REFRESH_HEALTH_AFTER: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, Default)]
@@ -102,6 +103,8 @@ pub struct Planner {
     /// The paths that relayed at the first plan and had no hole punch since. A
     /// restarted Manager keeps them for a backoff, as the last one did.
     relayed: Option<HashSet<String>>,
+    /// The paths of the last plan, which the Hub may not have yet.
+    planned: HashMap<String, v1::Path>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -170,9 +173,9 @@ impl Planner {
         let mut relays: HashMap<String, Vec<v1::RelaySession>> = HashMap::new();
         for path in &mut paths {
             let health = plan.health.get(&(path.node_a.as_str(), path.node_b.as_str())).copied().unwrap_or_default();
-            let old = plan.old.get(path.meta.name.as_str());
+            let old = self.planned.get(&path.meta.name).or(plan.old.get(path.meta.name.as_str()).copied());
             path.up = path.r#type != PathType::Unspecified && health.up;
-            let fresh = |old: &&&v1::Path| {
+            let fresh = |old: &&v1::Path| {
                 let age = input.now.duration_since(system_time(&old.last_ok));
                 old.up && age.is_ok_and(|age| age < REFRESH_HEALTH_AFTER)
             };
@@ -214,6 +217,7 @@ impl Planner {
         for sessions in relays.values_mut() {
             sessions.sort_by_key(|s| s.port);
         }
+        self.planned = paths.iter().map(|p| (p.meta.name.clone(), p.clone())).collect();
         Output { segments, paths, peers, relays }
     }
 
@@ -1075,5 +1079,16 @@ mod tests {
             assert_eq!((got.up, got.rtt_micros, got.last_ok), want, "{name}");
             assert_eq!(got.r#override, case.paths[0].r#override, "{name}");
         }
+
+        // Plans settle although the Hub is behind.
+        let (mut case, mut planner) = (Case::aws(), Planner::default());
+        case.input.pairs.clear();
+        case.pair("c1-w1", "c1-w2");
+        let mut last_ok = |at| {
+            case.input.now = T0 + Duration::from_secs(at);
+            case.health("c1-w1", "c1-w2", true, at);
+            system_time(&case.plan_with(&mut planner).paths[0].last_ok).duration_since(T0).unwrap().as_secs()
+        };
+        assert_eq!([0, 29, 30, 59, 60].map(&mut last_ok), [0, 0, 30, 30, 60]);
     }
 }
