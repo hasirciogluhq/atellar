@@ -33,6 +33,7 @@ url = "2"
 [target.'cfg(target_os = "linux")'.dependencies]
 atellar-datapath.workspace = true
 atellar-dns.workspace = true
+atellar-ingress.workspace = true
 atellar-stream.workspace = true
 
 [dev-dependencies]

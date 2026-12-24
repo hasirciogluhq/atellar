@@ -12,31 +12,35 @@ publish.workspace = true
 anyhow.workspace = true
 arc-swap.workspace = true
 atellar-api.workspace = true
-atellar-auth.workspace = true
 atellar-origin.workspace = true
 atellar-pki.workspace = true
 atellar-stream.workspace = true
-base64.workspace = true
 bytes.workspace = true
-futures.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "http2", "native-tokio", "tls12"] }
 hyper-util.workspace = true
 instant-acme.workspace = true
-ipnet.workspace = true
-nix.workspace = true
-prometheus-client.workspace = true
+percent-encoding = "2"
 rand.workspace = true
 rcgen.workspace = true
 rustls.workspace = true
-serde_json.workspace = true
 socket2.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 x509-parser.workspace = true
+
+[dev-dependencies]
+atellar-auth.workspace = true
+atellar-pki = { workspace = true, features = ["testing"] }
+axum.workspace = true
+connectrpc.workspace = true
+futures.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

@@ -1,7 +1,9 @@
-use anyhow::{Result, bail};
+use anyhow::Result;
+use atellar_ingress::{AcmeConfig, Config};
+use atellar_stream::Workload;
 use clap::{Args, Subcommand};
 
-use crate::init_logging;
+use crate::run_role;
 
 #[derive(Subcommand)]
 pub enum Command {
@@ -19,7 +21,6 @@ ATELLAR_BACKBONE_IP environment of the system DaemonSet's containers.")]
 type Pem = Vec<u8>;
 
 #[derive(Args)]
-#[expect(dead_code, reason = "read by the edge proxy, which `run` does not start yet")]
 pub struct Flags {
     /// HTTP listen address: ACME HTTP-01 and redirects
     #[arg(long, env = "ATELLAR_INGRESS_HTTP", default_value = ":80")]
@@ -40,13 +41,9 @@ pub struct Flags {
 
 impl Command {
     pub async fn run(self) -> Result<()> {
-        let Command::Run(flags) = self;
-        init_logging();
-        run(flags).await
+        let Command::Run(Flags { http, https, acme_directory, acme_email, acme_ca }) = self;
+        let acme = AcmeConfig { directory: acme_directory, email: acme_email, ca_pem: acme_ca };
+        let config = Config { http, https, acme, workload: Workload::from_env()? };
+        run_role(|shutdown| atellar_ingress::run(config, shutdown)).await
     }
-}
-
-/// The call into the ingress crate, which is still empty.
-async fn run(_: Flags) -> Result<()> {
-    bail!("this build does not contain the edge proxy yet")
 }
