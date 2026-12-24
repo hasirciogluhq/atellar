@@ -120,14 +120,19 @@ public ports; everything public goes through ingress.
 ```bash
 atellar ingresses create web -n shop --host shop.example.com --service web --service-port 80
 atellar ingresses create db -n shop --protocol tcp --port 5432 --service db --service-port 5432 --proxy-protocol
+atellar ingresses create site -n shop --host a.com --host '*.a.com' --tls-secret cert \
+  --path /api=api:8080,timeout=300 --path /=web:80
 ```
 
 - HTTP Ingresses serve HTTPS by host and path prefix and redirect HTTP to HTTPS. Point the host's
   DNS at your ingress nodes; certificates come from ACME (Let's Encrypt by default; HTTP-01 and
   TLS-ALPN-01), one order per host across all ingress nodes, stored as Secrets in `atellar-system`.
   `atellar ingresses get` shows when the certificate is ready.
-- TCP Ingresses open a public port on every ingress node, optionally with a PROXY protocol v2
+- TCP Ingresses open public ports on every ingress node, optionally with a PROXY protocol v2
   header. UDP is not supported.
+- One Ingress can have several hosts and several paths or ports, each with its own Service. The
+  longest path prefix wins, and an exact host wins over a wildcard. Two Ingresses may share a host
+  if their paths differ and its certificate comes from the same place.
 - To route public traffic with your own proxy, run it as a container and put a TCP Ingress in
   front of its Service: ingress only carries the bytes, and the proxy reaches every Service and
   container of its namespace by name.
@@ -136,6 +141,50 @@ atellar ingresses create db -n shop --protocol tcp --port 5432 --service db --se
   `<backbone ip>:7473`, which connects to the container through its VRF.
 - ACME settings are Hub flags (`--acme-directory`, `--acme-email`, `--acme-ca`) and reach the
   ingress DaemonSet automatically.
+
+### Certificates
+
+`--tls-secret NAME` takes the certificate from a Secret of the Ingress's namespace with the keys
+`tls.crt` (the chain) and `tls.key`. Wildcard hosts (`*.a.com`, one label) need one. A changed Secret
+is used for new connections within seconds; while it is broken or missing, running ingress nodes keep
+the last good certificate, and the status of the Ingress says what is wrong. Only the ingress gets
+these values.
+
+`--tls-passthrough` forwards TLS connections unopened to one Service, chosen by server name (SNI). The
+Service brings the certificate, and options that need to see requests are refused.
+
+### Options
+
+| Option | Works with | |
+|--------|------------|---|
+| `--no-https-redirect` | HTTP | serve plain HTTP too |
+| `--strip-prefix` | HTTP | the Service does not see the matched path prefix; it gets it as `X-Forwarded-Prefix` |
+| `--request-header`, `--response-header` `NAME=VALUE`, `--remove-request-header`, `--remove-response-header` | HTTP | change headers |
+| `--backend-protocol h2c` | HTTP | HTTP/2 without TLS to the Service, for gRPC with streams and trailers |
+| `--backend-protocol https` | HTTP | TLS to the Service, verified as `<service>.<namespace>` with `--backend-ca CONFIG` (key `ca.crt`), or unverified with `--backend-skip-verify` |
+| `--rate-limit 100/s` | HTTP | per client address (IPv6: per /64) and ingress node; more gets 429 |
+| `--max-body 10Mi` | HTTP | larger request bodies get 413 |
+| `--sticky` | HTTP | a cookie keeps a client on its container while that is ready |
+| `--access-log` | HTTP | one structured log line per request, without the query string |
+| `--allow-cidr 192.0.2.0/24` | all | other clients get 403, or a closed connection for TCP and passthrough |
+| `--timeout 30` | all | HTTP: seconds until the response starts. TCP and passthrough: seconds without data |
+| `--class NAME` | all | see below |
+
+Limits by client address use the address of the connection, so a proxy in front of the ingress
+counts as one client.
+
+### Classes
+
+The built-in ingress serves Ingresses without a class or with class `atellar`. Any other class is left
+to your own controller, which reads its Ingresses from the API; the Hub still validates them, but
+orders no certificates, and hosts and ports only conflict within a class.
+
+### Metrics
+
+Every ingress node serves Prometheus metrics on `http://<backbone ip>:7475/metrics`, which is not a
+public address: `atellar_ingress_requests_total` by status, the histogram
+`atellar_ingress_request_duration_seconds` and `atellar_ingress_open_connections`, each labeled with
+the Ingress as `namespace/name`.
 
 ## NetworkPolicy
 
@@ -171,4 +220,5 @@ Agents record flows and drops (with a reason) in eBPF and send them through the 
 | UDP 51900-51999 | relay nodes | nodes whose pair is relayed |
 | TCP 80, 443 and every TCP Ingress port | ingress nodes | clients |
 
-UDP 7472 (encapsulation) and TCP 7473 (origin tunnels) only run over the backbone.
+UDP 7472 (encapsulation), TCP 7473 (origin tunnels) and TCP 7475 (ingress metrics) only run over the
+backbone.

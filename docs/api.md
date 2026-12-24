@@ -31,6 +31,10 @@ Each kind has `List<Kinds>`, `Get<Kind>`, `Watch<Kinds>`, `Create<Kind>`, `Updat
   `label_selector` (`k=v,k2=v2`).
 - A `Watch` is a server stream: one `ADDED` event per existing object, one `SYNCED`, then `ADDED`,
   `MODIFIED` and `DELETED` as things change. Watches work over all three protocols.
+- An `Ingress` with one route sets `path` or `port` with `service` and `service_port`; one with several
+  sets `rules` instead, and `hosts` instead of `host`. Options that contradict each other fail with
+  `INVALID_ARGUMENT` and a message that names them. To run your own ingress controller, give Ingresses a
+  `class` and watch them; the built-in ingress ignores them.
 
 ## Authentication and authorization
 

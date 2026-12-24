@@ -78,6 +78,24 @@ Kind-specific: `containers --failure-policy reschedule|stay`; `deployments --rep
 `--max-surge`, `--max-unavailable`; `jobs` and `cronjobs --completions`, `--parallelism`,
 `--backoff-limit`; `cronjobs --schedule "*/5 * * * *"`, `--concurrency allow|forbid|replace`.
 
+## Ingress flags
+
+`ingresses create` publishes Services; [networking.md](networking.md#ingress) explains the options.
+
+| Flag | |
+|------|---|
+| `--protocol http\|tcp` | default `http` |
+| `--host HOST` | HTTP host name, or `*.DOMAIN` with `--tls-secret` or `--tls-passthrough`; repeatable |
+| `--path PATH[=SERVICE:PORT[,timeout=SECONDS]]` | HTTP path prefix (default `/`); repeatable |
+| `--port PORT[=SERVICE:PORT[,timeout=SECONDS]]` | public TCP port; repeatable |
+| `--service`, `--service-port` | the Service of paths and ports that name none |
+| `--timeout`, `--proxy-protocol` | idle timeout in seconds; PROXY protocol v2 header (TCP) |
+| `--tls-secret`, `--tls-passthrough`, `--no-https-redirect` | certificate and TLS |
+| `--strip-prefix`, `--request-header NAME=VALUE`, `--remove-request-header NAME`, `--response-header NAME=VALUE`, `--remove-response-header NAME` | changes to requests and responses; the header flags are repeatable |
+| `--backend-protocol http1\|h2c\|https`, `--backend-ca CONFIG`, `--backend-skip-verify` | connection to the Service |
+| `--allow-cidr CIDR`, `--rate-limit N/s\|m\|h`, `--max-body 10Mi` | limits |
+| `--sticky`, `--access-log`, `--class NAME` | |
+
 ## Examples
 
 ```bash
@@ -86,6 +104,7 @@ atellar deployments create api -n shop --image ghcr.io/acme/api:1.4 --replicas 3
   --env-secret DB_PASSWORD=db/password --readiness-probe http:8000/healthz --cluster-selector region=eu
 atellar deployments set-image api -n shop ghcr.io/acme/api:1.5
 atellar deployments rollback api -n shop
+atellar ingresses create web -n shop --host a.com --path /api=api:8080 --path /=web:80 --tls-secret cert
 atellar cronjobs create report -n shop --image ghcr.io/acme/report:1 --schedule "0 3 * * *"
 atellar containers logs <CONTAINER> -n shop -f
 atellar flows -n shop --watch
