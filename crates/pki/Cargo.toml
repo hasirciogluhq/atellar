@@ -8,21 +8,33 @@ license-file.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Throwaway CAs for the tests of other crates.
+testing = []
+
 [dependencies]
-atellar-api.workspace = true
 anyhow.workspace = true
-base64.workspace = true
+arc-swap.workspace = true
+axum.workspace = true
 connectrpc.workspace = true
 hex.workspace = true
 http.workspace = true
+hyper-rustls = { version = "0.27", default-features = false, features = ["http2", "tls12"] }
+hyper-util.workspace = true
+pem = "4"
+rand.workspace = true
 rcgen.workspace = true
-rustls.workspace = true
-rustls-pki-types.workspace = true
+rustls = { workspace = true, features = ["aws_lc_rs", "prefer-post-quantum"] }
 sha2.workspace = true
-thiserror.workspace = true
+time.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
 x509-parser.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true
