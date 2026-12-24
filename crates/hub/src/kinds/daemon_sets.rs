@@ -32,6 +32,10 @@ impl Api for v1::DaemonSet {
         hub.forget_daemon_set_status(|key| key.starts_with(&prefix)).await?;
         Ok(())
     }
+
+    fn spec(&self) -> Option<&v1::ContainerSpec> {
+        Some(&self.template.spec)
+    }
 }
 
 fn changeable(daemon_set: &v1::DaemonSet) -> Result<(), ConnectError> {

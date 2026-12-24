@@ -3,9 +3,11 @@
 //! secret key (4 bytes), the length of the sealed data key (1 byte), the sealed
 //! data key and the sealed value; both start with their nonce.
 
+use std::collections::HashMap;
+
 use anyhow::{Context, Result, anyhow, ensure};
 use atellar_api::v1;
-use atellar_store::ListOptions;
+use atellar_store::{ListOptions, Object};
 use aws_lc_rs::aead::{AES_256_GCM, Aad, NONCE_LEN, Nonce, RandomizedNonceKey};
 use sha2::{Digest, Sha256};
 
@@ -112,19 +114,35 @@ impl Hub {
                 }
             }
         }
-        for secret in self.table::<v1::Secret>().list(&ListOptions::default()).await? {
+        self.reencrypt_values(|s: &mut v1::Secret| {
+            let history = s.history.iter_mut().flat_map(|r| r.data.values_mut());
+            s.data.values_mut().chain(history).collect()
+        })
+        .await?;
+        self.reencrypt_values(|o: &mut v1::CustomObject| o.random.values_mut().collect()).await
+    }
+
+    async fn reencrypt_values<T: Object>(&self, values: fn(&mut T) -> Vec<&mut Vec<u8>>) -> Result<()> {
+        for object in self.table::<T>().list(&ListOptions::default()).await? {
             let mut result = Ok(());
-            let changed = self.change(&secret.meta, |s: &mut v1::Secret| {
+            let changed = self.change(object.meta(), |o: &mut T| {
                 let mut changed = false;
-                for (key, value) in s.data.iter_mut().filter(|(_, v)| !self.crypt.is_current(v)) {
-                    match self.crypt.open(value) {
-                        Ok(plain) => *value = self.crypt.seal(&plain),
-                        Err(e) => {
-                            let meta = &secret.meta;
-                            result = Err(e.context(format!("secret {}/{} key {key}", meta.namespace, meta.name)));
-                            return false;
-                        }
-                    }
+                // Equal values stay equal, so that no version seems changed.
+                let mut resealed = HashMap::new();
+                for value in values(o).into_iter().filter(|v| !self.crypt.is_current(v)) {
+                    let new = match resealed.get(value) {
+                        Some(new) => Vec::clone(new),
+                        None => match self.crypt.open(value) {
+                            Ok(plain) => self.crypt.seal(&plain),
+                            Err(e) => {
+                                let meta = object.meta();
+                                let kind = T::KIND.table();
+                                result = Err(e.context(format!("{kind} {}/{}", meta.namespace, meta.name)));
+                                return false;
+                            }
+                        },
+                    };
+                    resealed.insert(std::mem::replace(value, new.clone()), new);
                     changed = true;
                 }
                 changed

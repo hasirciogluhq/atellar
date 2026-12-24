@@ -1,14 +1,15 @@
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use atellar_api::v1::{self, SubjectType};
 use atellar_api::{enum_name, system_time};
-use atellar_auth::{Action, Authenticator, Principal, Verb, allows, principal};
-use atellar_store::{Error, ListOptions};
+use atellar_auth::{ADMIN_SCOPES, Action, Authenticator, Principal, Verb, allows, covers, principal};
+use atellar_store::{AnyObject, Error, Kind, ListOptions, matches};
 use connectrpc::{ConnectError, RequestContext};
 
 use crate::Hub;
+use crate::api::Api;
 
 /// What a caller may do in each namespace.
 pub(crate) struct Access {
@@ -18,6 +19,16 @@ pub(crate) struct Access {
 }
 
 impl Access {
+    /// What the Hub itself may do.
+    pub fn system() -> Self {
+        Self::everywhere("hub", ADMIN_SCOPES)
+    }
+
+    fn everywhere(name: &str, scopes: &[&str]) -> Self {
+        let scopes = scopes.iter().map(|s| (*s).to_owned()).collect();
+        Self { name: name.to_owned(), grants: vec![(String::new(), scopes)] }
+    }
+
     pub fn allows(&self, table: &str, verb: Verb, namespace: &str) -> bool {
         self.in_namespace(namespace).any(|scopes| allows(scopes, Action::Kind(table, verb)))
     }
@@ -28,6 +39,18 @@ impl Access {
             return Ok(());
         }
         Err(ConnectError::permission_denied(format!("{} may not {} {table}", self.name, verb.as_str())))
+    }
+
+    /// Denies unless every scope of `role` is granted, too.
+    pub fn check_covers(&self, role: &v1::Role, namespace: &str) -> Result<(), ConnectError> {
+        let held: Vec<_> = self.in_namespace(namespace).flatten().collect();
+        match role.scopes.iter().find(|scope| !covers(&held, scope)) {
+            None => Ok(()),
+            Some(scope) => Err(ConnectError::permission_denied(format!(
+                "{} may not hand out role {}: it grants {scope}",
+                self.name, role.meta.name
+            ))),
+        }
     }
 
     /// The scopes granted in every namespace.
@@ -48,8 +71,11 @@ impl Hub {
     pub(crate) async fn access(&self, caller: &Principal) -> Result<Access, ConnectError> {
         let name = caller.name.clone();
         if let Some(scopes) = caller.scopes {
-            let scopes = scopes.iter().map(|s| (*s).to_owned()).collect();
-            return Ok(Access { name, grants: vec![(String::new(), scopes)] });
+            return Ok(Access::everywhere(&name, scopes));
+        }
+        if caller.ty == SubjectType::Workload {
+            let grants = self.workload_grant(&name, &caller.cluster).await?.into_iter().collect();
+            return Ok(Access { name, grants });
         }
         let of_caller =
             ListOptions::field("subject_type", enum_name(caller.ty.into())).and_field("subject", caller.name.as_str());
@@ -60,6 +86,45 @@ impl Hub {
             }
         }
         Ok(Access { name, grants })
+    }
+
+    /// What the workload `<namespace>/<kind>/<name>` may do: the scopes of its
+    /// role in its namespace, while it exists and runs on the cluster whose
+    /// key signed its token.
+    async fn workload_grant(&self, name: &str, cluster: &str) -> Result<Option<(String, Vec<String>)>, Error> {
+        let mut parts = name.splitn(3, '/');
+        let (Some(namespace), Some(kind), Some(name)) = (parts.next(), parts.next(), parts.next()) else {
+            return Ok(None);
+        };
+        let kind = match kind {
+            "container" => Kind::Containers,
+            "deployment" => Kind::Deployments,
+            "daemonset" => Kind::DaemonSets,
+            "job" => Kind::Jobs,
+            "cronjob" => Kind::CronJobs,
+            _ => return Ok(None),
+        };
+        let workload = match self.store.get(kind, namespace, name).await {
+            Err(Error::NotFound) => return Ok(None),
+            workload => workload?,
+        };
+        let (here, spec) = match &workload {
+            // Managers report the ones of other workloads.
+            AnyObject::Containers(c) => (c.owner.is_empty() && c.status.cluster == cluster, c.spec()),
+            AnyObject::Deployments(d) => (d.status.cluster == cluster, d.spec()),
+            AnyObject::DaemonSets(d) => {
+                let cluster = self.table::<v1::Cluster>().find("", cluster).await?;
+                (cluster.is_some_and(|c| matches(&d.placement.cluster_selector, &c.meta.labels)), d.spec())
+            }
+            AnyObject::Jobs(j) => (j.owner.is_empty() && j.status.cluster == cluster, j.spec()),
+            AnyObject::CronJobs(c) => (c.status.cluster == cluster, c.spec()),
+            _ => return Ok(None),
+        };
+        let Some(role) = spec.filter(|spec| here && !spec.role.is_empty()).map(|spec| &spec.role) else {
+            return Ok(None);
+        };
+        let role = self.table::<v1::Role>().find("", role).await?;
+        Ok(role.map(|role| (namespace.to_owned(), role.scopes.clone())))
     }
 
     /// Checks one action of the caller of a request.
@@ -89,9 +154,8 @@ impl Authenticator for Hub {
                 expires: None,
             });
         }
-        // Node and workload tokens are only accepted by Managers.
         if atellar_auth::is_signed(credential) {
-            return Err(Invalid);
+            return self.authenticate_workload(credential).await;
         }
         let key = self.table::<v1::ApiKey>().get("", &atellar_auth::hash(credential)).await.map_err(unknown)?;
         let expires = system_time(&key.expire_time);
@@ -117,6 +181,31 @@ impl Authenticator for Hub {
             scopes,
             key_hash: Some(key.meta.name.clone()),
             expires: Some(expires),
+        })
+    }
+}
+
+impl Hub {
+    /// Accepts the tokens of users' containers. Those of nodes and system
+    /// workloads are only for Managers.
+    async fn authenticate_workload(&self, token: &str) -> Result<Principal, atellar_auth::Error> {
+        use atellar_auth::Error::Invalid;
+
+        let cluster = atellar_auth::claimed_cluster(token).ok_or(Invalid)?;
+        // Every cluster has a key.
+        self.table::<v1::Cluster>().get("", &cluster).await.map_err(unknown)?;
+        let key = self.cluster_key(&cluster).await.map_err(|e| atellar_auth::Error::Backend(e.into()))?;
+        let claims = atellar_auth::verify(&key, token, SystemTime::now())?;
+        if claims.ty != SubjectType::Workload as i32 || !claims.name.contains('/') || claims.cluster != cluster {
+            return Err(Invalid);
+        }
+        Ok(Principal {
+            ty: SubjectType::Workload,
+            name: claims.name,
+            cluster,
+            scopes: None,
+            key_hash: None,
+            expires: Some(UNIX_EPOCH + Duration::from_secs(claims.expires.max(0) as u64)),
         })
     }
 }

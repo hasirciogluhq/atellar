@@ -17,10 +17,12 @@ mod join;
 mod kinds;
 mod logs;
 mod managers;
+mod owners;
 mod peers;
 mod placement;
 mod reports;
 mod seed;
+mod template;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 #[cfg(test)]
@@ -164,7 +166,7 @@ impl Hub {
         let feeds = self.clone().keep_feeds(self.store.subscribe());
         let hub = self.clone();
         let _background = AbortOnDropHandle::new(tokio::spawn(async move {
-            tokio::join!(feeds, hub.keep_announced(), hub.prune_events(), hub.keep_certificate());
+            tokio::join!(feeds, hub.keep_announced(), hub.prune_events(), hub.keep_certificate(), hub.keep_owned());
         }));
         let router = axum::Router::new().fallback_service(service);
         atellar_pki::serve(listener, router, &self.key_pair, self.shutdown.clone()).await?;

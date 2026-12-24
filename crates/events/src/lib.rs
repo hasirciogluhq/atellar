@@ -1,9 +1,13 @@
 //! In-process event bus. Every state change is published here and fanned out
-//! to open watches and sync streams.
+//! to open watches and sync streams. [`Queue`] turns events into work.
+
+mod queue;
 
 use std::sync::Mutex;
 
 use tokio::sync::mpsc;
+
+pub use queue::Queue;
 
 /// Per-subscriber queue length. A subscriber that falls this far behind is
 /// dropped; its client reconnects and gets a fresh snapshot.

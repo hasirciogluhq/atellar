@@ -29,6 +29,10 @@ impl Api for v1::Deployment {
         record(self);
         Ok(())
     }
+
+    fn spec(&self) -> Option<&v1::ContainerSpec> {
+        Some(&self.template.spec)
+    }
 }
 
 fn validate(d: &mut v1::Deployment) -> Result<(), ConnectError> {
@@ -91,27 +95,25 @@ api! { DeploymentService for Deployment {
         ) -> ServiceResult<v1::Deployment> {
             let req = request.to_owned_message();
             self.write(&ctx, (req.namespace.clone(), req.name.clone()), |hub, caller| async move {
-                hub.access(&caller).await?.check("deployments", Verb::Write, &req.namespace)?;
-                let mut found = false;
+                let access = hub.access(&caller).await?;
+                access.check("deployments", Verb::Write, &req.namespace)?;
                 let deployments = hub.table::<v1::Deployment>();
-                let rolled_back = deployments.mutate(&req.namespace, &req.name, |d| {
-                    let target = match (req.revision, d.history.as_slice()) {
-                        (0, [.., previous, _]) => previous.revision,
-                        (revision, _) => revision,
-                    };
-                    let template = d.history.iter().find(|r| r.revision == target).map(|r| r.template.clone());
-                    found = template.is_some();
-                    if let Some(template) = template {
-                        d.template = template;
-                        record(d);
-                    }
-                    found
-                });
-                let rolled_back = rolled_back.await?;
-                if !found {
+                let old = deployments.get(&req.namespace, &req.name).await?;
+                let target = match (req.revision, old.history.as_slice()) {
+                    (0, [.., previous, _]) => previous.revision,
+                    (revision, _) => revision,
+                };
+                let Some(revision) = old.history.iter().find(|r| r.revision == target) else {
                     return Err(ConnectError::not_found("no such revision"));
-                }
-                Ok(std::sync::Arc::unwrap_or_clone(rolled_back))
+                };
+                let template = revision.template.clone();
+                hub.check_role(&access, &req.namespace, &template.spec.role).await?;
+                let rolled_back = deployments.mutate(&req.namespace, &req.name, |d| {
+                    d.template.clone_from(&template);
+                    record(d);
+                    true
+                });
+                Ok(std::sync::Arc::unwrap_or_clone(rolled_back.await?))
             })
             .await
         }

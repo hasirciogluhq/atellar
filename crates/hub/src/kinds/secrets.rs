@@ -1,23 +1,37 @@
 use atellar_api::v1;
 use connectrpc::ConnectError;
 
+use super::configs::versions;
 use crate::Hub;
 use crate::api::{Api, api};
+
+versions!(Secret, SecretRevision);
 
 /// Sealed before they reach the store and opened for readers, who need the
 /// secrets:read scope.
 impl Api for v1::Secret {
     async fn prepare(&mut self, hub: &Hub) -> Result<(), ConnectError> {
         hub.crypt.seal_secret(self);
+        record(self, None);
         Ok(())
     }
 
-    async fn update(&mut self, _: &Self, hub: &Hub) -> Result<(), ConnectError> {
-        self.prepare(hub).await
+    /// Values that stay the same keep their sealed form, which is different
+    /// every time.
+    async fn update(&mut self, old: &Self, hub: &Hub) -> Result<(), ConnectError> {
+        for (key, value) in &mut self.data {
+            *value = match old.data.get(key) {
+                Some(sealed) if hub.crypt.open(sealed).is_ok_and(|plain| plain == *value) => sealed.clone(),
+                _ => hub.crypt.seal(value),
+            };
+        }
+        record(self, Some(old));
+        Ok(())
     }
 
     fn view(&mut self, hub: &Hub) {
         hub.crypt.open_secret(self);
+        self.history.iter_mut().flat_map(|r| r.data.values_mut()).for_each(Vec::clear);
     }
 }
 
@@ -28,4 +42,14 @@ api! { SecretService for Secret {
     create: create_secret(CreateSecretRequest.secret),
     update: update_secret,
     delete: delete_secret,
+    other: {
+        async fn rollback_secret(
+            &self,
+            ctx: connectrpc::RequestContext,
+            request: connectrpc::ServiceRequest<'_, v1::RollbackSecretRequest>,
+        ) -> connectrpc::ServiceResult<v1::Secret> {
+            let req = request.to_owned_message();
+            rollback(self, &ctx, (req.namespace, req.name, req.version)).await
+        }
+    }
 } }

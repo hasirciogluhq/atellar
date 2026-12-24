@@ -5,6 +5,7 @@ mod clusters;
 mod configs;
 mod containers;
 mod cron_jobs;
+mod custom_kinds;
 mod daemon_sets;
 mod deployments;
 mod events;
@@ -14,6 +15,7 @@ mod join_tokens;
 mod namespaces;
 mod network_policies;
 mod nodes;
+mod objects;
 mod role_bindings;
 mod roles;
 mod secrets;
@@ -26,6 +28,7 @@ use connectrpc::{ConnectError, Router};
 
 use crate::Hub;
 
+pub(crate) use custom_kinds::fill;
 pub(crate) use namespaces::prefixes;
 
 /// Refuses a change of something the Hub itself maintains.
@@ -58,9 +61,11 @@ pub(crate) fn router(hub: std::sync::Arc<Hub>) -> Router {
         IngressServiceExt,
         JobServiceExt,
         JoinTokenServiceExt,
+        KindServiceExt,
         NamespaceServiceExt,
         NetworkPolicyServiceExt,
         NodeServiceExt,
+        ObjectServiceExt,
         PathServiceExt,
         RoleBindingServiceExt,
         RoleServiceExt,

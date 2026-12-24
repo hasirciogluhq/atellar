@@ -18,6 +18,10 @@ impl Api for v1::CronJob {
         self.status.clone_from(&old.status);
         validate(self)
     }
+
+    fn spec(&self) -> Option<&v1::ContainerSpec> {
+        Some(&self.job.template.spec)
+    }
 }
 
 fn validate(cron_job: &mut v1::CronJob) -> Result<(), ConnectError> {

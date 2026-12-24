@@ -25,7 +25,16 @@ const PAUSE_PER_REBUILD: u32 = 4;
 const RETRY_LOAD: Duration = Duration::from_secs(1);
 
 /// Kinds that never change what a Manager needs.
-const QUIET: [Kind; 6] = [Kind::Events, Kind::ApiKeys, Kind::JoinTokens, Kind::Users, Kind::Roles, Kind::RoleBindings];
+const QUIET: [Kind; 8] = [
+    Kind::Events,
+    Kind::ApiKeys,
+    Kind::JoinTokens,
+    Kind::Users,
+    Kind::Roles,
+    Kind::RoleBindings,
+    Kind::Kinds,
+    Kind::Objects,
+];
 
 /// Who gets a resource.
 enum Audience<'a> {
@@ -101,7 +110,11 @@ impl Objects {
                     AnyObject::Secrets(secret) => {
                         let mut secret = Arc::unwrap_or_clone(secret);
                         crypt.open_secret(&mut secret);
+                        secret.history.clear();
                         resource(secret)
+                    }
+                    AnyObject::Configs(config) => {
+                        resource(v1::Config { history: Vec::new(), ..Arc::unwrap_or_clone(config) })
                     }
                     $(AnyObject::$kind(o) => resource(Arc::unwrap_or_clone(o)),)*
                     _ => return false,
@@ -119,7 +132,6 @@ impl Objects {
             Services,
             Ingresses,
             NetworkPolicies,
-            Configs,
             IpBlocks,
             Segments,
             Paths

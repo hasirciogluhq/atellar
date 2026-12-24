@@ -23,6 +23,10 @@ impl Api for v1::Job {
         *self = Self { meta: self.meta.take().into(), ..old.clone() };
         Ok(())
     }
+
+    fn spec(&self) -> Option<&v1::ContainerSpec> {
+        Some(&self.spec.template.spec)
+    }
 }
 
 pub(super) fn validate_job_spec(namespace: &str, spec: &mut v1::JobSpec) -> Result<(), ConnectError> {

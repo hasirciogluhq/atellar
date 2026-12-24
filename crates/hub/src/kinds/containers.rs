@@ -1,11 +1,12 @@
 use atellar_api::v1::{self, ContainerPhase, FailurePolicy, RestartPolicy};
 use atellar_auth::SYSTEM_NAMESPACE;
 use connectrpc::{ConnectError, RequestContext, ServiceRequest, ServiceResult, ServiceStream};
+use v1::__buffa::oneof::env_var;
 use v1::__buffa::oneof::mount::Source;
 use v1::__buffa::oneof::probe::Handler;
 
 use crate::Hub;
-use crate::api::{Api, api};
+use crate::api::{Api, api, valid_name};
 
 impl Api for v1::Container {
     async fn prepare(&mut self, hub: &Hub) -> Result<(), ConnectError> {
@@ -45,6 +46,10 @@ impl Api for v1::Container {
         }
         Ok(())
     }
+
+    fn spec(&self) -> Option<&v1::ContainerSpec> {
+        Some(&self.spec)
+    }
 }
 
 /// Checks a container spec and fills its defaults. Host access is only allowed
@@ -57,6 +62,18 @@ pub(super) fn validate_spec(namespace: &str, spec: &mut v1::ContainerSpec) -> Re
     let system = namespace == SYSTEM_NAMESPACE;
     if (spec.host_network || spec.privileged) && !system {
         return invalid(format!("host network and privileged containers are only allowed in {SYSTEM_NAMESPACE}"));
+    }
+    let env = spec.env.iter().filter_map(|e| match e.source.as_ref()? {
+        env_var::Source::Config(r) | env_var::Source::Secret(r) => Some(&r.name),
+        env_var::Source::Value(_) => None,
+    });
+    let mounted = spec.mounts.iter().filter_map(|m| match m.source.as_ref()? {
+        Source::Config(r) | Source::Secret(r) => Some(&r.name),
+        Source::HostPath(_) => None,
+    });
+    // Other names are not in the API: the Manager uses them for credentials.
+    if let Some(Err(e)) = env.chain(mounted).map(|name| valid_name(name)).find(Result::is_err) {
+        return invalid(format!("Config or Secret: {e}"));
     }
     for mount in &spec.mounts {
         if !mount.path.starts_with('/') {
