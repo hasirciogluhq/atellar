@@ -1,0 +1,12 @@
+#!/bin/bash
+# Runs a test binary as root in a fresh VM with Linux 5.10, the oldest kernel Atellar supports; a
+# runner for `cargo test`. $VM is the directory of build.sh.
+set -euo pipefail
+binary=$1
+shift
+# IDE, because Ubuntu's virtio disk driver is a module. The kernel passes what follows -- to init.
+timeout 20m qemu-system-x86_64 -accel kvm -accel tcg -cpu max -smp 4 -m 4096 -nic none -nographic -no-reboot \
+  -snapshot -drive "file=$VM/disk,format=raw" -drive "file=$binary,format=raw" \
+  -kernel "$VM/vmlinuz" -append "console=ttyS0 root=/dev/sda rw init=/init panic=-1 quiet -- $*" </dev/null |
+  tee "$VM/console"
+grep -q '^exit status 0' "$VM/console"

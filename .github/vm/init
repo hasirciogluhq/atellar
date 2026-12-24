@@ -1,0 +1,25 @@
+#!/bin/bash
+# Init of the test VM: runs the test binary on the second disk with this script's arguments,
+# reports its exit status to run.sh on the console, and powers off.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+# The kernel has mounted /dev.
+mkdir -p /dev/pts /dev/shm
+mount -t devpts devpts /dev/pts
+for dir in /dev/shm /run /tmp; do mount -t tmpfs tmpfs $dir; done
+mount -t cgroup2 cgroup2 /sys/fs/cgroup
+mount -t bpf bpf /sys/fs/bpf
+ln -s /proc/self/fd /dev/fd
+ln -s /proc/self/fd/0 /dev/stdin
+ip link set lo up
+
+containerd >/run/containerd.log 2>&1 &
+until ctr version >/dev/null 2>&1; do sleep 0.1; done
+ctr -n atellar images import /busybox.tar >/dev/null
+
+install -m 755 /dev/sdb /run/test
+/run/test "$@"
+echo "exit status $?"
+echo o >/proc/sysrq-trigger
+sleep 60

@@ -1,0 +1,31 @@
+name: Rust build environment
+description: The pinned toolchains, protoc and the eBPF linker, as in the build stage of the Dockerfile, and a cache
+
+runs:
+  using: composite
+  steps:
+    - name: Install packages (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends libprotobuf-dev musl-tools protobuf-compiler zstd
+        sudo scripts/bpf-linker.sh
+
+    - name: Install packages (macOS)
+      if: runner.os == 'macOS'
+      shell: bash
+      run: brew install protobuf
+
+    # The toolchains that the rust-toolchain.toml files name.
+    - name: Install Rust
+      shell: bash
+      run: |
+        rustup toolchain install
+        if [ "$RUNNER_OS" = Linux ]; then cd crates/datapath-ebpf && rustup toolchain install; fi
+
+    # One cache per job. Pull requests read those of the default branch and write none.
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        cache-bin: false
+        save-if: ${{ github.ref == 'refs/heads/development' }}

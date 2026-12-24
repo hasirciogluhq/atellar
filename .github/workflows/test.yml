@@ -2,90 +2,197 @@ name: Test
 
 on:
   push:
-    branches:
-      - development
-      - main
-      - master
-    tags:
-      - "v*"
+    branches: [development]
   pull_request:
+  # The release workflow tests what it publishes, and publishes the packages built here.
+  workflow_call:
+    inputs:
+      ref:
+        description: The commit to test
+        type: string
+        required: true
 
 concurrency:
-  group: test-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: test-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: eBPF programs
+        working-directory: crates/datapath-ebpf
+        run: |
+          cargo fmt --check
+          cargo clippy --release --locked --target bpfel-unknown-none -Z build-std=core -- -D warnings
+      - name: Shell scripts and workflows
+        run: |
+          shellcheck scripts/*.sh scripts/release/*.sh .github/vm/*.sh .github/vm/init
+          go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+
+  # Known vulnerabilities, licences, banned crates and sources (deny.toml).
+  dependencies:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        with:
+          tool: cargo-deny
+      - run: cargo deny --locked check
+      - run: cargo deny --locked --config ../../deny.toml check
+        working-directory: crates/datapath-ebpf
+
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     services:
       postgres:
-        image: postgres:16
+        image: postgres:17-alpine
         env:
-          POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: atellar_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-retries 30
     env:
-      ATELLAR_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/atellar_test?sslmode=disable
+      ATELLAR_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - *checkout
+      - uses: ./.github/actions/rust
+      - run: cargo test --workspace --locked --no-fail-fast
 
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-          cache-dependency-path: go.sum
-
-      - name: Format
-        run: test -z "$(gofmt -l api client cmd internal)"
-
-      - name: Vet
-        run: go vet ./... && GOOS=darwin go vet ./...
-
-      - name: Test
-        run: go test ./... -count=1
-
-      - name: Vulnerabilities
-        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
-
-      - name: Check install scripts
-        run: bash -n scripts/release/install.sh && bash -n scripts/release/uninstall.sh
-
-  # Generated Go code is committed; regenerating must not change it. The eBPF
-  # objects are left out: their bytes depend on the clang version.
-  generated:
-    runs-on: ubuntu-latest
+  # Every crate with tests that are ignored because they need root, on the runner's kernel and on
+  # the oldest supported one.
+  privileged:
+    name: privileged (kernel ${{ matrix.kernel }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        kernel: [runner, "5.10"]
+    env:
+      VM: ${{ github.workspace }}/target/vm
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-          cache-dependency-path: go.sum
-
-      - name: Setup buf
-        uses: bufbuild/buf-action@v1
-        with:
-          setup_only: true
-
-      - name: Regenerate
+      - *checkout
+      - uses: ./.github/actions/rust
+      - &modules
+        name: Load kernel modules
         run: |
-          buf generate
-          go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate
+          sudo modprobe -a vrf wireguard dummy || {
+            sudo apt-get install -y "linux-modules-extra-$(uname -r)"
+            sudo modprobe -a vrf wireguard dummy
+          }
+      # The runtime tests kill and start containerd, so it must not be a service.
+      - name: Start containerd
+        if: matrix.kernel == 'runner'
+        run: |
+          docker pull -q busybox:1.37
+          docker save busybox:1.37 -o "$RUNNER_TEMP/busybox.tar"
+          sudo systemctl stop docker.socket docker containerd
+          sudo sh -c 'setsid containerd >/tmp/containerd.log 2>&1 </dev/null &'
+          until sudo ctr version >/dev/null 2>&1; do sleep 0.1; done
+          sudo ctr -n atellar images import "$RUNNER_TEMP/busybox.tar"
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=sudo -E" >>"$GITHUB_ENV"
+      - name: Build the virtual machine
+        if: matrix.kernel == '5.10'
+        run: |
+          sudo apt-get install -y --no-install-recommends qemu-system-x86
+          sudo chmod 666 /dev/kvm
+          .github/vm/build.sh
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=$PWD/.github/vm/run.sh" >>"$GITHUB_ENV"
+      - name: Test
+        run: |
+          mapfile -t packages < <(grep -rl 'ignore = "needs root"' crates --include='*.rs' |
+            cut -d/ -f2 | sort -u | sed 's/^/--package=atellar-/')
+          cargo test --locked --tests --no-fail-fast "${packages[@]}" -- --ignored --test-threads=1
 
-      - name: Diff
-        run: git diff --exit-code
+  # The whole topology of crates/e2e in containers.
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - uses: ./.github/actions/rust
+      - *modules
+      - run: cargo build --locked --package atellar-cli --package atellar-e2e
+      # Otherwise Docker's firewall drops what the NATed workers send to their NAT.
+      - run: sudo sysctl -e -w net.bridge.bridge-nf-call-iptables=0 net.bridge.bridge-nf-call-ip6tables=0
+      - run: target/debug/atellar-e2e local up --binary target/debug/atellar
+      - run: target/debug/atellar-e2e local test
+      - name: Collect logs
+        if: failure()
+        run: |
+          mkdir logs
+          docker ps -a >logs/containers.txt
+          sudo sh -c 'dmesg >logs/dmesg.txt'
+          for name in $(docker ps -a --filter label=atellar-e2e --format '{{.Names}}'); do
+            docker logs "$name" >"logs/$name.log" 2>&1
+            docker cp "$name:/var/log" "logs/$name" || true
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: e2e-logs
+          path: logs
+
+  # The operator commands.
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - uses: ./.github/actions/rust
+      - run: cargo clippy --locked --package atellar-cli --all-targets -- -D warnings
+      - run: cargo test --locked --package atellar-cli
+
+  # The release packages, each built on its own platform.
+  package:
+    name: package (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            targets: x86_64-unknown-linux-musl
+          - os: ubuntu-24.04-arm
+            targets: aarch64-unknown-linux-musl
+          - os: macos-15
+            targets: aarch64-apple-darwin x86_64-apple-darwin
+    steps:
+      - *checkout
+      - uses: ./.github/actions/rust
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        with:
+          tool: cargo-auditable
+      - name: Build
+        run: for target in ${{ matrix.targets }}; do scripts/release/package.sh "$target"; done
+      - name: Install
+        run: |
+          mkdir installed
+          tar -xzf dist/atellar_*_"$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')".tar.gz -C installed --strip-components 1
+          sudo installed/install.sh
+          atellar version
+          sudo installed/uninstall.sh --yes
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.os }}
+          path: dist/*.*
+          if-no-files-found: error

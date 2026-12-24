@@ -1,65 +1,47 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build a universal linux release tarball (amd64 + arm64).
-# Usage: ./scripts/release/package.sh v0.1.0
+# Builds the release binary of one target on a machine of its operating system and packs it with
+# the install scripts:
+#
+#   scripts/release/package.sh x86_64-unknown-linux-musl
+#
+# dist/ receives atellar_<version>_<os>_<arch>.tar.gz and this version's install.sh and
+# uninstall.sh. Needs cargo-auditable, which records the dependencies in the binary, so that
+# scanners find them there; for the other tools see the build stage of the Dockerfile.
 
-VERSION="${1:-}"
-[[ -n "${VERSION}" ]] || { echo "usage: $0 <version> (e.g. v0.1.0)" >&2; exit 1; }
+target="${1:?usage: $0 <target triple>}"
+cd "$(dirname "$0")/../.."
 
-VERSION_TAG="${VERSION#v}"
-REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-SCRIPT_DIR="${REPO_ROOT}/scripts/release"
-PKG_NAME="atellar_${VERSION_TAG}_linux"
-DIST="${REPO_ROOT}/dist/${PKG_NAME}"
-ASSETS_DIR="${REPO_ROOT}/dist/release-assets"
+case "${target}" in
+  *-linux-musl) os=linux ;;
+  *-apple-darwin) os=darwin ;;
+  *) echo "error: unsupported target: ${target}" >&2; exit 1 ;;
+esac
+case "${target}" in
+  x86_64-*) arch=amd64 ;;
+  aarch64-*) arch=arm64 ;;
+  *) echo "error: unsupported target: ${target}" >&2; exit 1 ;;
+esac
 
-PLATFORMS=(
-  "linux amd64"
-  "linux arm64"
-)
+# The version of the workspace, which the binary reports too.
+version="$(cargo pkgid --package atellar-cli)"
+version="${version##*[@#]}"
 
-bake_release_script() {
-  local src="$1"
-  local dst="$2"
-  sed "s/^RELEASE_VERSION=\"\"$/RELEASE_VERSION=\"${VERSION_TAG}\"/" "${src}" >"${dst}"
-  chmod +x "${dst}"
-}
+rustup target add "${target}"
+cargo auditable build --release --locked --package atellar-cli --target "${target}"
 
-rm -rf "${DIST}" "${ASSETS_DIR}"
-mkdir -p "${DIST}" "${ASSETS_DIR}"
-
-build_binaries() {
-  local goos="$1"
-  local goarch="$2"
-  local out_dir="${DIST}/${goarch}/bin"
-
-  mkdir -p "${out_dir}"
-  echo "building ${goos}/${goarch}..."
-  (
-    cd "${REPO_ROOT}"
-    export GOOS="${goos}" GOARCH="${goarch}" CGO_ENABLED=0
-    go build -trimpath \
-      -ldflags="-s -w -X github.com/hasirciogluhq/atellar/internal/version.Version=${VERSION}" \
-      -o "${out_dir}/atellar" ./cmd/atellar
-  )
-}
-
-for entry in "${PLATFORMS[@]}"; do
-  read -r goos goarch <<<"${entry}"
-  build_binaries "${goos}" "${goarch}"
+name="atellar_${version}_${os}_${arch}"
+package="dist/${name}"
+rm -rf "${package}"
+mkdir -p "${package}"
+cp "${CARGO_TARGET_DIR:-target}/${target}/release/atellar" LICENSE "${package}/"
+for script in install.sh uninstall.sh; do
+  sed "s/^RELEASE_VERSION=\"\"$/RELEASE_VERSION=\"${version}\"/" "scripts/release/${script}" >"dist/${script}"
+  chmod 755 "dist/${script}"
+  cp "dist/${script}" "${package}/"
 done
-
-bake_release_script "${SCRIPT_DIR}/install.sh" "${DIST}/install.sh"
-bake_release_script "${SCRIPT_DIR}/uninstall.sh" "${DIST}/uninstall.sh"
-cp "${DIST}/install.sh" "${ASSETS_DIR}/install.sh"
-cp "${DIST}/uninstall.sh" "${ASSETS_DIR}/uninstall.sh"
-echo "${VERSION}" >"${DIST}/VERSION"
-
-OUT="${REPO_ROOT}/dist/${PKG_NAME}.tar.gz"
-tar -czf "${OUT}" -C "${REPO_ROOT}/dist" "${PKG_NAME}"
-
-echo "created ${OUT}"
-echo "  amd64: ${DIST}/amd64/bin/"
-echo "  arm64: ${DIST}/arm64/bin/"
-echo "  release assets: ${ASSETS_DIR}/"
+# Without macOS metadata files.
+COPYFILE_DISABLE=1 tar -czf "${package}.tar.gz" -C dist "${name}"
+rm -rf "${package}"
+echo "created ${package}.tar.gz"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Set at release build time by package.sh (empty in repo).
+# Set by package.sh; empty in the repository.
 RELEASE_VERSION=""
 
 # Removes every Atellar role from this machine: the atellar-hub,
@@ -109,12 +109,14 @@ else
   warn "ip (iproute2) not found: on a node, atl-* links, routing rules and tables are left in place (reboot clears them)"
 fi
 
-# On kernels without TCX the decapsulation program is a clsact filter named
-# atellar on the ingress of trusted underlay interfaces.
+# On kernels without TCX the decapsulation program is a clsact filter on the
+# ingress of trusted underlay interfaces, named after the program (atellar up
+# to version 1).
 if have tc; then
   for dev in /sys/class/net/*; do
     dev="${dev##*/}"
-    if tc filter show dev "${dev}" ingress 2>/dev/null | grep -q atellar; then
+    if tc filter show dev "${dev}" ingress 2>/dev/null |
+      grep -Eqw 'atellar|from_underlay|from_wireguard'; then
       tc filter del dev "${dev}" ingress pref 1 2>/dev/null || true
     fi
   done

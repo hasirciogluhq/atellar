@@ -1,0 +1,18 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directories: [/, /crates/datapath-ebpf]
+    schedule: { interval: weekly }
+    commit-message: { prefix: "chore(deps)" }
+    # Compatible updates in one pull request; every major version gets its own.
+    groups:
+      compatible:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directories: [/, /.github/actions/*]
+    schedule: { interval: weekly }
+    commit-message: { prefix: "ci(deps)" }
+    groups:
+      actions:
+        patterns: ["*"]
