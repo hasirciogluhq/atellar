@@ -44,7 +44,7 @@ pub struct CertificateRequest {
 impl Ca {
     /// Creates a self-signed CA and returns it with its private key as PEM.
     pub fn create(now: SystemTime) -> Result<(Self, String)> {
-        let key = rcgen::KeyPair::generate()?;
+        let key = generate_key()?;
         let mut params = params([(DnType::CommonName, "atellar-ca")], now, CA_VALIDITY);
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         params.key_usages =
@@ -104,15 +104,19 @@ impl Ca {
 
     /// Issues a certificate with a new key.
     pub fn issue(&self, id: &Identity, now: SystemTime) -> Result<Issued> {
-        let key = rcgen::KeyPair::generate()?;
+        let key = generate_key()?;
         Ok(Issued { cert_pem: self.sign(&key, id, now)?, key_pem: key.serialize_pem() })
     }
+}
+
+fn generate_key() -> Result<rcgen::KeyPair, rcgen::Error> {
+    rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
 }
 
 /// A CSR with a new key. It names no subject: the CA signs the identity it
 /// knows the requester by.
 pub fn certificate_request() -> Result<CertificateRequest> {
-    let key = rcgen::KeyPair::generate()?;
+    let key = generate_key()?;
     let mut params = CertificateParams::default();
     params.distinguished_name = DistinguishedName::new();
     Ok(CertificateRequest { csr_pem: params.serialize_request(&key)?.pem()?, key_pem: key.serialize_pem() })
@@ -156,6 +160,7 @@ mod tests {
     use rustls::client::danger::ServerCertVerifier;
     use rustls::pki_types::{ServerName, UnixTime};
     use rustls::server::WebPkiClientVerifier;
+    use x509_parser::public_key::PublicKey;
 
     use super::*;
     use crate::tls::provider;
@@ -209,6 +214,8 @@ mod tests {
             assert_eq!(cert.subject().to_string(), subject);
             assert_eq!(cert.is_ca(), is_ca);
             assert!(cert.key_usage().unwrap().unwrap().value.digital_signature());
+            let PublicKey::EC(key) = cert.public_key().parsed().unwrap() else { panic!("not an EC key") };
+            assert_eq!(key.key_size(), 256);
             let (from, to) = (cert.validity().not_before.timestamp(), cert.validity().not_after.timestamp());
             assert_eq!((to - from) as u64, (validity + CLOCK_SKEW).as_secs());
         }
