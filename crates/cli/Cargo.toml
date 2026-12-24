@@ -13,6 +13,7 @@ anyhow.workspace = true
 atellar-api.workspace = true
 atellar-auth.workspace = true
 atellar-client.workspace = true
+atellar-host.workspace = true
 atellar-pki.workspace = true
 base64.workspace = true
 buffa.workspace = true
@@ -29,6 +30,7 @@ tracing-subscriber.workspace = true
 url = "2"
 
 [dev-dependencies]
+atellar-host = { workspace = true, features = ["testing"] }
 atellar-pki = { workspace = true, features = ["testing"] }
 axum.workspace = true
 futures.workspace = true

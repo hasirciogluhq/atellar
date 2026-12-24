@@ -2,7 +2,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
 use super::*;
-use crate::host::testing::Machine;
+use atellar_host::testing::Machine;
 
 /// Every command accepts its flags as given on no command line but its
 /// required arguments, so no flag lacks the default `adapt` gives it.

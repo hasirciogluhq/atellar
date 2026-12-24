@@ -1,9 +1,9 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use atellar_api::v1::SubjectType;
+use aws_lc_rs::{digest, hmac};
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD as BASE64;
-use ring::{digest, hmac};
 use serde::{Deserialize, Serialize};
 
 use crate::Error;

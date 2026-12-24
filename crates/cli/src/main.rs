@@ -14,7 +14,6 @@ mod deployments;
 #[cfg(target_os = "linux")]
 mod dns;
 mod flows;
-mod host;
 mod hub;
 mod identity;
 #[cfg(target_os = "linux")]
@@ -44,7 +43,7 @@ use clap::error::ErrorKind;
 use clap::{ArgAction, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use tokio::signal::unix::{SignalKind, signal};
 
-use crate::host::Host;
+use atellar_host::Host;
 
 /// The version of this build, written like its release tag.
 const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));

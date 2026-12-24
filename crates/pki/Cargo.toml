@@ -24,7 +24,7 @@ hyper-util.workspace = true
 pem = "4"
 rand.workspace = true
 rcgen.workspace = true
-rustls = { workspace = true, features = ["aws_lc_rs", "prefer-post-quantum"] }
+rustls = { workspace = true, features = ["prefer-post-quantum"] }
 sha2.workspace = true
 time.workspace = true
 tokio.workspace = true

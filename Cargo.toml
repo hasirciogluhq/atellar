@@ -45,6 +45,7 @@ atellar-topology = { path = "crates/topology" }
 aes-gcm = "0.10"
 anyhow = "1"
 arc-swap = "1"
+aws-lc-rs = "1"
 async-trait = "0.1"
 axum = "0.8"
 aya = "0.16"
@@ -54,7 +55,6 @@ buffa = { version = "0.9", features = ["json"] }
 buffa-types = { version = "0.9", features = ["json"] }
 bytes = "1"
 clap = { version = "4", features = ["derive", "env"] }
-comfy-table = "7"
 connectrpc = { version = "0.10", features = ["client", "server", "axum", "tls"] }
 connectrpc-build = "0.10"
 containerd-client = "0.9"
@@ -66,10 +66,8 @@ http = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["full"] }
 hyper-util = { version = "0.1", features = ["full"] }
-instant-acme = { version = "0.8", default-features = false, features = ["ring", "hyper-rustls"] }
+instant-acme = { version = "0.8", default-features = false, features = ["aws-lc-rs", "hyper-rustls"] }
 ipnet = "2"
-netlink-packet-core = "0.8"
-netlink-packet-netfilter = "0.4"
 netlink-packet-wireguard = "0.5"
 netlink-sys = { version = "0.8", features = ["tokio_socket"] }
 nix = { version = "0.31", features = ["fs", "mount", "net", "sched", "signal", "socket", "user", "time", "process", "ioctl"] }
@@ -78,20 +76,20 @@ prometheus-client = "0.26"
 prost = "0.14"
 prost-types = "0.14"
 rand = "0.9"
-rcgen = { version = "0.14", default-features = false, features = ["pem", "ring", "x509-parser"] }
+rcgen = { version = "0.14", default-features = false, features = ["pem", "aws_lc_rs", "x509-parser"] }
 rtnetlink = "0.24"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
 rustls-pki-types = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 socket2 = { version = "0.6", features = ["all"] }
-sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring", "migrate", "macros", "json", "time"] }
+sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-aws-lc-rs-native-roots", "json", "time"] }
 tempfile = "3"
 thiserror = "2"
 time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
 tokio = { version = "1", features = ["full"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tokio-stream = { version = "0.1", features = ["sync", "net"] }
 tokio-util = { version = "0.7", features = ["rt", "io", "compat"] }
 tonic = "0.14"

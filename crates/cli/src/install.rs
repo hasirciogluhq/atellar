@@ -2,8 +2,8 @@
 
 use std::path::Path;
 
-use crate::host::Service;
 use anyhow::{Context, Result};
+use atellar_host::Service;
 use clap::parser::ValueSource;
 use clap::{ArgMatches, Args, Command, FromArgMatches};
 use url::Url;

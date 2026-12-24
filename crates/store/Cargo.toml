@@ -18,7 +18,7 @@ rand.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 # Trusts the system's root certificates, which private databases are added to.
-sqlx = { workspace = true, features = ["tls-rustls-ring-native-roots"] }
+sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

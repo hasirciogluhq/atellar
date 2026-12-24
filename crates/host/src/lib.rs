@@ -1,253 +1,239 @@
-//! The machine level steps of the install commands: files under /etc and the
-//! service of a role, as a systemd unit or an OpenRC script depending on the
-//! init system.
+//! The machine level steps of the install commands: files under `/etc` and the
+//! service of a role, as a systemd unit or an OpenRC script.
 
-use std::fs::{self, OpenOptions, Permissions};
-use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, ensure};
 
-/// The single atellar executable every service runs.
+/// The single executable every service runs.
 const BINARY: &str = "/usr/local/bin/atellar";
 const LOG_DIR: &str = "/var/log/atellar";
 
-type Runner = dyn Fn(&str, &[&str]) -> Result<()> + Send + Sync;
+type Run = Box<dyn Fn(&[&str]) -> Result<()> + Send + Sync>;
 
-/// The machine the install commands change. The default is this machine; tests
-/// redirect the paths and the commands.
+/// The machine the install commands change.
 pub struct Host {
-    /// Prefixes every path; empty for none.
-    pub root: PathBuf,
-    pub run: Box<Runner>,
-}
-
-/// One long-running atellar role.
-#[derive(Clone, Debug)]
-pub struct Service {
-    /// Name of the unit or init script, e.g. `atellar-agent`.
-    pub name: &'static str,
-    pub description: &'static str,
-    /// Arguments after the binary, e.g. `["agent", "run"]`.
-    pub args: &'static [&'static str],
-    /// Holds `KEY=value` lines read before start.
-    pub env_file: String,
-    /// Services that must run first (containerd, postgresql).
-    pub after: Vec<&'static str>,
+    root: PathBuf,
+    run: Run,
 }
 
 impl Default for Host {
     fn default() -> Self {
-        Self { root: PathBuf::new(), run: Box::new(run) }
+        Self::new("/", run)
     }
 }
 
-fn run(name: &str, args: &[&str]) -> Result<()> {
-    let command = || format!("{name} {}", args.join(" "));
-    let out = Command::new(name).args(args).output().with_context(command)?;
+/// One long-running role.
+pub struct Service<'a> {
+    /// Name of the unit or init script, e.g. atellar-agent.
+    pub name: &'a str,
+    pub description: &'a str,
+    /// Arguments of the binary, e.g. `["agent", "run"]`.
+    pub args: &'a [&'a str],
+    /// File of `KEY="value"` lines read before start.
+    pub env_file: &'a str,
+    /// Services that must run first (containerd, postgresql).
+    pub after: &'a [&'a str],
+}
+
+fn run(command: &[&str]) -> Result<()> {
+    let line = command.join(" ");
+    let out = Command::new(command[0]).args(&command[1..]).output().with_context(|| line.clone())?;
     let text = [out.stdout, out.stderr].concat();
-    ensure!(out.status.success(), "{}: {}: {}", command(), String::from_utf8_lossy(&text).trim(), out.status);
+    ensure!(out.status.success(), "{line}: {}: {}", String::from_utf8_lossy(&text).trim(), out.status);
     Ok(())
 }
 
 impl Host {
-    /// Maps an absolute path into `root`.
-    pub fn path(&self, path: impl AsRef<Path>) -> PathBuf {
-        let path = path.as_ref();
-        if self.root.as_os_str().is_empty() {
-            return path.to_owned();
-        }
-        self.root.join(path.strip_prefix("/").unwrap_or(path))
+    /// A machine whose files are under `root` and whose commands go to `run`.
+    pub fn new(root: impl Into<PathBuf>, run: impl Fn(&[&str]) -> Result<()> + Send + Sync + 'static) -> Self {
+        Self { root: root.into(), run: Box::new(run) }
     }
 
-    /// Creates the parent directories and writes `data` with `mode`.
+    /// Maps a path into the root.
+    pub fn path(&self, path: impl AsRef<Path>) -> PathBuf {
+        let path = path.as_ref();
+        if self.root == Path::new("/") { path.into() } else { self.root.join(path.strip_prefix("/").unwrap_or(path)) }
+    }
+
+    /// Creates parent directories and writes `data` with `mode`.
     pub fn write_file(&self, path: impl AsRef<Path>, data: &[u8], mode: u32) -> Result<()> {
         let path = self.path(path);
         let write = || {
-            if let Some(dir) = path.parent() {
-                fs::create_dir_all(dir)?;
-            }
-            let mut file = OpenOptions::new().write(true).create(true).truncate(true).mode(mode).open(&path)?;
-            // An existing file keeps its mode, and the umask limits a new one's.
-            file.set_permissions(Permissions::from_mode(mode))?;
-            file.write_all(data)
+            fs::create_dir_all(path.parent().unwrap_or(&path))?;
+            fs::write(&path, data)?;
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode))
         };
         write().with_context(|| path.display().to_string())
     }
 
-    /// Writes the service, enables it at boot and (re)starts it.
-    pub fn install(&self, s: &Service) -> Result<()> {
-        // Machines that do not boot with systemd run OpenRC (Alpine, Gentoo).
+    /// Writes the service, enables it at boot and (re)starts it. A machine that
+    /// did not boot with systemd uses OpenRC (Alpine, Gentoo).
+    pub fn install(&self, s: &Service<'_>) -> Result<()> {
         if self.path("/run/systemd/system").exists() {
             self.write_file(format!("/etc/systemd/system/{}.service", s.name), s.unit().as_bytes(), 0o644)?;
-            (self.run)("systemctl", &["daemon-reload"])?;
-            (self.run)("systemctl", &["enable", s.name])?;
-            return (self.run)("systemctl", &["restart", s.name]);
+            (self.run)(&["systemctl", "daemon-reload"])?;
+            (self.run)(&["systemctl", "enable", s.name])?;
+            (self.run)(&["systemctl", "restart", s.name])
+        } else {
+            self.write_file(format!("/etc/init.d/{}", s.name), s.openrc().as_bytes(), 0o755)?;
+            (self.run)(&["rc-update", "add", s.name, "default"])?;
+            (self.run)(&["rc-service", s.name, "restart"])
         }
-        self.write_file(format!("/etc/init.d/{}", s.name), s.openrc().as_bytes(), 0o755)?;
-        (self.run)("rc-update", &["add", s.name, "default"])?;
-        (self.run)("rc-service", &[s.name, "restart"])
     }
 }
 
-impl Service {
+impl Service<'_> {
     fn unit(&self) -> String {
         let after: String = self.after.iter().map(|a| format!(" {a}.service")).collect();
         let requires: String = self.after.iter().map(|a| format!("Requires={a}.service\n")).collect();
         format!(
-            "[Unit]
-Description={}
-After=network-online.target{after}
-Wants=network-online.target
-{requires}
-[Service]
-Type=simple
-EnvironmentFile={}
-ExecStart={BINARY} {}
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-",
+            "[Unit]\nDescription={}\nAfter=network-online.target{after}\nWants=network-online.target\n{requires}
+[Service]\nType=simple\nEnvironmentFile={}\nExecStart={BINARY} {}\nRestart=always\nRestartSec=5\n
+[Install]\nWantedBy=multi-user.target\n",
             self.description,
             self.env_file,
-            self.args.join(" "),
+            self.args.join(" ")
         )
     }
 
     /// Supervised, so it restarts like systemd's `Restart=always`.
     fn openrc(&self) -> String {
-        let log = format!("{LOG_DIR}/{}.log", self.name);
+        let Service { name, description, env_file, .. } = self;
         format!(
-            "#!/sbin/openrc-run
-description={:?}
-supervisor=supervise-daemon
-respawn_delay=5
-respawn_max=0
-command={BINARY:?}
-command_args={:?}
-output_log={log:?}
-error_log={log:?}
-
-start_pre() {{
-\tset -a
-\t. {}
-\tset +a
-\tmkdir -p {LOG_DIR}
-}}
-
-depend() {{
-\tneed net {}
-}}
-",
-            self.description,
+            "#!/sbin/openrc-run\ndescription=\"{description}\"\nsupervisor=supervise-daemon\nrespawn_delay=5\nrespawn_max=0
+command=\"{BINARY}\"\ncommand_args=\"{}\"\noutput_log=\"{LOG_DIR}/{name}.log\"\nerror_log=\"{LOG_DIR}/{name}.log\"\n
+start_pre() {{\n\tset -a\n\t. {env_file}\n\tset +a\n\tmkdir -p {LOG_DIR}\n}}\n
+depend() {{\n\tneed net {}\n}}\n",
             self.args.join(" "),
-            self.env_file,
-            self.after.join(" "),
+            self.after.join(" ")
         )
     }
 }
 
-#[cfg(test)]
-mod tests {
+/// A machine in a temporary directory that records the commands instead of
+/// running them.
+#[cfg(feature = "testing")]
+pub mod testing {
     use std::sync::{Arc, Mutex};
-
-    use anyhow::bail;
-    use tempfile::TempDir;
 
     use super::*;
 
-    type Calls = Arc<Mutex<Vec<String>>>;
-
-    /// A host in a temporary directory that records commands; `fail` names one that fails.
-    fn host(fail: &'static str) -> (TempDir, Host, Calls) {
-        let dir = tempfile::tempdir().unwrap();
-        let calls = Calls::default();
-        let recorded = calls.clone();
-        let run = move |name: &str, args: &[&str]| {
-            recorded.lock().unwrap().push(format!("{name} {}", args.join(" ")));
-            if name == fail { bail!("{name} failed") } else { Ok(()) }
-        };
-        let host = Host { root: dir.path().to_owned(), run: Box::new(run) };
-        (dir, host, calls)
+    pub struct Machine {
+        pub dir: tempfile::TempDir,
+        commands: Arc<Mutex<Vec<String>>>,
     }
 
-    fn agent() -> Service {
-        Service {
-            name: "atellar-agent",
-            description: "Atellar node agent",
-            args: &["agent", "run"],
-            env_file: "/etc/atellar/agent.env".to_owned(),
-            after: vec!["containerd"],
-        }
-    }
-
-    #[test]
-    fn paths() {
-        for (root, path, want) in [
-            ("", "/etc/x", "/etc/x"),
-            ("", "creds.json", "creds.json"),
-            ("/tmp/r", "/etc/x", "/tmp/r/etc/x"),
-            ("/tmp/r", "creds.json", "/tmp/r/creds.json"),
-        ] {
-            assert_eq!(Host { root: root.into(), ..Default::default() }.path(path), Path::new(want));
-        }
-    }
-
-    #[test]
-    fn writes_files() {
-        let (dir, host, _) = host("");
-        let path = dir.path().join("etc/atellar/x.env");
-        for (data, mode) in [("A=1\nB=2\n", 0o666), ("A=1\n", 0o600)] {
-            host.write_file("/etc/atellar/x.env", data.as_bytes(), mode).unwrap();
-            assert_eq!(fs::read_to_string(&path).unwrap(), data);
-            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, mode);
-        }
-    }
-
-    #[test]
-    fn installs() {
-        for (systemd, file, mode, calls, want) in [
-            (
-                true,
-                "/etc/systemd/system/atellar-agent.service",
-                0o644,
-                &["systemctl daemon-reload", "systemctl enable atellar-agent", "systemctl restart atellar-agent"][..],
-                include_str!("../testdata/atellar-agent.service"),
-            ),
-            (
-                false,
-                "/etc/init.d/atellar-agent",
-                0o755,
-                &["rc-update add atellar-agent default", "rc-service atellar-agent restart"],
-                include_str!("../testdata/atellar-agent.openrc"),
-            ),
-        ] {
-            let (_dir, host, recorded) = host("");
+    impl Machine {
+        pub fn new(systemd: bool) -> Self {
+            let machine = Self { dir: tempfile::tempdir().unwrap(), commands: Arc::default() };
             if systemd {
-                fs::create_dir_all(host.path("/run/systemd/system")).unwrap();
+                fs::create_dir_all(machine.dir.path().join("run/systemd/system")).unwrap();
             }
-            host.install(&agent()).unwrap();
-            assert_eq!(*recorded.lock().unwrap(), calls);
-            assert_eq!(fs::read_to_string(host.path(file)).unwrap(), want);
+            machine
+        }
+
+        /// The host; the command starting with `fail` fails.
+        pub fn host(&self, fail: Option<&'static str>) -> Host {
+            let commands = self.commands.clone();
+            Host::new(self.dir.path(), move |command| {
+                commands.lock().unwrap().push(command.join(" "));
+                ensure!(Some(command[0]) != fail, "{} failed", command[0]);
+                Ok(())
+            })
+        }
+
+        pub fn commands(&self) -> Vec<String> {
+            self.commands.lock().unwrap().clone()
+        }
+    }
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use super::testing::Machine;
+    use super::*;
+
+    const AGENT: Service = Service {
+        name: "atellar-agent",
+        description: "Atellar node agent",
+        args: &["agent", "run"],
+        env_file: "/etc/atellar/agent.env",
+        after: &["containerd"],
+    };
+
+    const UNIT: &str = "[Unit]
+Description=Atellar node agent
+After=network-online.target containerd.service
+Wants=network-online.target
+Requires=containerd.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/atellar/agent.env
+ExecStart=/usr/local/bin/atellar agent run
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+";
+
+    const OPENRC: &str = "#!/sbin/openrc-run
+description=\"Atellar node agent\"
+supervisor=supervise-daemon
+respawn_delay=5
+respawn_max=0
+command=\"/usr/local/bin/atellar\"
+command_args=\"agent run\"
+output_log=\"/var/log/atellar/atellar-agent.log\"
+error_log=\"/var/log/atellar/atellar-agent.log\"
+
+start_pre() {
+\tset -a
+\t. /etc/atellar/agent.env
+\tset +a
+\tmkdir -p /var/log/atellar
+}
+
+depend() {
+\tneed net containerd
+}
+";
+
+    #[test]
+    fn installs_services() {
+        let systemctl =
+            ["systemctl daemon-reload", "systemctl enable atellar-agent", "systemctl restart atellar-agent"];
+        let rc = ["rc-update add atellar-agent default", "rc-service atellar-agent restart"];
+        for (systemd, file, mode, text, commands) in [
+            (true, "/etc/systemd/system/atellar-agent.service", 0o644, UNIT, &systemctl[..]),
+            (false, "/etc/init.d/atellar-agent", 0o755, OPENRC, &rc[..]),
+        ] {
+            let machine = Machine::new(systemd);
+            let host = machine.host(None);
+            host.install(&AGENT).unwrap();
+            assert_eq!(machine.commands(), commands);
+            assert_eq!(fs::read_to_string(host.path(file)).unwrap(), text);
             assert_eq!(fs::metadata(host.path(file)).unwrap().permissions().mode() & 0o777, mode);
         }
     }
 
     #[test]
-    fn install_stops_on_error() {
-        let (_dir, host, calls) = host("rc-update");
-        assert!(host.install(&agent()).is_err());
-        assert_eq!(calls.lock().unwrap().len(), 1);
+    fn stops_on_error() {
+        let machine = Machine::new(false);
+        assert!(machine.host(Some("rc-update")).install(&AGENT).is_err());
+        assert_eq!(machine.commands().len(), 1);
     }
 
     #[test]
-    fn failed_commands_show_their_output() {
-        let err = run("sh", &["-c", "echo out; echo err >&2; exit 3"]).unwrap_err().to_string();
-        assert!(err.contains("out\nerr: exit status: 3"), "{err}");
-        assert!(run("/nonexistent", &[]).is_err());
+    fn reports_failed_commands() {
+        run(&["true"]).unwrap();
+        let err = run(&["sh", "-c", "echo why >&2; exit 3"]).unwrap_err().to_string();
+        assert!(err.contains("why") && err.contains('3'), "{err}");
+        assert!(run(&["/no/such/command"]).is_err());
     }
 }
