@@ -123,12 +123,18 @@ impl Manager {
             let mut messages = self.messages.lock().await;
             let mut state = pin!(self.state.serve());
             let mut health = self.health.subscribe();
+            // The Manager plans the paths of the node when it has its state. One
+            // that restarted needs the health first to keep them.
+            if !health.borrow().is_empty() {
+                health.mark_changed();
+            }
             loop {
                 let next = tokio::select! {
-                    Some(changes) = state.next() => message(changes),
+                    biased;
                     Ok(()) = health.changed() => {
                         message(v1::PeerHealth { peers: health.borrow_and_update().clone(), ..Default::default() })
                     }
+                    Some(changes) = state.next() => message(changes),
                     Some(next) = messages.recv() => next,
                     Some(data) = log_rx.recv() => message(data),
                 };
@@ -436,9 +442,10 @@ mod tests {
         assert_eq!((renewed.api_key.as_str(), manager.api_key.get().as_str()), ("new", "new"));
         assert!(renewed.cert_pem != credentials.cert_pem && renewed.wireguard_key == credentials.wireguard_key);
 
-        // The stream ends; the new one starts with a snapshot of both sides, and
-        // what the Manager no longer sends is gone.
+        // The stream ends; the new one starts with the health of the peers and a
+        // snapshot of both sides, and what the Manager no longer sends is gone.
         send(None);
+        assert!(matches!(next().await, agent_message::Msg::PeerHealth(h) if h.peers.len() == 1));
         let agent_message::Msg::State(state) = next().await else { panic!("no state first") };
         assert_eq!(state.changes.len(), 2);
         assert!(!manager.up());
