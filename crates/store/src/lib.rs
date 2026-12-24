@@ -4,6 +4,8 @@
 //! `Postgres` implement it and pass the same conformance suite.
 
 mod kind;
+mod memory;
+mod postgres;
 mod watch;
 
 use std::collections::{BTreeMap, HashMap};
@@ -17,6 +19,8 @@ use atellar_api::v1;
 use atellar_events::Subscription;
 
 pub use kind::{AnyObject, Kind, Object};
+pub use memory::Memory;
+pub use postgres::Postgres;
 pub use watch::watch;
 
 #[derive(Debug, thiserror::Error)]
@@ -248,6 +252,14 @@ mod tests {
     }
 
     #[test]
+    fn json_of_newer_versions() {
+        let json = r#"{"meta": {"name": "a", "new": 1}, "status": {"node": "w1", "phase": "CONTAINER_PHASE_NEW"}}"#;
+        let obj = Kind::Containers.from_json(json).unwrap();
+        assert_eq!(obj.meta().name, "a");
+        assert_eq!(obj.columns(), ["", "w1", "", "unspecified"]);
+    }
+
+    #[test]
     fn typed_columns_and_json() {
         let c = v1::Container {
             meta: v1::Meta { name: "a".into(), namespace: "n".into(), ..Default::default() }.into(),
@@ -271,6 +283,6 @@ mod tests {
         ] {
             assert_eq!(opts.matches(&any), want, "{opts:?}");
         }
-        assert_eq!(Kind::Containers.from_json(&any.to_json().unwrap()).unwrap(), any);
+        assert_eq!(Kind::Containers.from_json(&serde_json::to_string(&any).unwrap()).unwrap(), any);
     }
 }

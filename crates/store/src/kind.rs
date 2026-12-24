@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
 use atellar_api::{Message, enum_name, v1};
+use buffa::json::{JsonParseOptions, with_json_parse_options};
+use serde::de::DeserializeOwned;
+use serde::{Serialize, Serializer};
 
 /// A stored API object of one kind.
 pub trait Object: Message + Clone + PartialEq + Send + Sync + Into<AnyObject> + 'static {
@@ -10,6 +13,12 @@ pub trait Object: Message + Clone + PartialEq + Send + Sync + Into<AnyObject> + 
     fn meta_mut(&mut self) -> &mut v1::Meta;
     /// The object if `any` is of this kind.
     fn from_any(any: AnyObject) -> Option<Arc<Self>>;
+}
+
+/// Decodes protojson. Fields and enum values this version does not know come
+/// from a newer replica during a rolling upgrade and are ignored.
+pub(crate) fn from_json<T: DeserializeOwned>(json: &str) -> serde_json::Result<T> {
+    with_json_parse_options(&JsonParseOptions::new().ignore_unknown_enum_values(true), || serde_json::from_str(json))
 }
 
 /// Declares the kinds: `Variant: Message, table, ID prefix, namespaced,
@@ -43,9 +52,9 @@ macro_rules! kinds {
             }
 
             /// Decodes the protojson of an object of this kind.
-            pub fn from_json(self, json: &[u8]) -> serde_json::Result<AnyObject> {
+            pub fn from_json(self, json: &str) -> serde_json::Result<AnyObject> {
                 Ok(match self {
-                    $(Kind::$kind => AnyObject::$kind(Arc::new(serde_json::from_slice(json)?)),)*
+                    $(Kind::$kind => AnyObject::$kind(Arc::new(from_json(json)?)),)*
                 })
             }
         }
@@ -71,10 +80,12 @@ macro_rules! kinds {
             pub fn columns(&self) -> Vec<String> {
                 match self { $(AnyObject::$kind($o) => vec![$($value),*]),* }
             }
+        }
 
-            /// The protojson of the object.
-            pub fn to_json(&self) -> serde_json::Result<Vec<u8>> {
-                match self { $(AnyObject::$kind(o) => serde_json::to_vec(&**o)),* }
+        /// Serializes to the protojson of the object.
+        impl Serialize for AnyObject {
+            fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                match self { $(AnyObject::$kind(o) => o.serialize(s)),* }
             }
         }
 
