@@ -2,7 +2,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use arc_swap::ArcSwap;
 use rustls::SignatureScheme;
 use rustls::client::ResolvesClientCert;
@@ -86,7 +86,13 @@ impl Current {
 pub fn certified_key(cert_pem: &str, key_pem: &str) -> Result<CertifiedKey> {
     let chain = CertificateDer::pem_slice_iter(cert_pem.as_bytes()).collect::<Result<Vec<_>, _>>()?;
     let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes()).context("private key")?;
-    Ok(CertifiedKey::from_der(chain, key, &provider())?)
+    let key = provider().key_provider.load_private_key(key)?;
+    // `CertifiedKey::from_der` would refuse critical extensions that rustls does
+    // not know, and certificates of ACME challenges have one.
+    let (_, cert) = x509_parser::parse_x509_certificate(chain.first().context("no certificate")?)?;
+    let public_key = key.public_key().context("private key without a public key")?;
+    ensure!(cert.public_key().raw == &public_key[..], "the private key is not the certificate's");
+    Ok(CertifiedKey::new(chain, key))
 }
 
 impl fmt::Debug for KeyPair {
