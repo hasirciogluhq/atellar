@@ -13,9 +13,6 @@ anyhow.workspace = true
 atellar-api.workspace = true
 atellar-auth.workspace = true
 atellar-pki.workspace = true
-connectrpc.workspace = true
-http.workspace = true
-tokio.workspace = true
 
 [lints]
 workspace = true
