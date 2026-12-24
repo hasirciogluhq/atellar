@@ -1,0 +1,15 @@
+[Unit]
+Description=Atellar node agent
+After=network-online.target containerd.service
+Wants=network-online.target
+Requires=containerd.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/atellar/agent.env
+ExecStart=/usr/local/bin/atellar agent run
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,20 @@
+#!/sbin/openrc-run
+description="Atellar node agent"
+supervisor=supervise-daemon
+respawn_delay=5
+respawn_max=0
+command="/usr/local/bin/atellar"
+command_args="agent run"
+output_log="/var/log/atellar/atellar-agent.log"
+error_log="/var/log/atellar/atellar-agent.log"
+
+start_pre() {
+	set -a
+	. /etc/atellar/agent.env
+	set +a
+	mkdir -p /var/log/atellar
+}
+
+depend() {
+	need net containerd
+}
