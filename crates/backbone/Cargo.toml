@@ -11,17 +11,25 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 atellar-api.workspace = true
+atellar-datapath.workspace = true
+atellar-endpoint.workspace = true
 base64.workspace = true
-ipnet.workspace = true
-nix.workspace = true
-rtnetlink.workspace = true
-netlink-packet-wireguard.workspace = true
-genetlink.workspace = true
 futures.workspace = true
+# The versions netlink-packet-wireguard speaks.
+genetlink = "0.3"
+netlink-packet-core = "0.9"
+netlink-packet-generic = "0.5"
+netlink-packet-wireguard.workspace = true
+nix.workspace = true
 rand.workspace = true
+rtnetlink.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 tracing.workspace = true
 x25519-dalek.workspace = true
+
+[dev-dependencies]
+atellar-endpoint = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true
