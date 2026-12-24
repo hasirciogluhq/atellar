@@ -425,6 +425,27 @@ pub(super) async fn workload_identity([store, _]: Stores) {
         assert_eq!(list(&credential, namespace).await, want, "{name}");
     }
 
+    // What a Manager reports about a Job gives no rights, its CronJob does.
+    let spec = deployment("x", "x", "operator").template.spec.clone();
+    let template = v1::Template { spec, ..Default::default() };
+    let job = v1::JobSpec { template: template.into(), ..Default::default() };
+    let status = v1::CronJobStatus { cluster: "eu".into(), ..Default::default() };
+    let cron_job =
+        v1::CronJob { meta: shop("tick").into(), job: job.clone().into(), status: status.into(), ..Default::default() };
+    hub.table().create(cron_job, "").await.unwrap();
+    for (name, owner, want) in [("tick-1", "cronjob/tick", None), ("tick-2", "cronjob/gone", denied)] {
+        let status = v1::JobStatus { cluster: "eu".into(), ..Default::default() };
+        let job = v1::Job {
+            meta: shop(name).into(),
+            spec: job.clone().into(),
+            owner: owner.into(),
+            status: status.into(),
+            ..Default::default()
+        };
+        hub.table().create(job, "").await.unwrap();
+        assert_eq!(list(&token(&eu, &format!("job/{name}"), "eu", now), "shop").await, want, "{name}");
+    }
+
     let operator = hub.client(&valid);
     let config = v1::Config { meta: shop("made").into(), ..Default::default() };
     let request = v1::CreateConfigRequest { config: config.into(), ..Default::default() };

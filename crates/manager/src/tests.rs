@@ -1,5 +1,7 @@
 //! The Manager between a real Hub and fake agents and workloads.
 
+mod operators;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};

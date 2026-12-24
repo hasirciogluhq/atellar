@@ -285,7 +285,11 @@ impl Hub {
             match stored {
                 // Somebody else was faster; look again.
                 Err(Error::Exists | Error::Conflict) => {}
-                stored => return Ok((self.shown(stored?), true)),
+                stored => {
+                    let stored = stored?;
+                    stored.written(self).await;
+                    return Ok((self.shown(stored), true));
+                }
             }
         }
     }

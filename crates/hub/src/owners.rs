@@ -11,6 +11,7 @@ use atellar_api::{ResourceKind, v1};
 use atellar_auth::new_secret;
 use atellar_events::{Queue, Subscription};
 use atellar_store::{AnyObject, Error, Event, Kind, ListOptions};
+use futures::future::join_all;
 use tokio::time::sleep;
 
 use crate::Hub;
@@ -125,9 +126,7 @@ impl Hub {
             return Ok(());
         }
         let result = match self.render(&kind, &object).await {
-            Ok(Some(resources)) => self.apply_all(owner, &resources, owned).await,
-            // The change of the object brings it back here.
-            Ok(None) => return Ok(()),
+            Ok(resources) => self.apply_all(owner, &resources, owned).await,
             Err(e) => Err(e),
         };
         let status = match &result {
@@ -145,60 +144,64 @@ impl Hub {
         result.map(drop)
     }
 
-    /// The resources that the template makes for an object; `None` when random
-    /// values were missing and are now stored in it.
-    async fn render(&self, kind: &v1::CustomKind, object: &v1::CustomObject) -> Result<Option<Vec<ResourceKind>>> {
+    /// The resources that the template makes for an object. New random values
+    /// are stored in the object first.
+    async fn render(&self, kind: &v1::CustomKind, object: &v1::CustomObject) -> Result<Vec<ResourceKind>> {
         let mut fields = object.spec.clone();
         // It may have values of fields that were removed since.
         fields.retain(|name, _| kind.fields.iter().any(|f| f.name == *name));
         fill(kind, &mut fields).map_err(|e| anyhow!(e))?;
-        let mut random = HashMap::new();
-        for (name, sealed) in &object.random {
-            random.insert(name.clone(), String::from_utf8(self.crypt.open(sealed)?)?);
-        }
-        let mut missing = HashMap::new();
+        let template = Template::parse(&kind.template).map_err(|e| anyhow!(e))?;
         let meta = &object.meta;
-        let values = Values {
-            name: meta.name.split_once('/').map_or("", |(_, name)| name),
-            namespace: &meta.namespace,
-            fields: &fields,
-            random: |name: &str| match random.get(name) {
-                Some(value) => value.clone(),
-                None => missing.entry(name.to_owned()).or_insert_with(|| new_secret()[..32].to_owned()).clone(),
-            },
-        };
-        let resources =
-            Template::parse(&kind.template).and_then(|t| t.render(&meta.name, values)).map_err(|e| anyhow!(e))?;
-        if missing.is_empty() {
-            return Ok(Some(resources));
-        }
-        self.change(meta, |o: &mut v1::CustomObject| {
-            for (name, value) in &missing {
-                // Another Hub may have stored one meanwhile.
-                o.random.entry(name.clone()).or_insert_with(|| self.crypt.seal(value.as_bytes()));
+        let mut random = object.random.clone();
+        loop {
+            let mut known = HashMap::new();
+            for (name, sealed) in &random {
+                known.insert(name.as_str(), String::from_utf8(self.crypt.open(sealed)?)?);
             }
-            true
-        })
-        .await?;
-        Ok(None)
+            let mut missing = HashSet::new();
+            let values = Values {
+                name: meta.name.split_once('/').map_or("", |(_, name)| name),
+                namespace: &meta.namespace,
+                fields: &fields,
+                random: |name: &str| {
+                    known.get(name).cloned().unwrap_or_else(|| {
+                        missing.insert(name.to_owned());
+                        String::new()
+                    })
+                },
+            };
+            let resources = template.render(&meta.name, values).map_err(|e| anyhow!(e))?;
+            if missing.is_empty() {
+                return Ok(resources);
+            }
+            let objects = self.table::<v1::CustomObject>();
+            let stored = objects.mutate(&meta.namespace, &meta.name, |o| {
+                for name in &missing {
+                    // Another Hub may have stored one meanwhile.
+                    let new = || self.crypt.seal(&new_secret().as_bytes()[..32]);
+                    o.random.entry(name.clone()).or_insert_with(new);
+                }
+                true
+            });
+            random.clone_from(&stored.await?.random);
+        }
     }
 
     /// Creates and changes the resources and deletes other ones the owner has.
     /// Returns what is not ready yet.
     async fn apply_all(&self, owner: &Owner, resources: &[ResourceKind], owned: &Owned) -> Result<String> {
-        let mut waiting = String::new();
-        for resource in resources {
+        let access = Access::system();
+        let applied = join_all(resources.iter().map(async |resource| {
             let name = format!("{} {}", table(resource), meta(resource).name);
-            let (applied, _) =
-                apply(self, &Access::system(), resource, true).await.map_err(|e| anyhow!("{name}: {e}"))?;
-            if waiting.is_empty() && !ready(&applied) {
-                waiting = format!("waiting for {name}");
-            }
-        }
+            let (applied, _) = apply(self, &access, resource, true).await.map_err(|e| anyhow!("{name}: {e}"))?;
+            Ok(if ready(&applied) { String::new() } else { format!("waiting for {name}") })
+        }));
+        let waiting = applied.await.into_iter().collect::<Result<Vec<_>>>()?;
         let mut other = owned.of(owner);
         other.retain(|(kind, name)| !resources.iter().any(|r| table(r) == kind.table() && meta(r).name == *name));
         self.delete_owned(owner, other).await?;
-        Ok(waiting)
+        Ok(waiting.into_iter().find(|w| !w.is_empty()).unwrap_or_default())
     }
 
     async fn delete_owned(&self, owner: &Owner, resources: HashSet<(Kind, String)>) -> Result<()> {
@@ -210,6 +213,9 @@ impl Hub {
                         daemon_set.remove(self).await?;
                     }
                     self.discard(kind, &owner.0, &name).await?;
+                    if let AnyObject::Secrets(secret) = &object {
+                        secret.written(self).await;
+                    }
                 }
                 Ok(_) | Err(Error::NotFound) => {}
                 Err(e) => return Err(e.into()),

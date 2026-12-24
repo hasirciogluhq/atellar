@@ -60,6 +60,7 @@ macro_rules! versions {
                 if !found {
                     return Err(ConnectError::not_found("no such version"));
                 }
+                rolled_back.written(&hub).await;
                 Ok(hub.shown(rolled_back))
             })
             .await
