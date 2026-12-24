@@ -111,9 +111,11 @@ pub struct Backend<'a> {
     pub local: bool,
 }
 
-/// One container behind an Ingress.
+/// One container behind a route of an Ingress.
 pub struct IngressBackend<'a> {
-    pub ingress: &'a v1::Ingress,
+    pub ingress: Named<'a>,
+    /// Which of its rules.
+    pub rule: usize,
     pub node: &'a str,
     pub backend: v1::IngressBackend,
 }
@@ -158,27 +160,37 @@ impl<'a> View<'a> {
         self.backbone.get(node).copied().unwrap_or_default().to_owned()
     }
 
-    /// Every Ingress resolved to the ready containers of its Service.
+    /// The Ingresses the built-in ingress serves.
+    pub fn ingresses(&self) -> impl Iterator<Item = &'a v1::Ingress> {
+        self.hub.ingresses.iter().copied().filter(|i| i.is_built_in())
+    }
+
+    /// Every route of [`View::ingresses`] resolved to the ready containers of
+    /// its Service.
     pub fn ingress_backends(&self) -> Vec<IngressBackend<'a>> {
         let mut out = Vec::new();
-        for ingress in &self.hub.ingresses {
+        for ingress in self.ingresses() {
             let namespace = ingress.meta.namespace.as_str();
-            let service = self.hub.services.get(&(namespace, ingress.service.as_str()));
-            let (Some(ns), Some(service)) = (self.hub.namespaces.get(namespace), service) else { continue };
-            let port = service.ports.iter().rfind(|p| p.port == ingress.service_port && p.target_port != 0);
-            let port = port.map_or(ingress.service_port, |p| p.target_port);
-            out.extend(self.backends(service).map(|b| IngressBackend {
-                ingress,
-                node: b.node,
-                backend: v1::IngressBackend {
-                    node_backbone_ip: self.backbone_ip(b.node),
-                    namespace_id: ns.namespace_id,
-                    ip: b.ipv4.to_owned(),
-                    port,
-                    local: b.local,
-                    ..Default::default()
-                },
-            }));
+            let Some(ns) = self.hub.namespaces.get(namespace) else { continue };
+            for (rule, r) in ingress.all_rules().iter().enumerate() {
+                let service = self.hub.services.get(&(namespace, r.service.as_str())).copied();
+                let Some(service) = service else { continue };
+                let port = service.ports.iter().rfind(|p| p.port == r.service_port && p.target_port != 0);
+                let port = port.map_or(r.service_port, |p| p.target_port);
+                out.extend(self.backends(service).map(|b| IngressBackend {
+                    ingress: named(&ingress.meta),
+                    rule,
+                    node: b.node,
+                    backend: v1::IngressBackend {
+                        node_backbone_ip: self.backbone_ip(b.node),
+                        namespace_id: ns.namespace_id,
+                        ip: b.ipv4.to_owned(),
+                        port,
+                        local: b.local,
+                        ..Default::default()
+                    },
+                }));
+            }
         }
         out
     }

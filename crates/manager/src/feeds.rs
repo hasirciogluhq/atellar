@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use atellar_api::v1::__buffa::oneof::{env_var, mount};
-use atellar_api::{DEFAULT_DOMAIN, domain_id, resource, v1};
+use atellar_api::{DEFAULT_DOMAIN, MessageField, domain_id, resource, v1};
 use atellar_auth::SYSTEM_NAMESPACE;
 use atellar_policy::{Compiled, compile};
 use atellar_stream::{Items, key, object_key};
@@ -14,7 +14,7 @@ use atellar_topology::Output;
 use ipnet::IpNet;
 
 use crate::controller::{owner, split_owner};
-use crate::view::{Named, View, named};
+use crate::view::{View, named};
 
 /// What workloads need to dial their Manager or the Hub.
 pub struct Access {
@@ -178,22 +178,9 @@ impl<'a> Feeds<'a> {
                 }
                 "dns_records" => out.extend(self.dns_records()),
                 "ingress_routes" => out.extend(self.ingress_routes()),
-                // The Hub keeps ACME state in the system namespace: Secrets
-                // "tls-..." hold host certificates, Configs "acme-..." pending
+                "certificates" => out.extend(self.certificates()),
+                // Configs "acme-..." in the system namespace hold pending
                 // challenges.
-                "certificates" => {
-                    let secrets = hub.secrets.values().filter(|s| in_system(&s.meta, "tls-"));
-                    out.extend(secrets.map(|s| {
-                        let text = |key| s.data.get(key).map(|v| String::from_utf8_lossy(v).into_owned());
-                        let certificate = v1::Certificate {
-                            host: text("host").unwrap_or_default(),
-                            cert_pem: text("cert.pem").unwrap_or_default(),
-                            key_pem: text("key.pem").unwrap_or_default(),
-                            ..Default::default()
-                        };
-                        (object_key(kind, &s.meta), resource(certificate).into())
-                    }));
-                }
                 "acme_challenges" => {
                     let configs = hub.configs.values().filter(|c| in_system(&c.meta, "acme-"));
                     out.extend(configs.map(|c| {
@@ -249,26 +236,59 @@ impl<'a> Feeds<'a> {
     }
 
     fn ingress_routes(&self) -> Items {
-        let mut backends: HashMap<Named<'_>, Vec<_>> = HashMap::new();
+        let mut backends: HashMap<_, Vec<_>> = HashMap::new();
         for b in self.view.ingress_backends() {
-            backends.entry(named(&b.ingress.meta)).or_default().push(b.backend);
+            backends.entry((b.ingress, b.rule)).or_default().push(b.backend);
         }
-        let routes = self.view.hub.ingresses.iter().map(|i| {
-            let name = format!("{}/{}", i.meta.namespace, i.meta.name);
-            let route = v1::IngressRoute {
-                name: name.clone(),
-                protocol: i.protocol,
-                host: i.host.clone(),
-                path: i.path.clone(),
-                port: i.port,
-                proxy_protocol: i.proxy_protocol,
-                timeout_seconds: i.timeout_seconds,
-                backends: backends.remove(&named(&i.meta)).unwrap_or_default(),
-                ..Default::default()
-            };
-            (key("ingress_routes", &name), resource(route).into())
+        let mut out = Items::new();
+        for i in self.view.ingresses() {
+            let (namespace, name) = named(&i.meta);
+            let ca = self.view.hub.configs.get(&(namespace, i.backend_ca.as_str()));
+            let options = v1::Ingress { meta: MessageField::none(), status: MessageField::none(), ..i.clone() };
+            for (rule, r) in i.all_rules().iter().enumerate() {
+                let route = v1::IngressRoute {
+                    name: format!("{namespace}/{name}"),
+                    protocol: i.protocol,
+                    host: i.all_hosts().first().cloned().unwrap_or_default(),
+                    path: r.path.clone(),
+                    port: r.port,
+                    proxy_protocol: i.proxy_protocol,
+                    timeout_seconds: if r.timeout_seconds == 0 { i.timeout_seconds } else { r.timeout_seconds },
+                    backends: backends.remove(&((namespace, name), rule)).unwrap_or_default(),
+                    ingress: options.clone().into(),
+                    backend_name: format!("{}.{namespace}", r.service),
+                    backend_ca_pem: ca.and_then(|c| c.data.get("ca.crt")).cloned().unwrap_or_default(),
+                    ..Default::default()
+                };
+                out.insert(key("ingress_routes", &format!("{namespace}/{name}/{rule}")), resource(route).into());
+            }
+        }
+        out
+    }
+
+    /// The certificates of Ingress hosts. Those from ACME are in Secrets
+    /// "tls-..." of the system namespace, for hosts without their own.
+    fn certificates(&self) -> Items {
+        let secrets = &self.view.hub.secrets;
+        let text = |s: &v1::Secret, key| s.data.get(key).map(|v| String::from_utf8_lossy(v).into_owned());
+        let from_acme = secrets.values().filter(|s| in_system(&s.meta, "tls-")).map(|s| {
+            let host = text(s, "host").unwrap_or_default();
+            (host, text(s, "cert.pem"), text(s, "key.pem"))
         });
-        routes.collect()
+        let own = self.view.ingresses().filter(|i| i.terminates_tls()).flat_map(|i| {
+            let secret = secrets.get(&(i.meta.namespace.as_str(), i.tls_secret.as_str()));
+            let certificate = secret.map(|s| (text(s, "tls.crt"), text(s, "tls.key")));
+            certificate
+                .into_iter()
+                .flat_map(|(cert, key)| i.all_hosts().iter().map(move |host| (host.clone(), cert.clone(), key.clone())))
+        });
+        // By host: an own certificate replaces the one from ACME.
+        let all = from_acme.chain(own).map(|(host, cert_pem, key_pem)| {
+            let key = key("certificates", &host);
+            let (cert_pem, key_pem) = (cert_pem.unwrap_or_default(), key_pem.unwrap_or_default());
+            (key, resource(v1::Certificate { host, cert_pem, key_pem, ..Default::default() }).into())
+        });
+        all.collect()
     }
 }
 
@@ -664,21 +684,92 @@ mod tests {
             assert_eq!(ipv4("headless"), ["10.1.0.1", "10.1.0.2", "10.1.9.1"]);
 
             let routes = get("ingress_routes");
-            let Some(ResourceKind::IngressRoute(route)) = &routes["ingress_routes/web/site"].kind else { panic!() };
+            let Some(ResourceKind::IngressRoute(route)) = &routes["ingress_routes/web/site/0"].kind else { panic!() };
             let backends: Vec<_> =
                 route.backends.iter().map(|b| (b.ip.as_str(), b.port, &*b.node_backbone_ip)).collect();
             let want = [("10.1.0.1", "100.64.0.1"), ("10.1.0.2", "100.64.0.2"), ("10.1.9.1", "100.64.0.9")];
             assert_eq!(backends, want.map(|(ip, node)| (ip, 8080, node)));
 
             let certificates = get("certificates");
-            let key = format!("certificates/{SYSTEM_NAMESPACE}/tls-a.example");
-            assert_eq!(keys(&certificates), [&key]);
-            let Some(ResourceKind::Certificate(c)) = &certificates[&key].kind else { panic!() };
+            assert_eq!(keys(&certificates), ["certificates/a.example"]);
+            let Some(ResourceKind::Certificate(c)) = &certificates["certificates/a.example"].kind else { panic!() };
             assert_eq!((&*c.host, &*c.cert_pem, &*c.key_pem), ("a.example", "cert", "key"));
             let challenges = get("acme_challenges");
             assert_eq!(keys(&challenges), [format!("acme_challenges/{SYSTEM_NAMESPACE}/acme-tok")]);
             assert_eq!(get("namespaces").len(), 3);
             assert!(get("secrets").is_empty());
         });
+    }
+
+    #[test]
+    fn an_ingress_gets_a_route_per_rule_and_its_own_certificate() {
+        let config = v1::Config {
+            meta: meta("web", "backend-ca").into(),
+            data: [("ca.crt".to_owned(), "ca pem".to_owned())].into_iter().collect(),
+            ..Default::default()
+        };
+        let secret = v1::Secret {
+            meta: meta("web", "own").into(),
+            data: [("tls.crt", "own cert"), ("tls.key", "own key")]
+                .map(|(k, v)| (k.to_owned(), v.as_bytes().to_vec()))
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        let rule = |path: &str, service: &str, timeout_seconds| v1::IngressRule {
+            path: path.into(),
+            service: service.into(),
+            service_port: 80,
+            timeout_seconds,
+            ..Default::default()
+        };
+        let shop = v1::Ingress {
+            meta: meta("web", "shop").into(),
+            hosts: vec!["a.example".into(), "*.b.example".into()],
+            rules: vec![rule("/api", "vip", 9), rule("/", "gone", 0)],
+            timeout_seconds: 5,
+            tls_secret: "own".into(),
+            backend_ca: "backend-ca".into(),
+            sticky: true,
+            status: v1::IngressStatus { message: "not for the ingress".into(), ..Default::default() }.into(),
+            ..Default::default()
+        };
+        // Another controller serves this one.
+        let foreign = v1::Ingress {
+            meta: meta("web", "foreign").into(),
+            hosts: vec!["c.example".into()],
+            class: "other".into(),
+            ..shop.clone()
+        };
+        let mut resources = hub();
+        resources.extend([resource(config), resource(secret), resource(shop), resource(foreign)].map(Arc::new));
+        let hub = Hub::new(&resources);
+        let containers = [Arc::new(container("web", "api-1", "n1", "10.1.0.1"))];
+        let view = View::new("eu", &hub, &[], &containers);
+        let (plan, access) = (Output::default(), access());
+        let feeds = Feeds::new(&view, &[], &plan, &access, UNIX_EPOCH);
+
+        let routes = feeds.workload(&["ingress_routes".to_owned()]);
+        assert_eq!(
+            keys(&routes),
+            ["ingress_routes/web/shop/0", "ingress_routes/web/shop/1", "ingress_routes/web/site/0"]
+        );
+        let route = |key: &str| match &routes[key].kind {
+            Some(ResourceKind::IngressRoute(r)) => r.clone(),
+            other => panic!("{other:?}"),
+        };
+        let (api, rest) = (route("ingress_routes/web/shop/0"), route("ingress_routes/web/shop/1"));
+        assert_eq!((&*api.path, api.timeout_seconds, api.backends.len()), ("/api", 9, 2));
+        assert_eq!((&*rest.path, rest.timeout_seconds, rest.backends.len()), ("/", 5, 0));
+        assert_eq!((&*api.name, &*api.backend_name, &*api.backend_ca_pem), ("web/shop", "vip.web", "ca pem"));
+        assert_eq!((&*api.host, api.ingress.hosts.len(), api.ingress.sticky), ("a.example", 2, true));
+        assert!(!api.ingress.meta.is_set() && !api.ingress.status.is_set());
+
+        let certificates = feeds.workload(&["certificates".to_owned()]);
+        assert_eq!(keys(&certificates), ["certificates/*.b.example", "certificates/a.example"]);
+        for certificate in certificates.values() {
+            let Some(ResourceKind::Certificate(c)) = &certificate.kind else { panic!() };
+            assert_eq!((&*c.cert_pem, &*c.key_pem), ("own cert", "own key"), "{}", c.host);
+        }
     }
 }
