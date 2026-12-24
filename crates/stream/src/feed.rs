@@ -9,8 +9,8 @@ use tokio::sync::Notify;
 /// The most changes sent in one message.
 const BATCH: usize = 256;
 
-/// The resources of a feed by key.
-pub type Items = HashMap<String, v1::Resource>;
+/// The resources of a feed by key; feeds with the same resource share it.
+pub type Items = HashMap<String, Arc<v1::Resource>>;
 
 /// A keyed set of resources served to one or more subscribers.
 #[derive(Clone, Default)]
@@ -30,11 +30,11 @@ struct Subscriber {
 }
 
 impl State {
-    fn put(&mut self, key: &str, r: v1::Resource) {
-        if self.items.get(key).is_some_and(|old| **old == r) {
+    fn put(&mut self, key: &str, r: Arc<v1::Resource>) {
+        if self.items.get(key).is_some_and(|old| Arc::ptr_eq(old, &r) || *old == r) {
             return;
         }
-        self.items.insert(key.to_owned(), Arc::new(r));
+        self.items.insert(key.to_owned(), r);
         self.mark(key);
     }
 
@@ -57,8 +57,8 @@ impl State {
 
 impl Feed {
     /// Sets a resource; an unchanged value is not sent again.
-    pub fn put(&self, key: &str, r: v1::Resource) {
-        self.0.lock().unwrap().put(key, r);
+    pub fn put(&self, key: &str, r: impl Into<Arc<v1::Resource>>) {
+        self.0.lock().unwrap().put(key, r.into());
     }
 
     pub fn delete(&self, key: &str) {
@@ -176,7 +176,8 @@ mod tests {
         for k in ["peer/a", "peer/b", "peers/c"] {
             feed.put(k, config(k, "1"));
         }
-        feed.sync("peer/", [("peer/b".to_owned(), config("b", "2")), ("peer/d".to_owned(), config("d", "1"))].into());
+        let items = [("peer/b", config("b", "2")), ("peer/d", config("d", "1"))];
+        feed.sync("peer/", items.map(|(k, r)| (k.to_owned(), r.into())).into());
         let keys: Vec<String> = feed.0.lock().unwrap().items.keys().cloned().collect();
         assert_eq!(keys, ["peer/b", "peer/d", "peers/c"]);
     }

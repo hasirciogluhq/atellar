@@ -19,6 +19,8 @@ use segments::{label, overlaps, segments};
 pub const WIREGUARD_PORT: u16 = 51820;
 /// UDP port of every node's probe responder.
 pub const PROBE_PORT: u16 = 7474;
+/// Starts every probe: these bytes followed by 8 others, echoed unchanged.
+pub const PROBE_MAGIC: [u8; 4] = *b"ATLP";
 
 const RELAY_PORTS: RangeInclusive<i32> = 51900..=51999;
 

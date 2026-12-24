@@ -1,7 +1,8 @@
+use std::io::ErrorKind;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use axum::Router;
 use connectrpc::Limits;
 use connectrpc::server::ConnectionConfig;
@@ -13,6 +14,19 @@ use crate::{KeyPair, MAX_DECODED, MAX_MESSAGE, PING_INTERVAL, server_config};
 /// The time open calls get to finish on shutdown.
 const DRAIN: Duration = Duration::from_secs(5);
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Listens on `addr` (`host:port`); without a host on every address of both
+/// families, or of IPv4 alone where the kernel has no IPv6.
+pub async fn listen(addr: &str) -> Result<TcpListener> {
+    let listener = match addr.strip_prefix(':') {
+        Some(port) => match TcpListener::bind(format!("[::]:{port}")).await {
+            Err(e) if e.kind() != ErrorKind::AddrInUse => TcpListener::bind(format!("0.0.0.0:{port}")).await,
+            r => r,
+        },
+        None => TcpListener::bind(addr).await,
+    };
+    listener.with_context(|| format!("listen on {addr}"))
+}
 
 /// Serves the API over TLS until `shutdown`, then lets open calls finish for a
 /// few seconds and cuts the rest, such as streams that never end by themselves.
@@ -45,4 +59,19 @@ pub fn limits() -> Limits {
         .with_max_request_body_size(MAX_MESSAGE)
         .with_max_message_size(MAX_MESSAGE)
         .with_element_memory_limit(MAX_DECODED)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn listens_on_every_address() {
+        let listener = listen(":0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        assert!(listen(&format!(":{port}")).await.is_err(), "the port was taken twice");
+        assert!(listen("127.0.0.1:0").await.unwrap().local_addr().unwrap().ip().is_loopback());
+        assert!(listen("nowhere").await.is_err());
+    }
 }
