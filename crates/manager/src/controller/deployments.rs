@@ -4,17 +4,19 @@ use super::{Changes, from_template, owner, sort_victims};
 
 /// Keeps `replicas` containers of the current revision and replaces old ones as
 /// a rolling update: at most `replicas + max_surge` containers exist and at
-/// least `replicas - max_unavailable` stay ready. `None` until the Hub recorded
-/// a revision.
-pub fn deployment<'a>(d: &v1::Deployment, owned: &[&'a v1::Container]) -> Option<(Changes<'a>, v1::DeploymentStatus)> {
-    let revision = &d.history.last()?.hash;
+/// least `replicas - max_unavailable` stay ready.
+pub fn deployment<'a>(
+    d: &v1::Deployment,
+    revision: &str,
+    owned: &[&'a v1::Container],
+) -> (Changes<'a>, v1::DeploymentStatus) {
     let replicas = d.replicas.max(0) as usize;
     let unavailable = d.max_unavailable.max(0) as usize;
     let surge = d.max_surge.max((unavailable == 0).into()) as usize;
 
     let mut changes = Changes::default();
     let ready = owned.iter().filter(|c| c.status.ready).count();
-    let (mut current, mut old): (Vec<_>, Vec<_>) = owned.iter().partition(|c| c.revision == *revision);
+    let (mut current, mut old): (Vec<_>, Vec<_>) = owned.iter().partition(|c| c.revision == revision);
     sort_victims(&mut current);
     sort_victims(&mut old);
     changes.delete.extend(current.drain(..current.len().saturating_sub(replicas)));
@@ -22,7 +24,7 @@ pub fn deployment<'a>(d: &v1::Deployment, owned: &[&'a v1::Container]) -> Option
     let missing = replicas - current.len();
     let room = (replicas + surge).saturating_sub(current.len() + old.len());
     changes.create.extend((0..missing.min(room)).map(|_| v1::Container {
-        revision: revision.clone(),
+        revision: revision.to_owned(),
         ..from_template(&d.meta.namespace, owner("deployment", &d.meta.name), &d.template, &d.placement)
     }));
 
@@ -44,7 +46,7 @@ pub fn deployment<'a>(d: &v1::Deployment, owned: &[&'a v1::Container]) -> Option
         updated_replicas: current.len() as i32,
         ..Default::default()
     };
-    Some((changes, status))
+    (changes, status)
 }
 
 #[cfg(test)]
@@ -55,8 +57,6 @@ mod tests {
     const RUNNING: v1::ContainerPhase = v1::ContainerPhase::Running;
 
     fn web(replicas: i32, max_surge: i32, max_unavailable: i32) -> v1::Deployment {
-        let revision =
-            |revision, hash: &str| v1::DeploymentRevision { revision, hash: hash.into(), ..Default::default() };
         let spec = v1::ContainerSpec { image: "img:b".into(), ..Default::default() };
         v1::Deployment {
             meta: v1::Meta { name: "web".into(), namespace: "ns".into(), ..Default::default() }.into(),
@@ -64,7 +64,6 @@ mod tests {
             max_surge,
             max_unavailable,
             template: v1::Template { spec: spec.into(), ..Default::default() }.into(),
-            history: vec![revision(1, "a"), revision(2, "b")],
             ..Default::default()
         }
     }
@@ -103,7 +102,7 @@ mod tests {
             ("unready old goes at once", web(2, 1, 0), vec![c("x", "a", false), c("y", "a", true)], 1, &["x"]),
         ] {
             let owned: Vec<_> = owned.iter().collect();
-            let (changes, status) = deployment(&d, &owned).unwrap();
+            let (changes, status) = deployment(&d, "b", &owned);
             assert_eq!(
                 (changes.create.len(), names(&changes.delete).as_slice()),
                 (create, delete.iter().map(|s| s.to_string()).collect::<Vec<_>>().as_slice()),
@@ -115,10 +114,5 @@ mod tests {
             }
             assert_eq!(status.replicas as usize, owned.len(), "{name}");
         }
-    }
-
-    #[test]
-    fn waits_for_a_revision() {
-        assert!(deployment(&v1::Deployment { replicas: 1, ..Default::default() }, &[]).is_none());
     }
 }

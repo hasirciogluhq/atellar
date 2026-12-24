@@ -119,7 +119,10 @@ mod tests {
     fn fields() {
         use FieldType as T;
         for (fields, ok) in [
-            (&[("version", T::Unspecified, None), ("replicas", T::Int, Some("1")), ("tls", T::Bool, Some("true"))][..], true),
+            (
+                &[("version", T::Unspecified, None), ("replicas", T::Int, Some("1")), ("tls", T::Bool, Some("true"))][..],
+                true,
+            ),
             (&[("a", T::String, None), ("a", T::Int, None)], false),
             (&[("name", T::String, None)], false),
             (&[("a-b", T::String, None)], false),

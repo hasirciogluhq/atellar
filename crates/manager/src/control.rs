@@ -1,12 +1,14 @@
 //! Runs every controller for one reconcile pass (pure).
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use atellar_api::v1::__buffa::oneof::env_var;
 use atellar_api::v1::{self, ContainerPhase};
 use atellar_api::{ResourceKind, resource};
+use atellar_auth::fingerprint;
 use atellar_stream::{Items, object_key};
 
 use crate::controller::{cron_job, daemon_set, deployment, job, owner, split_owner};
@@ -68,6 +70,8 @@ pub struct Wanted<'a> {
     pub delete: Vec<&'a v1::Container>,
     /// The status of every Job by [`job_key`].
     pub jobs: HashMap<String, v1::JobStatus>,
+    /// The status of every workload for the Hub.
+    pub statuses: Items,
 }
 
 /// Tells Jobs with the same name apart.
@@ -80,11 +84,11 @@ pub fn job_key(meta: &v1::Meta) -> String {
 pub fn control<'a>(
     cluster: &str,
     hub: &Hub<'_>,
+    key: &[u8],
     nodes: &[Arc<v1::Node>],
     containers: &'a [Arc<v1::Container>],
     jobs: &[Cow<'_, v1::Job>],
     now: SystemTime,
-    statuses: &mut Items,
 ) -> Wanted<'a> {
     let mut wanted = Wanted::default();
     let mut owned: HashMap<String, Vec<&v1::Container>> = HashMap::new();
@@ -122,10 +126,13 @@ pub fn control<'a>(
     }
     let mut named_after_owner = Vec::new();
     for d in &hub.deployments {
-        let Some((changes, status)) = deployment(d, &take("deployment", &d.meta)) else { continue };
+        // Until the Hub recorded a revision, the containers stay as they are.
+        let owned = take("deployment", &d.meta);
+        let Some(recorded) = d.history.last() else { continue };
+        let (changes, status) = deployment(d, &revision(&recorded.hash, d, hub, key), &owned);
         named_after_owner.extend(changes.create);
         wanted.delete.extend(changes.delete);
-        put_status(statuses, "deployments", &d.meta, |meta| v1::Deployment {
+        put_status(&mut wanted.statuses, "deployments", &d.meta, |meta| v1::Deployment {
             meta: meta.into(),
             status: status.into(),
             ..Default::default()
@@ -135,7 +142,7 @@ pub fn control<'a>(
         let (changes, status) = daemon_set(ds, nodes, &take("daemonset", &ds.meta));
         named_after_owner.extend(changes.create);
         wanted.delete.extend(changes.delete);
-        put_status(statuses, "daemon_sets", &ds.meta, |meta| v1::DaemonSet {
+        put_status(&mut wanted.statuses, "daemon_sets", &ds.meta, |meta| v1::DaemonSet {
             meta: meta.into(),
             status: status.into(),
             ..Default::default()
@@ -147,7 +154,7 @@ pub fn control<'a>(
         wanted.delete.extend(changes.delete);
         cluster.clone_into(&mut status.cluster);
         wanted.jobs.insert(job_key(&j.meta), status.clone());
-        put_status(statuses, "jobs", &j.meta, |meta| v1::Job {
+        put_status(&mut wanted.statuses, "jobs", &j.meta, |meta| v1::Job {
             meta: meta.into(),
             spec: j.spec.clone(),
             owner: j.owner.clone(),
@@ -170,6 +177,37 @@ pub fn control<'a>(
         status.phase = ContainerPhase::Pending.into();
     }
     wanted
+}
+
+/// The revision of the containers of a Deployment: its template and the values
+/// they get from Configs and Secrets as env vars. A container reads those only
+/// when it starts, so new values are rolled out like a new template.
+fn revision(template: &str, d: &v1::Deployment, hub: &Hub<'_>, key: &[u8]) -> String {
+    let namespace = d.meta.namespace.as_str();
+    let mut values = Vec::new();
+    for var in &d.template.spec.env {
+        let (reference, data): (_, Option<BTreeMap<&str, &[u8]>>) = match &var.source {
+            Some(env_var::Source::Config(r)) => {
+                let config = hub.configs.get(&(namespace, r.name.as_str()));
+                (r, config.map(|c| c.data.iter().map(|(k, v)| (k.as_str(), v.as_bytes())).collect()))
+            }
+            Some(env_var::Source::Secret(r)) => {
+                let secret = hub.secrets.get(&(namespace, r.name.as_str()));
+                (r, secret.map(|s| s.data.iter().map(|(k, v)| (k.as_str(), v.as_slice())).collect()))
+            }
+            _ => continue,
+        };
+        let used = data.into_iter().flatten().filter(|(k, _)| reference.key.is_empty() || reference.key == *k);
+        for (name, value) in used {
+            for part in [name.as_bytes(), value] {
+                values.extend((part.len() as u64).to_be_bytes());
+                values.extend(part);
+            }
+        }
+        // Tells the values of one env var from those of the next.
+        values.push(0);
+    }
+    if values.is_empty() { template.to_owned() } else { format!("{template}-{}", fingerprint(key, &values)) }
 }
 
 /// Adds the status of a workload, which the Hub gets without its spec.
@@ -232,8 +270,7 @@ mod tests {
             container("deleted", "", "a"),
         ]
         .map(Arc::new);
-        let mut statuses = Items::new();
-        let wanted = control("eu", &hub, &[], &containers, &[], UNIX_EPOCH, &mut statuses);
+        let wanted = control("eu", &hub, b"key", &[], &containers, &[], UNIX_EPOCH);
 
         let mut deleted: Vec<_> = wanted.delete.iter().map(|c| c.meta.name.as_str()).collect();
         deleted.sort_unstable();
@@ -247,7 +284,46 @@ mod tests {
             assert!(c.status.phase == ContainerPhase::Pending && c.status.cluster == "eu", "{c:?}");
             assert_eq!(c.status.node, "");
         }
-        assert_eq!(statuses.keys().collect::<Vec<_>>(), ["deployments/web/api"]);
+        assert_eq!(wanted.statuses.keys().collect::<Vec<_>>(), ["deployments/web/api"]);
+    }
+
+    #[test]
+    fn env_values_are_part_of_the_revision() {
+        let reference = |name: &str, key: &str| v1::KeyRef { name: name.into(), key: key.into(), ..Default::default() };
+        let hub = |a: &str, b: &str| {
+            let data = |value: &str| [("a".to_owned(), value.to_owned()), ("b".to_owned(), b.to_owned())];
+            let secret = data(a).map(|(k, v)| (k, v.into_bytes())).into_iter().collect();
+            [
+                resource(v1::Config {
+                    meta: meta("app").into(),
+                    data: data(a).into_iter().collect(),
+                    ..Default::default()
+                }),
+                resource(v1::Secret { meta: meta("app").into(), data: secret, ..Default::default() }),
+            ]
+            .map(Arc::new)
+        };
+        let of = |source: env_var::Source, objects: &[Arc<v1::Resource>]| {
+            let env = vec![v1::EnvVar { source: Some(source), ..Default::default() }];
+            let spec = v1::ContainerSpec { env, ..Default::default() };
+            let template = v1::Template { spec: spec.into(), ..Default::default() };
+            let d = v1::Deployment { meta: meta("api").into(), template: template.into(), ..Default::default() };
+            revision("hash", &d, &Hub::new(objects), b"key")
+        };
+        let config = |key: &str| env_var::Source::Config(reference("app", key).into());
+        let secret = |key: &str| env_var::Source::Secret(reference("app", key).into());
+        assert_eq!(of(env_var::Source::Value("x".into()), &hub("1", "1")), "hash");
+        for (name, source, changes) in [
+            ("whole config", config(""), [true, true]),
+            ("whole secret", secret(""), [true, true]),
+            ("one key", config("a"), [true, false]),
+            ("one secret key", secret("a"), [true, false]),
+        ] {
+            let first = of(source.clone(), &hub("1", "1"));
+            assert_eq!(first, of(source.clone(), &hub("1", "1")), "{name}");
+            let changed = [("2", "1"), ("1", "2")].map(|(a, b)| of(source.clone(), &hub(a, b)) != first);
+            assert_eq!(changed, changes, "{name}");
+        }
     }
 
     #[test]
@@ -279,7 +355,8 @@ mod tests {
         assert!(run_cron_jobs("eu", &hub, &mut jobs, minutes(21), &mut statuses).is_empty());
 
         let containers = [container("a", "job/tick-1", ""), container("b", "job/tick-10", "")].map(Arc::new);
-        let wanted = control("eu", &hub, &[], &containers, &jobs, minutes(21), &mut statuses);
+        let wanted = control("eu", &hub, b"key", &[], &containers, &jobs, minutes(21));
+        statuses.extend(wanted.statuses);
         let mut deleted: Vec<_> = wanted.delete.iter().map(|c| c.meta.name.as_str()).collect();
         deleted.sort_unstable();
         assert_eq!(deleted, ["a", "b"], "of the pruned and of the replaced run");

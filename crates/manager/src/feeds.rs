@@ -13,15 +13,17 @@ use atellar_stream::{Items, key, object_key};
 use atellar_topology::Output;
 use ipnet::IpNet;
 
-use crate::controller::split_owner;
+use crate::controller::{owner, split_owner};
 use crate::view::{Named, View, named};
 
-/// What system workloads need to dial their Manager.
+/// What workloads need to dial their Manager or the Hub.
 pub struct Access {
+    /// `host:port` of the Hub.
+    pub hub: String,
     /// `host:port` of this replica.
     pub manager: String,
     pub ca_pem: String,
-    /// Signs their tokens.
+    /// Signs their tokens, and tells changed Secrets apart.
     pub cluster_key: Vec<u8>,
 }
 
@@ -129,6 +131,10 @@ impl<'a> Feeds<'a> {
                 };
                 out.extend(object.map(|o| (key(kind, &format!("{}/{name}", c.meta.namespace)), o.clone())));
             }
+            if !c.spec.role.is_empty() {
+                let secret = self.identity_secret(c);
+                out.insert(object_key("secrets", &secret.meta), resource(secret).into());
+            }
         }
 
         for p in self.plan.peers.get(node).into_iter().flatten() {
@@ -146,6 +152,19 @@ impl<'a> Feeds<'a> {
             out.insert(key("policy_sets", "default"), resource(self.policies.node(node)).into());
         }
         out
+    }
+
+    /// The credential of a container with a role, as the Secret that
+    /// [`container`] mounts.
+    fn identity_secret(&self, c: &v1::Container) -> v1::Secret {
+        let namespace = &c.meta.namespace;
+        let Access { cluster_key, .. } = self.access;
+        let token = atellar_auth::identity_token(cluster_key, namespace, &workload(c), self.view.cluster, self.now);
+        v1::Secret {
+            meta: v1::Meta { namespace: namespace.clone(), name: identity_name(c), ..Default::default() }.into(),
+            data: [("token".to_owned(), token.into_bytes())].into_iter().collect(),
+            ..Default::default()
+        }
     }
 
     /// What a system workload subscribed to.
@@ -289,15 +308,32 @@ pub fn identity<T: From<v1::Meta>>(meta: &v1::Meta) -> T {
 /// What system workloads find in their environment to dial their Manager.
 const ACCESS_ENV: [&str; 5] = ["ATELLAR_MANAGER", "ATELLAR_TOKEN", "ATELLAR_CA", "ATELLAR_NODE", "ATELLAR_BACKBONE_IP"];
 
+/// What containers with a role find in their environment to dial the Hub.
+const IDENTITY_ENV: [&str; 4] = ["ATELLAR_HUB", "ATELLAR_CA", "ATELLAR_NAMESPACE", "ATELLAR_TOKEN_FILE"];
+/// Where their credential is; a mount follows its Secret, unlike env vars.
+const IDENTITY_PATH: &str = "/var/run/atellar";
+
+/// Who the credential of a container with a role is for.
+fn workload(c: &v1::Container) -> String {
+    if c.owner.is_empty() { owner("container", &c.meta.name) } else { c.owner.clone() }
+}
+
+/// The API takes no names with dots in container specs, so nobody else can use
+/// this Secret.
+fn identity_name(c: &v1::Container) -> String {
+    format!("identity.{}", workload(c).replace('/', "."))
+}
+
 /// The system workload a container belongs to.
 fn system_workload(c: &v1::Container) -> Option<&str> {
     let ("daemonset", workload) = split_owner(&c.owner) else { return None };
     (c.meta.namespace == SYSTEM_NAMESPACE && atellar_auth::workload_scopes(workload).is_some()).then_some(workload)
 }
 
-/// A container as its node gets it. One of a system workload also gets what it
-/// needs to dial its Manager. The token stays the same for a whole period, so
-/// the spec does not change (and the container is not recreated) every time.
+/// A container as its node gets it: one of a system workload with what it needs
+/// to dial its Manager, one with a role with its credential for the Hub. What
+/// is added to the spec stays the same for a whole period, so the container is
+/// not recreated every time.
 pub fn container(
     c: &v1::Container,
     resource: &Arc<v1::Resource>,
@@ -305,29 +341,49 @@ pub fn container(
     access: &Access,
     now: SystemTime,
 ) -> Arc<v1::Resource> {
-    let Some(workload) = system_workload(c) else { return resource.clone() };
-    let values = [
-        access.manager.clone(),
-        atellar_auth::workload_token(&access.cluster_key, workload, view.cluster, now),
-        access.ca_pem.clone(),
-        c.status.node.clone(),
-        view.backbone_ip(&c.status.node),
-    ];
-    let env = ACCESS_ENV.into_iter().zip(values).map(|(name, value)| v1::EnvVar {
-        name: name.to_owned(),
-        source: Some(env_var::Source::Value(value)),
-        ..Default::default()
-    });
+    let mut added = v1::ContainerSpec::default();
+    let mut set = |name: &str, value: String| {
+        let source = Some(env_var::Source::Value(value));
+        added.env.push(v1::EnvVar { name: name.to_owned(), source, ..Default::default() });
+    };
+    if let Some(workload) = system_workload(c) {
+        let values = [
+            access.manager.clone(),
+            atellar_auth::workload_token(&access.cluster_key, workload, view.cluster, now),
+            access.ca_pem.clone(),
+            c.status.node.clone(),
+            view.backbone_ip(&c.status.node),
+        ];
+        ACCESS_ENV.into_iter().zip(values).for_each(|(name, value)| set(name, value));
+    } else if !c.spec.role.is_empty() {
+        let token = format!("{IDENTITY_PATH}/token");
+        let values = [access.hub.clone(), access.ca_pem.clone(), c.meta.namespace.clone(), token];
+        IDENTITY_ENV.into_iter().zip(values).for_each(|(name, value)| set(name, value));
+        let secret = v1::KeyRef { name: identity_name(c), ..Default::default() };
+        let source = Some(mount::Source::Secret(secret.into()));
+        added.mounts.push(v1::Mount { path: IDENTITY_PATH.to_owned(), source, read_only: true, ..Default::default() });
+    } else {
+        return resource.clone();
+    }
     let mut c = c.clone();
-    c.spec.get_or_insert_default().env.extend(env);
+    let spec = c.spec.get_or_insert_default();
+    spec.env.extend(added.env);
+    spec.mounts.extend(added.mounts);
     atellar_api::resource(c).into()
 }
 
 /// Undoes what [`container`] added to a container its node reports.
 pub fn remove_access(c: &mut v1::Container) {
-    if system_workload(c).is_some() {
-        c.spec.get_or_insert_default().env.retain(|e| !ACCESS_ENV.contains(&e.name.as_str()));
-    }
+    let added = if system_workload(c).is_some() {
+        &ACCESS_ENV[..]
+    } else if !c.spec.role.is_empty() {
+        &IDENTITY_ENV
+    } else {
+        return;
+    };
+    let spec = c.spec.get_or_insert_default();
+    spec.env.retain(|e| !added.contains(&e.name.as_str()));
+    spec.mounts.retain(|m| m.path != IDENTITY_PATH);
 }
 
 fn in_system(meta: &v1::Meta, prefix: &str) -> bool {
@@ -474,7 +530,7 @@ mod tests {
     }
 
     fn access() -> Access {
-        Access { manager: "m:7441".into(), ca_pem: "ca".into(), cluster_key: b"key".to_vec() }
+        Access { hub: "h:7443".into(), manager: "m:7441".into(), ca_pem: "ca".into(), cluster_key: b"key".to_vec() }
     }
 
     /// Runs `check` with the feeds of a cluster of two nodes.
@@ -558,6 +614,38 @@ mod tests {
             remove_access(&mut adopted);
             assert!(adopted.spec.env.is_empty());
         });
+    }
+
+    #[test]
+    fn containers_with_a_role_get_a_credential() {
+        let resources = hub();
+        let hub = Hub::new(&resources);
+        let mut op = v1::Container { owner: "deployment/op".into(), ..container("web", "op-1", "n1", "10.1.0.1") };
+        op.spec.get_or_insert_default().role = "operator".into();
+        let containers = [Arc::new(op.clone())];
+        let forms = [Arc::new(resource(op.clone()))];
+        let view = View::new("eu", &hub, &[], &containers);
+        let (plan, access) = (Output::default(), access());
+        let at = |now| Feeds::new(&view, &forms, &plan, &access, now).agent("n1");
+        let items = at(UNIX_EPOCH);
+        let Some(ResourceKind::Container(got)) = &items["containers/web/op-1"].kind else { panic!() };
+        assert_eq!(got.spec.env.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), IDENTITY_ENV);
+        let Some(mount::Source::Secret(mounted)) = &got.spec.mounts[0].source else { panic!() };
+        let token = |items: &Items| {
+            let secret = &items[&format!("secrets/web/{}", mounted.name)];
+            let Some(ResourceKind::Secret(secret)) = &secret.kind else { panic!() };
+            String::from_utf8(secret.data["token"].clone()).unwrap()
+        };
+        assert_eq!(atellar_auth::verify(b"key", &token(&items), UNIX_EPOCH).unwrap().name, "web/deployment/op");
+
+        // A new token changes the Secret alone.
+        let later = at(UNIX_EPOCH + std::time::Duration::from_secs(3600));
+        assert_ne!(token(&later), token(&items));
+        assert_eq!(later["containers/web/op-1"], items["containers/web/op-1"]);
+
+        let mut adopted = v1::Container::clone(got);
+        remove_access(&mut adopted);
+        assert_eq!(adopted, op);
     }
 
     #[test]

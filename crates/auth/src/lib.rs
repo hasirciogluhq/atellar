@@ -19,8 +19,8 @@ pub use action::{
 pub use bearer::{Bearer, Credential};
 pub use interceptor::{Authenticator, Interceptor, Principal, principal};
 pub use token::{
-    Claims, KEY_TTL, claimed_cluster, equal, hash, identity_token, is_signed, keep_renewed, new_secret, sign, verify,
-    workload_token,
+    Claims, KEY_TTL, claimed_cluster, equal, fingerprint, hash, identity_token, is_signed, keep_renewed, new_secret,
+    sign, verify, workload_token,
 };
 
 #[derive(Debug, thiserror::Error)]

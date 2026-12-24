@@ -138,6 +138,12 @@ pub fn claimed_cluster(token: &str) -> Option<String> {
     Some(claims(payload)?.cluster)
 }
 
+/// Tells values apart without telling anything about them to those who do not
+/// know the key.
+pub fn fingerprint(key: &[u8], values: &[u8]) -> String {
+    hex::encode(&hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, key), values).as_ref()[..5])
+}
+
 /// Checks a token's signature and expiry.
 pub fn verify(key: &[u8], token: &str, now: SystemTime) -> Result<Claims, Error> {
     let claims = decode(key, token).ok_or(Error::Invalid)?;

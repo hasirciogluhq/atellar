@@ -149,7 +149,9 @@ impl Reconciler {
                 }
             }
             let containers = cluster.list::<v1::Container>();
-            let wanted = control(&manager.name, &hub, &nodes, &containers, &jobs, now, &mut statuses);
+            let key = &manager.access.cluster_key;
+            let wanted = control(&manager.name, &hub, key, &nodes, &containers, &jobs, now);
+            statuses.extend(wanted.statuses);
             self.jobs = wanted.jobs;
             for c in wanted.update {
                 cluster.update(c).await?;

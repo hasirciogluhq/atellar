@@ -137,6 +137,7 @@ impl Manager {
             name: credentials.cluster.clone(),
             cluster: Cluster::new(store.clone(), wake.clone()),
             access: Access {
+                hub: credentials.hub.clone(),
                 manager: advertise,
                 ca_pem: credentials.ca_pem.clone(),
                 cluster_key: credentials.cluster_key.clone(),

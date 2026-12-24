@@ -101,10 +101,16 @@ impl Hub {
             "deployment" => Kind::Deployments,
             "daemonset" => Kind::DaemonSets,
             "job" => Kind::Jobs,
-            "cronjob" => Kind::CronJobs,
             _ => return Ok(None),
         };
-        let workload = match self.store.get(kind, namespace, name).await {
+        let mut workload = self.store.get(kind, namespace, name).await;
+        // The Manager reports these Jobs; what they may do is up to the CronJob.
+        if let Ok(AnyObject::Jobs(j)) = &workload
+            && let Some(cron_job) = j.owner.strip_prefix("cronjob/")
+        {
+            workload = self.store.get(Kind::CronJobs, namespace, cron_job).await;
+        }
+        let workload = match workload {
             Err(Error::NotFound) => return Ok(None),
             workload => workload?,
         };
