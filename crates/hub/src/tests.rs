@@ -60,6 +60,7 @@ on_every_store!(
     seed,
     blocks,
     certificates,
+    ingresses,
     key_rotation,
     manager_state,
     changes_are_fast,
@@ -683,6 +684,106 @@ async fn certificates([store, _]: Stores) {
     assert!(ready.status.certificate_ready);
     let second = admin.ingresses.create_ingress(ingress("shop-api", "/api")).await.unwrap().into_owned();
     assert!(second.status.certificate_ready, "the host has a certificate");
+}
+
+/// Ingresses with their own certificates show whether the Secret is good, and
+/// do not take hosts, paths or ports of others of their class.
+async fn ingresses([store, _]: Stores) {
+    let hub = TestHub::start_on(store).await;
+    let admin = hub.admin();
+    let manager = hub.internal(&hub.join_manager("eu").await.api_key);
+    let certificate = |names: &[&str]| {
+        let identity = Identity::new(atellar_pki::Kind::Hub, "", "x").with_sans(names.iter().copied());
+        hub.hub.ca.issue(&identity, SystemTime::now()).unwrap()
+    };
+    let secret = |cert_pem: &str, key_pem: &str| v1::Secret {
+        meta: system("cert").into(),
+        data: [("tls.crt", cert_pem), ("tls.key", key_pem)]
+            .map(|(k, v)| (k.to_owned(), v.as_bytes().to_vec()))
+            .into_iter()
+            .collect(),
+        ..Default::default()
+    };
+    let create = async |ingress: v1::Ingress| {
+        let request = v1::CreateIngressRequest { ingress: ingress.into(), ..Default::default() };
+        admin.ingresses.create_ingress(request).await.map(|i| i.into_owned())
+    };
+    let ingress = |name: &str, hosts: &[&str], path: &str, tls_secret: &str| v1::Ingress {
+        meta: system(name).into(),
+        hosts: strings(hosts),
+        path: path.into(),
+        service: "web".into(),
+        service_port: 80,
+        tls_secret: tls_secret.into(),
+        ..Default::default()
+    };
+    let port = |name: &str, port| v1::Ingress {
+        protocol: v1::IngressProtocol::Tcp.into(),
+        port,
+        ..ingress(name, &[], "", "")
+    };
+    let status = async || {
+        let ingress = admin.ingresses.get_ingress(get(SYSTEM_NAMESPACE, "web")).await.unwrap().into_owned();
+        (ingress.status.certificate_ready, ingress.status.message.clone())
+    };
+
+    let web = create(ingress("web", &["a.com", "*.b.com"], "/", "cert")).await.unwrap();
+    assert_eq!(web.status.message, "secret \"cert\": does not exist");
+    let (good, other) = (certificate(&["a.com", "*.b.com"]), certificate(&["a.com"]));
+    let request =
+        v1::CreateSecretRequest { secret: secret(&good.cert_pem, &good.key_pem).into(), ..Default::default() };
+    admin.secrets.create_secret(request).await.unwrap();
+    assert_eq!(status().await, (true, String::new()));
+    for (name, broken) in [
+        ("a host is missing", secret(&other.cert_pem, &other.key_pem)),
+        ("another key", secret(&good.cert_pem, &other.key_pem)),
+        ("no PEM", secret("x", "y")),
+        ("no key", v1::Secret { data: Default::default(), ..secret("", "") }),
+    ] {
+        admin.secrets.update_secret(broken).await.unwrap();
+        let (ready, message) = status().await;
+        assert!(!ready && message.starts_with("secret \"cert\": ") && !message.contains("KEY"), "{name}: {message}");
+    }
+    admin.secrets.update_secret(secret(&good.cert_pem, &good.key_pem)).await.unwrap();
+    assert_eq!(status().await, (true, String::new()));
+    admin.secrets.delete_secret(delete(SYSTEM_NAMESPACE, "cert")).await.unwrap();
+    assert_eq!(status().await, (false, "secret \"cert\": does not exist".into()));
+
+    // ACME is not asked for hosts with their own certificate.
+    let lease = v1::AcquireAcmeLeaseRequest { node: "n1".into(), host: "a.com".into(), ..Default::default() };
+    assert_eq!(code(manager.acquire_acme_lease(lease).await), Some(ErrorCode::FailedPrecondition));
+
+    create(port("smtp", 25)).await.unwrap();
+    let passthrough = v1::Ingress { tls_passthrough: true, ..ingress("x", &["a.com"], "", "") };
+    let foreign = v1::Ingress { class: "own".into(), ..ingress("foreign", &["a.com"], "/", "") };
+    for (ingress, want) in [
+        (ingress("x", &["c.com", "a.com"], "/", "cert"), Err("a.com/ is already used by ingress atellar-system/web")),
+        (port("x", 25), Err("port 25 is already used by ingress atellar-system/smtp")),
+        (ingress("x", &["a.com"], "/api", ""), Err("takes its certificate from secret atellar-system/cert")),
+        (passthrough, Err("a.com/ is already used")),
+        (ingress("api", &["a.com"], "/api", "cert"), Ok(())),
+        (foreign, Ok(())),
+    ] {
+        let result = create(ingress).await;
+        match want {
+            Ok(()) => drop(result.unwrap()),
+            Err(want) => {
+                let message = result.unwrap_err().message.unwrap();
+                assert!(message.contains(want), "{message:?}, want {want:?}");
+            }
+        }
+    }
+
+    // An ACME certificate is ready once every host has one.
+    create(ingress("two", &["one.com", "two.com"], "/", "")).await.unwrap();
+    for (host, ready) in [("one.com", false), ("two.com", true)] {
+        let issued = certificate(&[host]);
+        let (cert_pem, key_pem) = (issued.cert_pem.clone(), issued.key_pem.clone());
+        let request = v1::Certificate { host: host.into(), cert_pem, key_pem, ..Default::default() };
+        manager.put_certificate(request).await.unwrap();
+        let two = admin.ingresses.get_ingress(get(SYSTEM_NAMESPACE, "two")).await.unwrap().into_owned();
+        assert_eq!(two.status.certificate_ready, ready, "{host}");
+    }
 }
 
 /// What a Manager reports is stored, and what its first snapshot leaves out is

@@ -1,4 +1,5 @@
 use atellar_api::v1;
+use atellar_store::ListOptions;
 use connectrpc::ConnectError;
 
 use super::configs::versions;
@@ -27,6 +28,19 @@ impl Api for v1::Secret {
         }
         record(self, Some(old));
         Ok(())
+    }
+
+    /// Ingresses show whether the certificate in their Secret is good.
+    async fn written(&self, hub: &Hub) {
+        let refresh = async {
+            let mut ingresses =
+                hub.table::<v1::Ingress>().list(&ListOptions::namespace(self.meta.namespace.clone())).await?;
+            ingresses.retain(|i| i.tls_secret == self.meta.name);
+            hub.refresh_certificates(&ingresses).await
+        };
+        if let Err(e) = refresh.await {
+            tracing::warn!(namespace = self.meta.namespace, name = self.meta.name, "certificates of Ingresses: {e:#}");
+        }
     }
 
     fn view(&mut self, hub: &Hub) {

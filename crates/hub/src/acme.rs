@@ -45,12 +45,17 @@ fn meta(name: String) -> v1::Meta {
 }
 
 impl Hub {
-    /// The HTTP Ingresses of a host. Orders for other hosts are refused.
+    /// The HTTP Ingresses of a host whose certificate comes from ACME. Orders
+    /// for other hosts are refused.
     async fn ingresses_of(&self, host: &str) -> Result<Vec<Arc<v1::Ingress>>> {
         let http = ListOptions::field("protocol", enum_name::<IngressProtocol>(IngressProtocol::Http.into()));
-        let ingresses = self.table::<v1::Ingress>().list(&http.and_field("host", host)).await?;
+        let mut ingresses = self.table::<v1::Ingress>().list(&http).await?;
+        ingresses.retain(|i| {
+            let from_acme = i.is_built_in() && i.terminates_tls() && i.tls_secret.is_empty();
+            from_acme && i.all_hosts().iter().any(|h| h == host)
+        });
         if ingresses.is_empty() {
-            return Err(ConnectError::failed_precondition(format!("no HTTP Ingress uses host {host}")));
+            return Err(ConnectError::failed_precondition(format!("no HTTP Ingress needs a certificate for {host}")));
         }
         Ok(ingresses)
     }
@@ -100,12 +105,7 @@ impl Hub {
         };
         self.crypt.seal_secret(&mut secret);
         self.ensure(secret).await?;
-        for ingress in ingresses {
-            self.change(&ingress.meta, |i: &mut v1::Ingress| {
-                !std::mem::replace(&mut i.status.get_or_insert_default().certificate_ready, true)
-            })
-            .await?;
-        }
+        self.refresh_certificates(&ingresses).await?;
         for config in self.table::<v1::Config>().list(&ListOptions::namespace(SYSTEM_NAMESPACE)).await? {
             if config.meta.name.starts_with(CHALLENGE_PREFIX) && config.data.get("host") == Some(&host) {
                 self.discard(Kind::Configs, SYSTEM_NAMESPACE, &config.meta.name).await?;
@@ -116,7 +116,7 @@ impl Hub {
 }
 
 /// Checks that the key belongs to the certificate and that it is for the host.
-fn check_certificate(host: &str, cert_pem: &str, key_pem: &str) -> anyhow::Result<()> {
+pub(crate) fn check_certificate(host: &str, cert_pem: &str, key_pem: &str) -> anyhow::Result<()> {
     let key = certified_key(cert_pem, key_pem)?;
     verify_server_name(&ParsedCertificate::try_from(&key.cert[0])?, &ServerName::try_from(host)?)?;
     Ok(())
