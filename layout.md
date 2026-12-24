@@ -38,7 +38,7 @@ atellar/
 │   ├── endpoint/                 container veth, addresses, routes, neighbors, VRF devices, sysctls
 │   ├── backbone/                 WireGuard, backbone routes, probing, hole punching, relay forwarder
 │   ├── origin/                   ingress tunnel: listener (agent side) and dialer (ingress side)
-│   ├── host/                     files and services (systemd, OpenRC) written by the install commands
+│   ├── host/                     what Atellar puts on a machine: services (systemd, OpenRC), private files
 │   └── e2e/                      end-to-end topology on Docker or VMs and the suite that runs on it
 ├── scripts/release/              package, install and uninstall scripts
 ├── tools/

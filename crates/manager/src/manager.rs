@@ -2,11 +2,11 @@ use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use atellar_api::v1;
-use atellar_auth::{Bearer, Credential, Interceptor, KEY_TTL};
+use atellar_auth::{Bearer, Credential, Interceptor};
 use atellar_pki::{Issued, KeyPair, Transport};
 use atellar_store::{Memory, Postgres, Store};
 use atellar_stream::{Feed, Mirror};
@@ -35,12 +35,6 @@ const RENEW_LEASE_EVERY: Duration = Duration::from_secs(5);
 const HUB_QUEUE: usize = 256;
 
 const HUB_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// API keys are renewed at this age.
-const RENEW_KEY_AFTER: Duration = Duration::from_secs(KEY_TTL.as_secs() / 3);
-const RETRY_KEY_AFTER: Duration = Duration::from_secs(60);
-/// How often the age of the API key is checked; the clock may jump.
-const CHECK_KEY_EVERY: Duration = Duration::from_secs(3600);
 
 /// One Manager replica.
 pub struct Config {
@@ -269,27 +263,13 @@ impl Manager {
     /// the key is at most: only renewals write it.
     async fn keep_api_key(&self) -> ! {
         let modified = std::fs::metadata(&self.path).and_then(|m| m.modified());
-        let mut renewed = modified.unwrap_or(UNIX_EPOCH);
-        loop {
-            let left = RENEW_KEY_AFTER.saturating_sub(renewed.elapsed().unwrap_or_default());
-            if !left.is_zero() {
-                sleep(left.min(CHECK_KEY_EVERY)).await;
-                continue;
-            }
-            match self.keys.renew_api_key(v1::RenewApiKeyRequest::default()).await {
-                Ok(key) => {
-                    let secret = key.into_owned().secret;
-                    self.api_key.set(secret.clone());
-                    self.save(|c| c.api_key = secret);
-                    renewed = SystemTime::now();
-                    tracing::info!("api key renewed");
-                }
-                Err(e) => {
-                    tracing::warn!("renew api key: {e}");
-                    sleep(RETRY_KEY_AFTER).await;
-                }
-            }
-        }
+        let renew = || async {
+            let secret = self.keys.renew_api_key(v1::RenewApiKeyRequest::default()).await?.into_owned().secret;
+            self.api_key.set(secret.clone());
+            self.save(|c| c.api_key = secret);
+            Ok(())
+        };
+        atellar_auth::keep_renewed(modified.unwrap_or(UNIX_EPOCH), renew).await
     }
 
     fn save(&self, change: impl FnOnce(&mut Credentials)) {

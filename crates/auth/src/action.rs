@@ -49,7 +49,7 @@ pub fn workload_scopes(name: &str) -> Option<&'static [&'static str]> {
 /// The roles the Hub seeds with their scopes; they cannot be changed.
 pub const BUILTIN_ROLES: &[(&str, &[&str])] = &[
     ("admin", &["admin"]),
-    ("deployer", &["read", "workloads:write", "network:write", "configs:write", "secrets:write"]),
+    ("deployer", &["read", "workloads:write", "network:write", "configs:write", "secrets:write", "objects:write"]),
     ("viewer", &["read"]),
 ];
 
@@ -62,7 +62,8 @@ const GROUPS: &[(&str, &[&str])] = &[
 /// The kinds that the `read` scope does not cover.
 const SENSITIVE: &[&str] = &["secrets", "api_keys"];
 
-/// The tables whose actions exist; read-only views count as kinds too.
+/// The tables whose actions exist; read-only views count as kinds too. The
+/// objects of one custom kind are `objects/<kind>`.
 const KINDS: &[&str] = &[
     "namespaces",
     "clusters",
@@ -77,6 +78,8 @@ const KINDS: &[&str] = &[
     "network_policies",
     "configs",
     "secrets",
+    "kinds",
+    "objects",
     "users",
     "api_keys",
     "roles",
@@ -103,17 +106,36 @@ fn grants(scope: &str, action: Action<'_>) -> bool {
         Action::WorkloadDns => return scope == "workload.dns",
         Action::WorkloadIngress => return scope == "workload.ingress",
     };
-    if !KINDS.contains(&kind) {
+    if !exists(kind) {
         return false;
     }
     match scope.split_once(':') {
         None => scope == "admin" || (scope == "read" && verb == Verb::Read && !SENSITIVE.contains(&kind)),
         // Writing includes reading.
         Some((on, granted)) => {
-            (on == kind || group(on).is_some_and(|kinds| kinds.contains(&kind)))
+            (on == kind || group(on).is_some_and(|kinds| kinds.contains(&kind)) || (on == "objects" && custom(kind)))
                 && (granted == "write" || granted == verb.as_str())
         }
     }
+}
+
+/// Whether `held` allow everything that `scope` grants.
+pub fn covers<S: AsRef<str>>(held: &[S], scope: &str) -> bool {
+    let on = scope.split_once(':').map_or(scope, |(on, _)| on);
+    KINDS.iter().copied().chain(custom(on).then_some(on)).all(|kind| {
+        [Verb::Read, Verb::Write].into_iter().all(|verb| {
+            let action = Action::Kind(kind, verb);
+            !grants(scope, action) || allows(held, action)
+        })
+    })
+}
+
+fn exists(kind: &str) -> bool {
+    KINDS.contains(&kind) || custom(kind)
+}
+
+fn custom(kind: &str) -> bool {
+    kind.strip_prefix("objects/").is_some_and(|name| !name.is_empty())
 }
 
 fn group(name: &str) -> Option<&'static [&'static str]> {
@@ -124,7 +146,7 @@ fn group(name: &str) -> Option<&'static [&'static str]> {
 pub fn valid_scope(scope: &str) -> bool {
     match scope.split_once(':') {
         None => scope == "admin" || scope == "read",
-        Some((on, verb)) => (KINDS.contains(&on) || group(on).is_some()) && (verb == "read" || verb == "write"),
+        Some((on, verb)) => (exists(on) || group(on).is_some()) && (verb == "read" || verb == "write"),
     }
 }
 
@@ -156,11 +178,42 @@ mod tests {
             (workload_scopes("dns").unwrap(), Action::WorkloadDns, true),
             (workload_scopes("dns").unwrap(), Action::WorkloadIngress, false),
             (workload_scopes("ingress").unwrap(), Action::WorkloadIngress, true),
+            (&["read"], Action::Kind("objects/postgres", Read), true),
+            (&["objects:write"], Action::Kind("objects/postgres", Write), true),
+            (&["objects/postgres:write"], Action::Kind("objects/postgres", Read), true),
+            (&["objects/postgres:write"], Action::Kind("objects/redis", Read), false),
+            (&["objects/postgres:write"], Action::Kind("objects", Read), false),
+            (ADMIN_SCOPES, Action::Kind("objects/", Read), false),
             (ADMIN_SCOPES, Action::Kind("unknown", Read), false),
             (&["unknown:write"], Action::Kind("unknown", Read), false),
             (&[], Action::Kind("nodes", Read), false),
         ] {
             assert_eq!(allows(scopes, action), want, "{scopes:?} {action:?}");
+        }
+    }
+
+    #[test]
+    fn scopes_cover_scopes() {
+        for (held, scope, want) in [
+            (ADMIN_SCOPES, "admin", true),
+            (&["read"], "read", true),
+            (&["read"], "configs:read", true),
+            (&["read"], "secrets:read", false),
+            (&["read", "jobs:write"], "jobs:write", true),
+            (&["jobs:write"], "workloads:write", false),
+            (
+                &["containers:write", "deployments:write", "daemon_sets:write", "jobs:write", "cron_jobs:write"],
+                "workloads:write",
+                true,
+            ),
+            (&["workloads:write"], "jobs:read", true),
+            (&["workloads:write", "secrets:write"], "admin", false),
+            (&["objects:write"], "objects/postgres:write", true),
+            (&["objects/postgres:write"], "objects:read", false),
+            (&["objects/postgres:write"], "objects/redis:read", false),
+            (&[], "configs:read", false),
+        ] {
+            assert_eq!(covers(held, scope), want, "{held:?} {scope}");
         }
     }
 
@@ -171,6 +224,8 @@ mod tests {
             ("read", true),
             ("jobs:write", true),
             ("workloads:read", true),
+            ("objects/postgres:read", true),
+            ("objects/:read", false),
             ("jobs:delete", false),
             ("nope:read", false),
             ("jobs", false),

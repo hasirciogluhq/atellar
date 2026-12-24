@@ -1,6 +1,4 @@
-use std::fs::{self, File, Permissions};
-use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
@@ -47,19 +45,7 @@ impl Credentials {
 
     /// Writes the file atomically, readable by its owner only.
     pub fn save(&self, path: &Path) -> Result<()> {
-        let write = || -> Result<()> {
-            if let Some(dir) = path.parent().filter(|dir| !dir.exists()) {
-                fs::create_dir_all(dir)?;
-                fs::set_permissions(dir, Permissions::from_mode(0o700))?;
-            }
-            let mut temporary = path.as_os_str().to_owned();
-            temporary.push(".tmp");
-            let mut file = File::options().write(true).create(true).truncate(true).mode(0o600).open(&temporary)?;
-            file.write_all(&serde_json::to_vec_pretty(self)?)?;
-            file.sync_all()?;
-            Ok(fs::rename(&temporary, path)?)
-        };
-        write().with_context(|| format!("save credentials {}", path.display()))
+        atellar_host::write_private(path, &serde_json::to_vec_pretty(self)?).context("save credentials")
     }
 }
 
@@ -85,6 +71,8 @@ pub async fn join(hub: &str, token: &str, ca_hash: &str) -> Result<Credentials> 
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
 
     /// What the Go implementation writes.

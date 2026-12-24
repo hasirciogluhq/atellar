@@ -13,12 +13,15 @@ mod interceptor;
 mod token;
 
 pub use action::{
-    ADMIN_SCOPES, Action, BUILTIN_ROLES, MANAGER_SCOPES, NODE_SCOPES, SYSTEM_NAMESPACE, Verb, allows, valid_scope,
-    workload_scopes,
+    ADMIN_SCOPES, Action, BUILTIN_ROLES, MANAGER_SCOPES, NODE_SCOPES, SYSTEM_NAMESPACE, Verb, allows, covers,
+    valid_scope, workload_scopes,
 };
 pub use bearer::{Bearer, Credential};
 pub use interceptor::{Authenticator, Interceptor, Principal, principal};
-pub use token::{Claims, KEY_TTL, equal, hash, is_signed, new_secret, sign, verify, workload_token};
+pub use token::{
+    Claims, KEY_TTL, claimed_cluster, equal, hash, identity_token, is_signed, keep_renewed, new_secret, sign, verify,
+    workload_token,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

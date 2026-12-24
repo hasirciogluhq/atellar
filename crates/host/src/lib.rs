@@ -1,8 +1,10 @@
-//! The machine level steps of the install commands: files under `/etc` and the
-//! service of a role, as a systemd unit or an OpenRC script.
+//! What Atellar puts on a machine: files under `/etc` and the service of a role,
+//! as a systemd unit or an OpenRC script, for the install commands; private
+//! files for the roles.
 
-use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::fs::{self, DirBuilder, File};
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -45,6 +47,23 @@ fn run(command: &[&str]) -> Result<()> {
     let text = [out.stdout, out.stderr].concat();
     ensure!(out.status.success(), "{line}: {}: {}", String::from_utf8_lossy(&text).trim(), out.status);
     Ok(())
+}
+
+/// Replaces a file atomically; only its owner may read it, and directories
+/// created for it.
+pub fn write_private(path: &Path, data: &[u8]) -> Result<()> {
+    let write = || {
+        if let Some(dir) = path.parent() {
+            DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        }
+        let mut temporary = path.as_os_str().to_owned();
+        temporary.push(".tmp");
+        let mut file = File::options().write(true).create(true).truncate(true).mode(0o600).open(&temporary)?;
+        file.write_all(data)?;
+        file.sync_all()?;
+        fs::rename(&temporary, path)
+    };
+    write().with_context(|| path.display().to_string())
 }
 
 impl Host {
@@ -235,5 +254,19 @@ depend() {
         let err = run(&["sh", "-c", "echo why >&2; exit 3"]).unwrap_err().to_string();
         assert!(err.contains("why") && err.contains('3'), "{err}");
         assert!(run(&["/no/such/command"]).is_err());
+    }
+
+    #[test]
+    fn private_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("etc/agent.json");
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        for data in ["first", "2nd"] {
+            write_private(&path, data.as_bytes()).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), data);
+            assert_eq!((mode(&path), mode(path.parent().unwrap())), (0o600, 0o700));
+        }
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1, "no temporary file is left");
+        assert!(write_private(&path.join("below a file"), b"").is_err());
     }
 }

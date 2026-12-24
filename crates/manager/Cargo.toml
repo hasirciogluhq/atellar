@@ -14,6 +14,7 @@ async-trait.workspace = true
 atellar-api.workspace = true
 atellar-auth.workspace = true
 atellar-cron.workspace = true
+atellar-host.workspace = true
 atellar-ipam.workspace = true
 atellar-pki.workspace = true
 atellar-policy.workspace = true

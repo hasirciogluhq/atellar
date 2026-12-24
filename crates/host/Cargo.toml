@@ -1,6 +1,6 @@
 [package]
 name = "atellar-host"
-description = "Files and services written by the install commands"
+description = "Files and services of Atellar on a machine"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
