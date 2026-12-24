@@ -40,6 +40,9 @@ pub struct Spec {
     /// NAME=SECRET/KEY, or NAME=SECRET for every key prefixed with NAME (repeatable)
     #[arg(long, value_parser = env_secret)]
     env_secret: Vec<v1::EnvVar>,
+    /// every key of config/NAME or secret/NAME (repeatable)
+    #[arg(long, value_parser = env_from)]
+    env_from: Vec<v1::EnvVar>,
     /// PATH=CONFIG[/KEY]: a Config as a directory, or one key as a file (repeatable)
     #[arg(long, value_parser = mount_config)]
     mount_config: Vec<v1::Mount>,
@@ -82,6 +85,9 @@ pub struct Spec {
     /// use the node's network (system namespace only)
     #[arg(long)]
     host_network: bool,
+    /// role the containers have in their namespace; they get a credential for the Hub API
+    #[arg(long)]
+    role: String,
     /// all capabilities and devices (system namespace only)
     #[arg(long)]
     privileged: bool,
@@ -105,7 +111,7 @@ impl Spec {
             command: self.command.concat(),
             args: self.args.concat(),
             working_dir: self.workdir,
-            env: [self.env, self.env_config, self.env_secret].concat(),
+            env: [self.env_from, self.env, self.env_config, self.env_secret].concat(),
             mounts: [self.mount_config, self.mount_secret, self.mount_host].concat(),
             resources: v1::Resources {
                 cpu_request_millis: self.cpu,
@@ -123,6 +129,7 @@ impl Spec {
             readiness_probe: self.readiness_probe.into(),
             host_network: self.host_network,
             privileged: self.privileged,
+            role: self.role,
             ..Default::default()
         };
         let placement = v1::Placement {
@@ -171,6 +178,16 @@ fn env_config(s: &str) -> Result<v1::EnvVar> {
 fn env_secret(s: &str) -> Result<v1::EnvVar> {
     let (name, secret) = parse_ref(s)?;
     Ok(v1::EnvVar { name, source: Some(env_var::Source::Secret(secret.into())), ..Default::default() })
+}
+
+fn env_from(s: &str) -> Result<v1::EnvVar> {
+    let whole = |name: &str| v1::KeyRef { name: name.into(), ..Default::default() }.into();
+    let source = match s.split_once('/') {
+        Some(("config", name)) if !name.is_empty() => env_var::Source::Config(whole(name)),
+        Some(("secret", name)) if !name.is_empty() => env_var::Source::Secret(whole(name)),
+        _ => bail!("{s:?}: want config/NAME or secret/NAME"),
+    };
+    Ok(v1::EnvVar { source: Some(source), ..Default::default() })
 }
 
 fn mount_config(s: &str) -> Result<v1::Mount> {
@@ -238,7 +255,7 @@ fn parse_cpu(s: &str) -> Result<i64> {
 
 /// Reads a quantity with an optional SI (K, M, G, T) or binary (Ki, Mi, Gi,
 /// Ti) suffix.
-fn parse_bytes(s: &str) -> Result<i64> {
+pub fn parse_bytes(s: &str) -> Result<i64> {
     const UNITS: [(&str, i64); 8] = [
         ("Ki", 1 << 10),
         ("Mi", 1 << 20),
@@ -365,6 +382,12 @@ mod tests {
         assert_eq!(parse_ref("A=app").unwrap(), ("A".into(), key("app", "")));
         for input in ["A", "=app", "A="] {
             assert!(parse_ref(input).is_err(), "{input}");
+        }
+        let whole = |s| env_from(s).map(|e| (e.name, e.source)).ok();
+        assert_eq!(whole("config/app"), Some((String::new(), Some(env_var::Source::Config(key("app", "").into())))));
+        assert_eq!(whole("secret/db"), Some((String::new(), Some(env_var::Source::Secret(key("db", "").into())))));
+        for input in ["app", "config/", "configs/app"] {
+            assert_eq!(whole(input), None, "{input}");
         }
         for (input, host, read_only) in [("/a=/b", "/b", false), ("/a=/b:ro", "/b", true)] {
             let m = mount_host(input).unwrap();

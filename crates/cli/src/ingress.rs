@@ -9,8 +9,8 @@ use crate::run_role;
 pub enum Command {
     /// Run the edge proxy (the ingress system DaemonSet runs this)
     #[command(long_about = "Run the edge proxy: HTTPS for every HTTP Ingress with certificates from
-ACME (HTTP-01 or TLS-ALPN-01), HTTP to HTTPS redirects, and a listener for
-every TCP Ingress. Requests reach backends in any cluster through origin
+ACME (HTTP-01 or TLS-ALPN-01) or a Secret, HTTP to HTTPS redirects, and a
+listener for every public TCP port. Requests reach backends in any cluster through origin
 tunnels to their nodes. The Manager sets the
 ATELLAR_MANAGER, ATELLAR_TOKEN, ATELLAR_CA, ATELLAR_NODE and
 ATELLAR_BACKBONE_IP environment of the system DaemonSet's containers.")]
@@ -28,6 +28,9 @@ pub struct Flags {
     /// HTTPS listen address
     #[arg(long, env = "ATELLAR_INGRESS_HTTPS", default_value = ":443")]
     https: String,
+    /// address of the Prometheus metrics; empty means port 7475 of the node's backbone address
+    #[arg(long, env = "ATELLAR_INGRESS_METRICS")]
+    metrics: String,
     /// ACME directory URL
     #[arg(long, env = "ATELLAR_ACME_DIRECTORY", default_value = "https://acme-v02.api.letsencrypt.org/directory")]
     acme_directory: String,
@@ -41,9 +44,9 @@ pub struct Flags {
 
 impl Command {
     pub async fn run(self) -> Result<()> {
-        let Command::Run(Flags { http, https, acme_directory, acme_email, acme_ca }) = self;
+        let Command::Run(Flags { http, https, metrics, acme_directory, acme_email, acme_ca }) = self;
         let acme = AcmeConfig { directory: acme_directory, email: acme_email, ca_pem: acme_ca };
-        let config = Config { http, https, acme, workload: Workload::from_env()? };
+        let config = Config { http, https, metrics, acme, workload: Workload::from_env()? };
         run_role(|shutdown| atellar_ingress::run(config, shutdown)).await
     }
 }
