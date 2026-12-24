@@ -1,11 +1,15 @@
-//! Runs the `atellar` binary against a Hub that knows one deployment.
+//! Runs the `atellar` binary against a Hub that knows one deployment, and
+//! against a real one with a Manager.
 
+use std::ops::Deref;
 use std::path::Path;
 use std::process::{Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use atellar_api::v1;
+use atellar_client::Client;
+use atellar_hub::testing::{ADMIN_TOKEN, TestHub};
 use atellar_pki::testing::Pki;
 use atellar_pki::{Identity, Kind};
 use connectrpc::{ConnectError, ErrorCode, Response, Router, handler_fn, streaming_handler_fn};
@@ -26,12 +30,25 @@ struct State {
     credentials: Vec<String>,
 }
 
-struct Hub {
+/// An operator's machine and the Hub it logs in to.
+struct Operator {
     addr: String,
     ca_hash: String,
-    state: Arc<Mutex<State>>,
     dir: TempDir,
+}
+
+struct Hub {
+    operator: Operator,
+    state: Arc<Mutex<State>>,
     _server: AbortOnDropHandle<()>,
+}
+
+impl Deref for Hub {
+    type Target = Operator;
+
+    fn deref(&self) -> &Operator {
+        &self.operator
+    }
 }
 
 impl Hub {
@@ -56,8 +73,13 @@ impl Hub {
         let server = AbortOnDropHandle::new(tokio::spawn(async move {
             atellar_pki::serve(listener, router, &key_pair, CancellationToken::new()).await.unwrap();
         }));
-        let ca_hash = pki.ca.hash().to_string();
-        Self { addr, ca_hash, state, dir: tempfile::tempdir().unwrap(), _server: server }
+        Self { operator: Operator::new(addr, pki.ca.hash().to_string()), state, _server: server }
+    }
+}
+
+impl Operator {
+    fn new(addr: String, ca_hash: String) -> Self {
+        Self { addr, ca_hash, dir: tempfile::tempdir().unwrap() }
     }
 
     fn config(&self) -> std::path::PathBuf {
@@ -320,4 +342,79 @@ async fn usage_errors_and_help() {
         let output = hub.command(args).env("ATELLAR_CONTEXT", "x").output().await.unwrap();
         assert!(output.status.success() && String::from_utf8(output.stdout).unwrap().starts_with(want), "{args:?}");
     }
+}
+
+/// From an empty Hub to a cluster with workloads, with the commands of the
+/// documentation.
+#[tokio::test]
+async fn operates_a_cluster() {
+    let hub = TestHub::start().await;
+    let addr = hub.addr.to_string();
+    let client = Client::new(&addr, ADMIN_TOKEN, hub.hub.ca_pem()).unwrap();
+    let kind = v1::JoinTokenKind::Manager.into();
+    let join_token = v1::JoinToken { kind, cluster: "eu".into(), ..Default::default() }.into();
+    let request = v1::CreateJoinTokenRequest { join_token, ..Default::default() };
+    let token = client.join_tokens.create_join_token(request).await.unwrap().into_owned();
+    let operator = Operator::new(addr.clone(), token.ca_cert_hash);
+    operator.login(ADMIN_TOKEN, "test").await.unwrap();
+
+    let created = operator.run(&["join-tokens", "create", "--kind", "manager", "--cluster", "eu"]).await.unwrap();
+    // atellar manager join --hub <hub> --token <token> --ca-cert-hash <hash>
+    let words: Vec<&str> = created.split_whitespace().collect();
+    let credentials = operator.dir.path().join("manager.json");
+    let credentials = credentials.to_str().unwrap();
+    let join = ["manager", "join", "--hub", &addr, "--token", words[6], "--ca-cert-hash", words[8]];
+    operator.run(&[&join[..], &["--credentials", credentials]].concat()).await.unwrap();
+    // The Manager needs its address before it listens.
+    let free = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().to_string();
+    let run = ["manager", "run", "--listen", &free, "--advertise", &free, "--credentials", credentials];
+    let mut manager = operator.command(&run).stderr(Stdio::null()).spawn().unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !operator.run(&["clusters", "list"]).await.unwrap().contains("eu    yes") {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the Manager did not connect");
+
+    let deployment = "deployments create api -n web --image nginx --replicas 2 --cpu 250m --memory 64Mi --env A=1 \
+                      --env-config MODE=app/mode --readiness-probe http:80/healthz";
+    for (command, want) in [
+        ("whoami", Ok("admin")),
+        ("contexts list", Ok("*  ")),
+        ("namespaces create web --label team=a", Ok("web")),
+        ("namespaces create bad --type public", Err(r#""public" is not one of default, private"#)),
+        ("namespaces list -l team=a", Ok("default")),
+        ("configs create app -n web --from-literal mode=prod", Ok("app")),
+        (deployment, Ok("0/2")),
+        ("deployments scale api 3 -n web", Ok("0/3")),
+        ("deployments set-image api nginx:1.27 -n web", Ok("nginx:1.27")),
+        ("deployments get api -n web", Ok(r#""250""#)),
+        ("-o json deployments list -n web", Ok(r#""nginx:1.27""#)),
+        ("services create api -n web --selector app=api --port http:80:8080", Ok("80:8080/tcp")),
+        ("clusters label eu region=eu", Ok("eu")),
+        ("deployments delete api -n web", Ok("api deleted")),
+        ("deployments get api -n web", Err("not_found")),
+    ] {
+        let output = operator.run(&command.split_whitespace().collect::<Vec<_>>()).await;
+        let matches = match (&output, want) {
+            (Ok(output), Ok(want)) | (Err(output), Err(want)) => output.contains(want),
+            _ => false,
+        };
+        assert!(matches, "{command}: {output:?}, want {want:?}");
+    }
+
+    // An API key a third into its lifetime is replaced by the next command, and
+    // the new one works.
+    operator.run(&["users", "create", "ops"]).await.unwrap();
+    let key = operator.run(&["api-keys", "create", "--user", "ops"]).await.unwrap();
+    operator.login(key.trim(), "ops").await.unwrap();
+    let mut config = operator.read_config();
+    config["contexts"]["ops"]["renewed"] = json!("2020-01-02T03:04:05Z");
+    std::fs::write(operator.config(), config.to_string()).unwrap();
+    for _ in 0..2 {
+        assert!(operator.run(&["whoami"]).await.unwrap().contains("ops"));
+        assert_ne!(operator.read_config()["contexts"]["ops"]["token"], key.trim());
+    }
+    manager.kill().await.unwrap();
 }

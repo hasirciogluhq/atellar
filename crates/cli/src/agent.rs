@@ -5,7 +5,7 @@ use clap::{Args, Subcommand};
 
 use crate::install::{Install, joined};
 use crate::spec::{self, Labels, List};
-use crate::{Env, init_logging};
+use crate::{Env, run_role};
 
 #[derive(Subcommand)]
 pub enum Command {
@@ -55,7 +55,6 @@ pub struct Join {
 
 /// The flags of agent run and agent install.
 #[derive(Args)]
-#[expect(dead_code, reason = "read by the agent, which `run` does not start yet")]
 pub struct Flags {
     /// credentials file from "agent join"
     #[arg(long, env = "ATELLAR_CREDENTIALS", default_value = "/etc/atellar/agent.json")]
@@ -79,9 +78,12 @@ impl Command {
                     let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").context("hostname")?;
                     j.name = hostname.trim_end().into();
                 }
-                let cluster = role::join(&j, env.host.path(&j.credentials)).await?;
-                let credentials = j.credentials.display();
-                writeln!(env.out, "node {} joined cluster {cluster}; credentials in {credentials}", j.name)?;
+                let labels = j.label.into_iter().flatten().collect();
+                let joined =
+                    atellar_agent::join(j.manager.concat(), &j.token, &j.ca_cert_hash, &j.name, labels).await?;
+                joined.save(&env.host.path(&j.credentials))?;
+                let (node, cluster, credentials) = (joined.node, joined.cluster, j.credentials.display());
+                writeln!(env.out, "node {node} joined cluster {cluster}; credentials in {credentials}")?;
                 Ok(writeln!(env.out, "next: atellar agent install")?)
             }
             Command::Install(install) => {
@@ -95,23 +97,10 @@ impl Command {
                 )
             }
             Command::Run(flags) => {
-                init_logging();
-                role::run(flags).await
+                let Flags { credentials, containerd, dns_domain } = flags;
+                let config = atellar_agent::Config { credentials, containerd, dns_domain };
+                run_role(|shutdown| atellar_agent::run(config, shutdown)).await
             }
         }
-    }
-}
-
-/// The calls into the agent crate, which is still empty.
-mod role {
-    use super::{Flags, Join, PathBuf, Result, bail};
-
-    /// Joins, saves the credentials and returns the cluster.
-    pub async fn join(_: &Join, _credentials: PathBuf) -> Result<String> {
-        bail!("this build does not contain the agent yet")
-    }
-
-    pub async fn run(_: Flags) -> Result<()> {
-        bail!("this build does not contain the agent yet")
     }
 }
