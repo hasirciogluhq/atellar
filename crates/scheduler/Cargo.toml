@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 atellar-api.workspace = true
 atellar-store.workspace = true
+buffa.workspace = true
 thiserror.workspace = true
 
 [lints]

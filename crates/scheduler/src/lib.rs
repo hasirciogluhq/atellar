@@ -4,6 +4,7 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 
 use atellar_api::{EnumValue, v1::RuntimeClass};
+use buffa::Map;
 
 /// No node satisfies the request; the container stays pending.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -14,7 +15,7 @@ pub struct NoNode;
 #[derive(Clone, Copy, Debug)]
 pub struct Node<'a> {
     pub name: &'a str,
-    pub labels: &'a HashMap<String, String>,
+    pub labels: &'a Map<String, String>,
     pub free_cpu_millis: i64,
     pub free_memory_bytes: i64,
     pub runtime_classes: &'a [EnumValue<RuntimeClass>],
@@ -25,7 +26,7 @@ pub struct Node<'a> {
 pub struct Request<'a> {
     pub cpu_millis: i64,
     pub memory_bytes: i64,
-    pub node_selector: &'a HashMap<String, String>,
+    pub node_selector: &'a Map<String, String>,
     pub runtime_class: EnumValue<RuntimeClass>,
     /// Containers of the same owner per node, to spread replicas.
     pub siblings: &'a HashMap<String, usize>,
@@ -50,14 +51,14 @@ pub fn pick(nodes: &[Node<'_>], r: &Request<'_>) -> Result<usize, NoNode> {
 mod tests {
     use super::*;
 
-    fn map<V>(entries: impl IntoIterator<Item = (&'static str, V)>) -> HashMap<String, V> {
-        entries.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()
+    fn siblings<const N: usize>(entries: [(&str, usize); N]) -> HashMap<String, usize> {
+        entries.map(|(node, n)| (node.to_owned(), n)).into()
     }
 
     #[test]
     fn picks() {
-        let zone = map([("zone", "x".to_owned())]);
-        let (any, alone) = (map([]), map([]));
+        let zone = Map::from_iter([("zone".to_owned(), "x".to_owned())]);
+        let (any, alone) = (Map::default(), siblings([]));
         let gvisor = [RuntimeClass::Gvisor.into()];
         let node = |name, free_cpu_millis, gib: i64, labels, runtime_classes| Node {
             name,
@@ -78,8 +79,8 @@ mod tests {
         for (name, req, want) in [
             ("most free memory, then name", req, Some("b")),
             ("selector", Request { node_selector: &zone, ..req }, Some("c")),
-            ("spread beats free memory", Request { siblings: &map([("b", 1), ("c", 1)]), ..req }, Some("a")),
-            ("fewest siblings", Request { siblings: &map([("a", 2), ("b", 2), ("c", 1)]), ..req }, Some("c")),
+            ("spread beats free memory", Request { siblings: &siblings([("b", 1), ("c", 1)]), ..req }, Some("a")),
+            ("fewest siblings", Request { siblings: &siblings([("a", 2), ("b", 2), ("c", 1)]), ..req }, Some("c")),
             ("cpu does not fit", Request { cpu_millis: 2000, node_selector: &zone, ..req }, Some("c")),
             ("runtime class", Request { runtime_class: gvisor[0], node_selector: &any, ..req }, Some("b")),
             ("runtime class elsewhere", Request { runtime_class: gvisor[0], node_selector: &zone, ..req }, None),
