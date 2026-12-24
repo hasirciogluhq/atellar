@@ -1,0 +1,25 @@
+[package]
+name = "atellar-operator"
+description = "SDK for operators: programs that keep custom objects running"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+atellar-api.workspace = true
+atellar-client.workspace = true
+atellar-events.workspace = true
+atellar-stream.workspace = true
+buffa.workspace = true
+serde.workspace = true
+serde_urlencoded = "0.7"
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true
