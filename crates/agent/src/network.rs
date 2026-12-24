@@ -1,0 +1,520 @@
+//! The node's data plane: routing domains, container interfaces, the eBPF maps,
+//! WireGuard and the nftables table.
+//!
+//! Map entries are compared with what this process wrote; entries an earlier
+//! agent left behind stay until a key is used again, which is harmless: kernel
+//! routes and nftables are always replaced as a whole.
+
+use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow};
+use async_trait::async_trait;
+use atellar_api::v1;
+use atellar_backbone::{Backbone, PrivateKey};
+use atellar_datapath::{DEFAULT_DOMAIN, Datapath, Flows, domain_id};
+use atellar_endpoint::{Endpoints, Links, delete_netns, mac, new_netns, vrf_name};
+use atellar_origin::{Route, Server, Target};
+use ipnet::IpNet;
+use nix::errno::Errno;
+use nix::libc::{IPPROTO_TCP, IPPROTO_UDP};
+use nix::net::if_::{if_indextoname, if_nametoindex};
+use tokio::net::TcpListener;
+use tokio::time::sleep;
+
+use crate::desired::{self, Assignment, veth_name};
+
+const RETRY_AFTER: Duration = Duration::from_secs(5);
+
+/// The network of a container.
+pub struct Attachment {
+    pub netns: PathBuf,
+    /// How the node reaches the container.
+    pub route: Route,
+}
+
+/// The data plane as the agent uses it; tests use a fake. Containers in the
+/// host's network are never attached.
+#[async_trait]
+pub trait Network: Send + Sync {
+    /// Creates the container's network namespace and interface, or finds them
+    /// after an agent restart.
+    async fn attach(&self, assignment: &Assignment) -> Result<Attachment>;
+    /// Removes them by runtime ID; missing parts are fine.
+    async fn detach(&self, id: &str) -> Result<()>;
+    /// Moves a container from the cgroup of its last task to that of the new one
+    /// (0 is none) for socket load balancing in `domain`.
+    async fn cgroup(&self, old: u64, new: u64, domain: Option<u32>) -> Result<()>;
+    /// Brings the node's network to `wanted`. It continues past errors and
+    /// returns them all, so one bad object does not block the rest.
+    async fn apply(&self, wanted: &desired::Network) -> Result<()>;
+    async fn health(&self) -> Vec<v1::PeerState>;
+}
+
+pub struct NodeNetwork {
+    backbone_ip: Ipv4Addr,
+    endpoints: Endpoints,
+    backbone: Backbone,
+    state: tokio::sync::Mutex<State>,
+    /// The containers of the node by the ifindex of their host veth.
+    local: Arc<Mutex<HashMap<u32, Local>>>,
+}
+
+struct State {
+    datapath: Datapath,
+    domains: HashMap<u32, Domain>,
+    /// The namespaces with containers on the node.
+    namespaces: HashMap<u32, v1::Namespace>,
+    routes: HashMap<(u32, IpNet), atellar_datapath::Route>,
+    nodes: HashMap<Ipv4Addr, atellar_datapath::Node>,
+    services: HashMap<atellar_datapath::Service, Backends>,
+    /// Interfaces that decapsulate, by ifindex.
+    backbone: HashMap<u32, String>,
+}
+
+struct Domain {
+    zone: u16,
+    /// `None` until this process has set it up.
+    links: Option<Links>,
+}
+
+/// A container of the node.
+struct Local {
+    namespace: String,
+    name: String,
+    namespace_id: u32,
+    addresses: [IpAddr; 2],
+    route: Route,
+}
+
+/// The backends of a Service address in this cluster and in others.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Backends {
+    local: Vec<SocketAddr>,
+    remote: Vec<SocketAddr>,
+}
+
+/// Collects errors, so that work goes on.
+#[derive(Default)]
+struct Errors(Vec<String>);
+
+impl Errors {
+    fn note<T>(&mut self, result: Result<T>) -> Option<T> {
+        result.map_err(|e| self.0.push(format!("{e:#}"))).ok()
+    }
+
+    fn result(self) -> Result<()> {
+        if self.0.is_empty() { Ok(()) } else { Err(anyhow!(self.0.join("; "))) }
+    }
+}
+
+impl NodeNetwork {
+    /// Opens the data plane, keeping what an earlier agent set up. `namespaces`
+    /// are those of the containers it left running.
+    pub async fn open(
+        pin_dir: &Path,
+        backbone_ip: Ipv4Addr,
+        key: &PrivateKey,
+        namespaces: impl IntoIterator<Item = v1::Namespace>,
+    ) -> Result<Self> {
+        let backbone = Backbone::open(backbone_ip, key).await.context("backbone")?;
+        let mut datapath = Datapath::open(pin_dir, backbone_ip)?;
+        datapath.attach_cgroup(Path::new("/sys/fs/cgroup"))?;
+        let endpoints = Endpoints::open()?;
+        // Domains that exist keep their zones: a new zone would recreate the VRF
+        // under running containers.
+        let zones = endpoints.list().await?.zones;
+        let domains = zones.into_iter().filter_map(|(id, zone)| Some((id, Domain { zone: zone?, links: None })));
+        let state = State {
+            datapath,
+            domains: domains.collect(),
+            namespaces: namespaces.into_iter().map(|ns| (ns.namespace_id, ns)).collect(),
+            routes: HashMap::new(),
+            nodes: HashMap::new(),
+            services: HashMap::new(),
+            backbone: HashMap::new(),
+        };
+        Ok(Self { backbone_ip, endpoints, backbone, state: state.into(), local: Default::default() })
+    }
+
+    pub async fn flows(&self) -> Result<Flows> {
+        self.state.lock().await.datapath.flows()
+    }
+
+    /// The namespace and name of the container behind a host veth.
+    pub fn container(&self, ifindex: u32) -> Option<(String, String)> {
+        self.local.lock().unwrap().get(&ifindex).map(|c| (c.namespace.clone(), c.name.clone()))
+    }
+
+    /// Serves the ingress tunnels to the node's containers on its backbone IP.
+    pub async fn serve_origin(&self, key_pair: &atellar_pki::KeyPair, ca_pem: &str) -> Result<()> {
+        let local = self.local.clone();
+        let lookup = move |target: &Target| {
+            let local = local.lock().unwrap();
+            let is_target =
+                |c: &&Local| c.namespace_id == target.namespace_id && c.addresses.contains(&target.addr.ip());
+            Some(local.values().find(is_target)?.route.clone())
+        };
+        let server = Server::new(key_pair, ca_pem, lookup)?;
+        loop {
+            match TcpListener::bind((self.backbone_ip, atellar_origin::PORT)).await {
+                Ok(listener) => server.serve(listener).await,
+                Err(e) => tracing::warn!("origin listener: {e}"),
+            };
+            sleep(RETRY_AFTER).await;
+        }
+    }
+
+    /// Forgets a host veth that is about to be deleted.
+    fn forget_veth(&self, state: &mut State, name: &str) -> Result<()> {
+        let ifindex = match if_nametoindex(name) {
+            Err(Errno::ENODEV) => return Ok(()),
+            ifindex => ifindex?,
+        };
+        self.local.lock().unwrap().remove(&ifindex);
+        state.datapath.delete_endpoint(ifindex)?;
+        state.datapath.detach(ifindex)
+    }
+
+    async fn sync_domains(&self, state: &mut State, wanted: &desired::Network, errors: &mut Errors) {
+        state.namespaces.clone_from(&wanted.namespaces);
+        for id in state.domain_ids() {
+            errors.note(state.ensure_domain(&self.endpoints, id).await);
+        }
+        for ns in wanted.namespaces.values() {
+            errors.note(state.set_namespace(ns));
+        }
+
+        let Some(inventory) = errors.note(self.endpoints.list().await) else { return };
+        for name in inventory.veths.iter().filter(|name| !wanted.veths.contains(*name)) {
+            errors.note(self.forget_veth(state, name));
+            errors.note(self.endpoints.remove_container(name).await);
+        }
+        let used = state.domain_ids();
+        for id in inventory.zones.into_keys().filter(|id| !used.contains(id)) {
+            if let Some(links) = state.domains.get(&id).and_then(|d| d.links) {
+                errors.note(state.datapath.delete_domain(links.tx));
+                errors.note(state.datapath.detach(links.tx));
+            }
+            if errors.note(self.endpoints.remove_domain(id).await).is_some() {
+                state.domains.remove(&id);
+            }
+        }
+    }
+
+    /// Remote prefixes: eBPF routes and the kernel routes into atl-tx.
+    async fn sync_routes(&self, state: &mut State, wanted: &[v1::Route], errors: &mut Errors) {
+        let mut remote: HashMap<u32, Vec<IpNet>> =
+            state.domain_ids().into_iter().map(|domain| (domain, Vec::new())).collect();
+        let mut routes = HashMap::new();
+        for r in wanted {
+            let Some(prefixes) = remote.get_mut(&r.domain_id) else { continue };
+            let parsed = r.prefix.parse::<IpNet>().map_err(anyhow::Error::from);
+            let parsed = parsed.and_then(|prefix| Ok((prefix, r.node_backbone_ip.parse()?)));
+            let parsed = parsed.with_context(|| format!("route {} via {:?}", r.prefix, r.node_backbone_ip));
+            if let Some((prefix, node)) = errors.note(parsed) {
+                prefixes.push(prefix);
+                let route = atellar_datapath::Route { node, namespace_id: r.namespace_id };
+                routes.insert((r.domain_id, prefix), route);
+            }
+        }
+        let State { datapath, routes: current, .. } = state;
+        sync(current, routes, errors, |&(domain, prefix), route| match route {
+            Some(route) => datapath.set_route(domain, prefix, *route),
+            None => datapath.delete_route(domain, prefix),
+        });
+        for (domain, prefixes) in &remote {
+            errors.note(self.endpoints.set_remote(*domain, prefixes).await);
+        }
+    }
+
+    async fn sync_backbone(&self, state: &mut State, wanted: &desired::Network, errors: &mut Errors) {
+        errors.note(self.backbone.set_peers(&wanted.peers).await);
+        errors.note(self.backbone.set_relays(&wanted.relays).await);
+        let nodes = self.backbone.nodes();
+        let State { datapath, nodes: current, backbone, .. } = state;
+        for ifindex in nodes.values().map(|n| n.ifindex).filter(|i| *i != 0) {
+            if backbone.contains_key(&ifindex) {
+                continue;
+            }
+            let attached = if_indextoname(ifindex).map_err(anyhow::Error::from).and_then(|name| {
+                datapath.attach_backbone(ifindex)?;
+                Ok(name.into_string()?)
+            });
+            if let Some(name) = errors.note(attached) {
+                backbone.insert(ifindex, name);
+            }
+        }
+        sync(current, nodes, errors, |&ip, node| match node {
+            Some(node) => datapath.set_node(ip, *node),
+            None => datapath.delete_node(ip),
+        });
+    }
+}
+
+impl State {
+    /// The domains that the namespaces on the node use.
+    fn domain_ids(&self) -> HashSet<u32> {
+        self.namespaces.values().map(domain_id).collect()
+    }
+
+    /// Whether a domain leaks to the uplink: a Private domain when its namespace
+    /// allows it, the shared Default domain when any of its namespaces on the
+    /// node does.
+    fn egress(&self, domain: u32) -> bool {
+        self.namespaces.values().any(|ns| domain_id(ns) == domain && ns.internet_egress)
+    }
+
+    /// Creates or refreshes a routing domain.
+    async fn ensure_domain(&mut self, endpoints: &Endpoints, id: u32) -> Result<()> {
+        let zone = match self.domains.get(&id) {
+            Some(domain) => domain.zone,
+            None => {
+                let used: HashSet<u16> = self.domains.values().map(|d| d.zone).collect();
+                (1..=u16::MAX).find(|zone| !used.contains(zone)).context("no free conntrack zone")?
+            }
+        };
+        let domain = atellar_endpoint::Domain { id, zone, egress: self.egress(id) };
+        let links = endpoints.ensure_domain(domain).await.with_context(|| format!("domain {id}"))?;
+        let domain = self.domains.entry(id).or_insert(Domain { zone, links: None });
+        if domain.links != Some(links) {
+            self.datapath.set_domain(links.tx, id)?;
+            self.datapath.attach_tx(links.tx)?;
+            domain.links = Some(links);
+        }
+        Ok(())
+    }
+
+    fn set_namespace(&mut self, ns: &v1::Namespace) -> Result<()> {
+        let domain = domain_id(ns);
+        // Its error was reported.
+        let Some(Domain { zone, links: Some(links) }) = self.domains.get(&domain) else { return Ok(()) };
+        let entry = atellar_datapath::Namespace { tx_ifindex: links.tx, zone: *zone, stack: domain == DEFAULT_DOMAIN };
+        self.datapath.set_namespace(ns.namespace_id, entry)
+    }
+
+    /// Services: the socket load balancer's maps and the DNAT fallback.
+    fn sync_services(&mut self, wanted: &[v1::ServiceEntry], errors: &mut Errors) -> Vec<atellar_nft::Service> {
+        let mut services = HashMap::new();
+        let mut dnat = Vec::new();
+        for entry in wanted {
+            let Some(domain) = self.domains.get(&entry.domain_id) else { continue };
+            for (service, backends) in service_addresses(entry) {
+                let Backends { local, remote } = &backends;
+                dnat.push(atellar_nft::Service {
+                    zone: domain.zone,
+                    proto: service.proto,
+                    addr: service.addr,
+                    // Those of the same cluster unless there are none.
+                    backends: if local.is_empty() { remote } else { local }.clone(),
+                });
+                services.insert(service, backends);
+            }
+        }
+        let datapath = &mut self.datapath;
+        sync(&mut self.services, services, errors, |service, backends| match backends {
+            Some(b) => datapath.set_service(service, &b.local, &b.remote),
+            None => datapath.delete_service(service),
+        });
+        dnat
+    }
+
+    fn sync_nftables(&self, services: Vec<atellar_nft::Service>, policy: Option<&v1::PolicySet>) -> Result<()> {
+        let zones = self.domains.iter().filter(|(_, d)| d.links.is_some());
+        let default_zone = self.domains.get(&DEFAULT_DOMAIN).filter(|d| d.links.is_some()).map(|d| d.zone);
+        let mut backbone: Vec<_> = self.backbone.values().cloned().collect();
+        backbone.sort();
+        atellar_nft::apply(&atellar_nft::State {
+            zones: zones
+                .map(|(&id, d)| atellar_nft::Zone { zone: d.zone, vrf: vrf_name(id), egress: self.egress(id) })
+                .collect(),
+            services,
+            default_zone,
+            policy,
+            backbone,
+        })
+        .context("nftables")
+    }
+}
+
+#[async_trait]
+impl Network for NodeNetwork {
+    async fn attach(&self, assignment: &Assignment) -> Result<Attachment> {
+        let (id, container, ns) = (assignment.id(), &assignment.container, &assignment.namespace);
+        let address = |s: &str| format!("container address {s:?}");
+        let ipv4: Ipv4Addr = container.status.ipv4.parse().with_context(|| address(&container.status.ipv4))?;
+        let ipv6: Ipv6Addr = container.status.ipv6.parse().with_context(|| address(&container.status.ipv6))?;
+        let domain = domain_id(ns);
+
+        let state = &mut *self.state.lock().await;
+        state.namespaces.insert(ns.namespace_id, ns.clone());
+        if state.domains.get(&domain).is_none_or(|d| d.links.is_none()) {
+            state.ensure_domain(&self.endpoints, domain).await?;
+        }
+        state.set_namespace(ns)?;
+        let netns = new_netns(&id).await?;
+        let interface = atellar_endpoint::Container { host_name: veth_name(&id), netns, domain, ipv4, ipv6 };
+        let ifindex = self.endpoints.add_container(&interface).await?;
+        let endpoint = atellar_datapath::Endpoint {
+            namespace_id: ns.namespace_id,
+            ipv4,
+            ipv6,
+            mac: mac(ipv4),
+            bandwidth: (container.spec.resources.bandwidth_bps / 8).max(0) as u64,
+        };
+        state.datapath.set_endpoint(ifindex, &endpoint)?;
+        state.datapath.attach_container(ifindex)?;
+        let route = Route::Domain { vrf: vrf_name(domain), zone: state.domains[&domain].zone };
+        let local = Local {
+            namespace: container.meta.namespace.clone(),
+            name: container.meta.name.clone(),
+            namespace_id: ns.namespace_id,
+            addresses: [ipv4.into(), ipv6.into()],
+            route: route.clone(),
+        };
+        self.local.lock().unwrap().insert(ifindex, local);
+        Ok(Attachment { netns: interface.netns, route })
+    }
+
+    async fn detach(&self, id: &str) -> Result<()> {
+        let veth = veth_name(id);
+        self.forget_veth(&mut *self.state.lock().await, &veth)?;
+        self.endpoints.remove_container(&veth).await?;
+        delete_netns(id)
+    }
+
+    async fn cgroup(&self, old: u64, new: u64, domain: Option<u32>) -> Result<()> {
+        let datapath = &mut self.state.lock().await.datapath;
+        if old != 0 && old != new {
+            datapath.delete_cgroup_domain(old)?;
+        }
+        match domain {
+            Some(domain) if new != 0 => datapath.set_cgroup_domain(new, domain),
+            _ => Ok(()),
+        }
+    }
+
+    async fn apply(&self, wanted: &desired::Network) -> Result<()> {
+        let state = &mut *self.state.lock().await;
+        let mut errors = Errors::default();
+        self.sync_domains(state, wanted, &mut errors).await;
+        self.sync_routes(state, &wanted.routes, &mut errors).await;
+        self.sync_backbone(state, wanted, &mut errors).await;
+        let services = state.sync_services(&wanted.services, &mut errors);
+        errors.note(state.sync_nftables(services, wanted.policy.as_ref()));
+        errors.result()
+    }
+
+    async fn health(&self) -> Vec<v1::PeerState> {
+        self.backbone.health().await
+    }
+}
+
+/// Makes `current` equal to `wanted` with `set`, which deletes a key given no
+/// value. What failed is tried again next time.
+fn sync<K: Eq + Hash, V: PartialEq>(
+    current: &mut HashMap<K, V>,
+    wanted: HashMap<K, V>,
+    errors: &mut Errors,
+    mut set: impl FnMut(&K, Option<&V>) -> Result<()>,
+) {
+    let gone = |key: &K| !wanted.contains_key(key);
+    current.retain(|key, _| !gone(key) || errors.note(set(key, None)).is_none());
+    for (key, value) in wanted {
+        if current.get(&key) != Some(&value) && errors.note(set(&key, Some(&value))).is_some() {
+            current.insert(key, value);
+        }
+    }
+}
+
+/// Expands a Service into one entry per address family and port, with the
+/// backends of the same family on the target port.
+fn service_addresses(entry: &v1::ServiceEntry) -> Vec<(atellar_datapath::Service, Backends)> {
+    let mut services = Vec::new();
+    for ip in [&entry.ipv4, &entry.ipv6] {
+        let Ok(ip) = ip.parse::<IpAddr>() else { continue };
+        for p in &entry.ports {
+            let target = if p.target_port == 0 { p.port } else { p.target_port };
+            let mut backends = Backends::default();
+            for b in &entry.backends {
+                let Ok(backend) = if ip.is_ipv4() { &b.ipv4 } else { &b.ipv6 }.parse::<IpAddr>() else { continue };
+                let list = if b.local { &mut backends.local } else { &mut backends.remote };
+                list.push((backend, target as u16).into());
+            }
+            let proto = if p.protocol == v1::Protocol::Udp { IPPROTO_UDP } else { IPPROTO_TCP };
+            let addr = (ip, p.port as u16).into();
+            let service = atellar_datapath::Service { domain_id: entry.domain_id, proto: proto as u8, addr };
+            services.push((service, backends));
+        }
+    }
+    services
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn services_by_family_and_port() {
+        let port = |port, target_port, protocol: v1::Protocol| v1::ServicePort {
+            port,
+            target_port,
+            protocol: protocol.into(),
+            ..Default::default()
+        };
+        let backend = |ipv4: &str, ipv6: &str, local| v1::Backend {
+            ipv4: ipv4.into(),
+            ipv6: ipv6.into(),
+            local,
+            ..Default::default()
+        };
+        let entry = v1::ServiceEntry {
+            domain_id: 7,
+            ipv4: "10.96.0.1".into(),
+            ipv6: "fd00::1".into(),
+            ports: vec![port(80, 8080, v1::Protocol::Tcp), port(53, 0, v1::Protocol::Udp)],
+            backends: vec![backend("10.128.0.2", "fd00::2", true), backend("10.129.0.3", "", false)],
+            ..Default::default()
+        };
+        let list = |addrs: &[SocketAddr]| addrs.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(" ");
+        let got: Vec<_> = service_addresses(&entry)
+            .iter()
+            .map(|(s, b)| format!("{} {} {}: {} | {}", s.domain_id, s.proto, s.addr, list(&b.local), list(&b.remote)))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                "7 6 10.96.0.1:80: 10.128.0.2:8080 | 10.129.0.3:8080",
+                "7 17 10.96.0.1:53: 10.128.0.2:53 | 10.129.0.3:53",
+                "7 6 [fd00::1]:80: [fd00::2]:8080 | ",
+                "7 17 [fd00::1]:53: [fd00::2]:53 | ",
+            ]
+        );
+        let headless = v1::ServiceEntry { ipv4: String::new(), ipv6: String::new(), ..entry };
+        assert!(service_addresses(&headless).is_empty());
+    }
+
+    #[test]
+    fn syncs_maps() {
+        let mut current = HashMap::from([("same", 1), ("changed", 1), ("gone", 1), ("stuck", 1)]);
+        let wanted = || HashMap::from([("same", 1), ("changed", 2), ("new", 3), ("broken", 4)]);
+        let mut run = |fail: &[&str]| {
+            let (mut calls, mut errors) = (Vec::new(), Errors::default());
+            sync(&mut current, wanted(), &mut errors, |key, value| {
+                calls.push((*key, value.copied()));
+                if fail.contains(key) { Err(anyhow!("{key}")) } else { Ok(()) }
+            });
+            calls.sort();
+            (calls, errors.0.len())
+        };
+        let all = vec![("broken", Some(4)), ("changed", Some(2)), ("gone", None), ("new", Some(3)), ("stuck", None)];
+        assert_eq!(run(&["broken", "stuck"]), (all, 2));
+        assert_eq!(run(&[]), (vec![("broken", Some(4)), ("stuck", None)], 0), "only what failed is tried again");
+        assert_eq!(run(&[]), (vec![], 0));
+        assert_eq!(current, wanted());
+    }
+}
