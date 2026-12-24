@@ -61,6 +61,11 @@ pub(crate) trait Api: Object {
         async { Ok(()) }
     }
 
+    /// Runs after the object was created, updated or deleted.
+    fn written(&self, _hub: &Hub) -> impl Future<Output = ()> + Send {
+        async {}
+    }
+
     /// Changes a copy into what readers get.
     fn view(&mut self, _hub: &Hub) {}
 }
@@ -193,7 +198,9 @@ impl Hub {
         self.write(ctx, object.as_ref().map(|o| target(o.meta())).unwrap_or_default(), |hub, caller| async move {
             let mut object = object.ok_or_else(|| ConnectError::invalid_argument("meta is required"))?;
             hub.admit(&hub.access(&caller).await?, &mut object).await?;
-            Ok(hub.shown(hub.table().create(object, &request_id).await?))
+            let created = hub.table().create(object, &request_id).await?;
+            created.written(&hub).await;
+            Ok(hub.shown(created))
         })
         .await
     }
@@ -208,7 +215,9 @@ impl Hub {
                 return Err(Error::Conflict.into());
             }
             hub.amend(&access, &mut object, &old).await?;
-            Ok(hub.shown(hub.table().update(object).await?))
+            let updated = hub.table().update(object).await?;
+            updated.written(&hub).await;
+            Ok(hub.shown(updated))
         })
         .await
     }
@@ -302,7 +311,7 @@ impl Hub {
             access.check(&T::resource(&req.name), Verb::Write, scope::<T>(&req.namespace))?;
             let table = hub.table::<T>();
             table.get(&req.namespace, &req.name).await?.remove(&hub).await?;
-            table.delete(&req.namespace, &req.name).await?;
+            table.delete(&req.namespace, &req.name).await?.written(&hub).await;
             Ok(v1::DeleteResponse::default())
         })
         .await

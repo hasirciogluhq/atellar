@@ -1,5 +1,7 @@
 //! The Hub from the outside: every scenario runs on each store.
 
+mod custom_kinds;
+
 use std::panic::{AssertUnwindSafe, resume_unwind};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -17,6 +19,10 @@ use sqlx::{AssertSqlSafe, Connection, PgConnection, raw_sql};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::time::{Instant, sleep, timeout};
 use v1::__buffa::oneof::{hub_update, manager_message};
+
+use custom_kinds::{
+    custom_objects, objects_become_resources_fast, roles_never_give_more_rights, templates, versions, workload_identity,
+};
 
 use crate::Config;
 use crate::testing::{ADMIN_TOKEN, TestHub, config};
@@ -61,6 +67,12 @@ on_every_store!(
     watches,
     one_ca,
     only_one_name_wins,
+    custom_objects,
+    templates,
+    objects_become_resources_fast,
+    versions,
+    roles_never_give_more_rights,
+    workload_identity,
 );
 
 /// Runs a scenario in its own schema, dropped afterwards. Skips it without a
@@ -100,6 +112,27 @@ impl TestHub {
     fn internal(&self, credential: &str) -> HubClient {
         let (transport, config) = atellar_pki::connect(self.hub.ca_pem(), &self.addr.to_string(), None).unwrap();
         v1::HubServiceClient::new(Bearer::new(transport, Credential::new(credential)), config)
+    }
+
+    /// Creates a user with one role and returns their API key.
+    async fn user(&self, user: &str, role: &str, namespace: &str) -> String {
+        let admin = self.admin();
+        let request = v1::User { meta: named(user).into(), ..Default::default() };
+        let request = v1::CreateUserRequest { user: request.into(), ..Default::default() };
+        admin.users.create_user(request).await.unwrap();
+        let binding = v1::RoleBinding {
+            meta: named(&format!("{user}-{role}")).into(),
+            subject_type: SubjectType::User.into(),
+            subject: user.into(),
+            role: role.into(),
+            scope_namespace: namespace.into(),
+            ..Default::default()
+        };
+        let request = v1::CreateRoleBindingRequest { role_binding: binding.into(), ..Default::default() };
+        admin.role_bindings.create_role_binding(request).await.unwrap();
+        let key = v1::ApiKey { subject_type: SubjectType::User.into(), subject: user.into(), ..Default::default() };
+        let request = v1::CreateApiKeyRequest { api_key: key.into(), ..Default::default() };
+        admin.api_keys.create_api_key(request).await.unwrap().into_owned().secret
     }
 
     async fn join_token(&self, kind: JoinTokenKind, cluster: &str, max_uses: i32) -> v1::CreateJoinTokenResponse {
@@ -285,25 +318,7 @@ async fn namespaces([store, _]: Stores) {
 async fn authorization([store, _]: Stores) {
     let hub = TestHub::start_on(store).await;
     let admin = hub.admin();
-    let bind = async |user: &str, role: &str, namespace: &str| {
-        let user_request = v1::User { meta: named(user).into(), ..Default::default() };
-        let request = v1::CreateUserRequest { user: user_request.into(), ..Default::default() };
-        admin.users.create_user(request).await.unwrap();
-        let binding = v1::RoleBinding {
-            meta: named(&format!("{user}-{role}")).into(),
-            subject_type: SubjectType::User.into(),
-            subject: user.into(),
-            role: role.into(),
-            scope_namespace: namespace.into(),
-            ..Default::default()
-        };
-        let request = v1::CreateRoleBindingRequest { role_binding: binding.into(), ..Default::default() };
-        admin.role_bindings.create_role_binding(request).await.unwrap();
-        let key = v1::ApiKey { subject_type: SubjectType::User.into(), subject: user.into(), ..Default::default() };
-        let request = v1::CreateApiKeyRequest { api_key: key.into(), ..Default::default() };
-        admin.api_keys.create_api_key(request).await.unwrap().into_owned().secret
-    };
-    let secret = bind("viv", "viewer", "").await;
+    let secret = hub.user("viv", "viewer", "").await;
     let viewer = hub.client(&secret);
 
     viewer.namespaces.list_namespaces(v1::ListRequest::default()).await.unwrap();
@@ -327,7 +342,7 @@ async fn authorization([store, _]: Stores) {
 
     // A role in one namespace gives nothing on cluster-wide kinds, whatever
     // namespace the caller puts into them.
-    let limited = hub.client(&bind("nia", "admin", SYSTEM_NAMESPACE).await);
+    let limited = hub.client(&hub.user("nia", "admin", SYSTEM_NAMESPACE).await);
     let role = v1::Role { meta: system("mine").into(), scopes: strings(&["*:write"]), ..Default::default() };
     let request = v1::CreateRoleRequest { role: role.into(), ..Default::default() };
     assert_eq!(code(limited.roles.create_role(request).await), Some(ErrorCode::PermissionDenied));
