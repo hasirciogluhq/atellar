@@ -165,7 +165,10 @@ message DNSRecord {
   repeated string ipv6 = 5;
 }
 
+// IngressRoute is one route of an Ingress of the built-in class with its
+// backends.
 message IngressRoute {
+  // "<namespace>/<name>" of the Ingress.
   string name = 1;
   IngressProtocol protocol = 2;
   string host = 3;
@@ -174,6 +177,14 @@ message IngressRoute {
   bool proxy_protocol = 6;
   int32 timeout_seconds = 7;
   repeated IngressBackend backends = 8;
+  // The Ingress without meta and status: all its hosts (`host` above is the
+  // first) and the options of its routes.
+  Ingress ingress = 9;
+  // Service of the route, "<service>.<namespace>": the name on the certificate
+  // of HTTPS backends.
+  string backend_name = 10;
+  // The CA of HTTPS backends.
+  string backend_ca_pem = 11;
 }
 
 message IngressBackend {

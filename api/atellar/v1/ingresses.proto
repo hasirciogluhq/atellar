@@ -14,7 +14,24 @@ enum IngressProtocol {
   INGRESS_PROTOCOL_TCP = 2;
 }
 
-// Ingress routes public traffic to a Service; every ingress node in every cluster serves every Ingress.
+// How the ingress talks to the backends of an HTTP Ingress.
+enum BackendProtocol {
+  BACKEND_PROTOCOL_UNSPECIFIED = 0;
+  // Plain HTTP/1.1 (default).
+  BACKEND_PROTOCOL_HTTP1 = 1;
+  // HTTP/2 without TLS, for gRPC.
+  BACKEND_PROTOCOL_H2C = 2;
+  // HTTP/1.1 over TLS. The certificate must be for `<service>.<namespace>`
+  // and issued by `backend_ca`, unless `backend_skip_verify` is set.
+  BACKEND_PROTOCOL_HTTPS = 3;
+}
+
+// Ingress routes public traffic to Services; every ingress node in every
+// cluster serves every Ingress of its class.
+//
+// An Ingress with one route names it in `path` or `port`, `service` and
+// `service_port`; one with several lists them in `rules` instead. The same goes
+// for `host` and `hosts`.
 message Ingress {
   Meta meta = 1;
   IngressProtocol protocol = 2;
@@ -32,6 +49,77 @@ message Ingress {
   // TCP: idle timeout of a connection, 0 = default (1h).
   int32 timeout_seconds = 9;
   IngressStatus status = 10;
+
+  // HTTP: several host names instead of `host`. A host may be a wildcard
+  // (`*.example.com`, one label) when it has its own certificate or is passed
+  // through.
+  repeated string hosts = 11;
+  repeated IngressRule rules = 12;
+  // Who serves the Ingress: empty or "atellar" for the built-in ingress, any
+  // other name for a controller of your own.
+  string class = 13;
+
+  // HTTP: Secret of the namespace with the PEM certificate chain `tls.crt` and
+  // its key `tls.key`, instead of a certificate from ACME. Every Ingress of a
+  // host names the same one.
+  string tls_secret = 14;
+  // HTTP: pass TLS connections on to the Service by their server name (SNI)
+  // without decrypting them. There is one route, and nothing below that needs
+  // the content of requests; `timeout_seconds` and `proxy_protocol` are those
+  // of TCP.
+  bool tls_passthrough = 15;
+  // HTTP: also serve plain HTTP instead of redirecting it to HTTPS.
+  bool no_https_redirect = 16;
+
+  // HTTP: remove the path prefix of the route from requests; the backend finds
+  // it in `X-Forwarded-Prefix`.
+  bool strip_prefix = 17;
+  // HTTP: changes to the headers backends and clients get.
+  HeaderChanges request_headers = 18;
+  HeaderChanges response_headers = 19;
+
+  BackendProtocol backend_protocol = 20;
+  // HTTPS backends: Config of the namespace with the PEM CA certificates
+  // `ca.crt`.
+  string backend_ca = 21;
+  // HTTPS backends: accept any certificate.
+  bool backend_skip_verify = 22;
+
+  // Client addresses allowed in (CIDRs), empty = all.
+  repeated string allow_cidrs = 23;
+  // HTTP: requests of one client address, counted by each ingress node.
+  RateLimit rate_limit = 24;
+  // HTTP: largest request body in bytes, 0 = unlimited.
+  int64 max_body_bytes = 25;
+  // HTTP: send the requests of a client to the same backend, with a cookie.
+  bool sticky = 26;
+  // HTTP: log every request on the ingress node that served it.
+  bool access_log = 27;
+}
+
+// IngressRule is one route of an Ingress.
+message IngressRule {
+  // HTTP: path prefix, the longest match wins; empty = "/".
+  string path = 1;
+  // TCP: public port on ingress nodes.
+  int32 port = 2;
+  string service = 3;
+  int32 service_port = 4;
+  // 0 = `timeout_seconds` of the Ingress.
+  int32 timeout_seconds = 5;
+}
+
+message HeaderChanges {
+  // Replaces the header or adds it.
+  map<string, string> set = 1;
+  repeated string remove = 2;
+}
+
+// RateLimit allows a burst of `requests`, which refills evenly over `seconds`.
+message RateLimit {
+  int32 requests = 1;
+  // 0 = 1.
+  int32 seconds = 2;
 }
 
 message IngressStatus {

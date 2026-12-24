@@ -1,5 +1,7 @@
 //! The `atellar.v1` API, generated from `atellar/v1/*.proto` at build time.
 
+mod ingress;
+
 mod generated {
     #![allow(clippy::all)]
     connectrpc::include_generated!();
