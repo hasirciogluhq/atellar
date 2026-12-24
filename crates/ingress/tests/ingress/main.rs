@@ -4,6 +4,7 @@
 
 mod harness;
 mod load;
+mod options;
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -38,6 +39,7 @@ struct Ingress {
     manager: Manager,
     http: SocketAddr,
     https: SocketAddr,
+    metrics: SocketAddr,
     shutdown: CancellationToken,
     task: AbortOnDropHandle<Result<()>>,
 }
@@ -46,11 +48,13 @@ impl Ingress {
     /// Starts an ingress and waits until it serves.
     async fn start(manager: Manager, acme: AcmeConfig, http: SocketAddr, https: SocketAddr) -> Self {
         let workload = manager.start().await;
-        let config = Config { http: http.to_string(), https: https.to_string(), acme, workload };
+        let metrics = free_addr().await;
+        let [http_addr, https_addr, metrics_addr] = [http, https, metrics].map(|a| a.to_string());
+        let config = Config { http: http_addr, https: https_addr, metrics: metrics_addr, acme, workload };
         let shutdown = CancellationToken::new();
         let task = AbortOnDropHandle::new(tokio::spawn(atellar_ingress::run(config, shutdown.clone())));
         wait_for("https listener", LONG, async || TcpStream::connect(https).await.ok()).await;
-        Self { manager, http, https, shutdown, task }
+        Self { manager, http, https, metrics, shutdown, task }
     }
 
     /// Starts an ingress with `routes` to one node, and a certificate for
@@ -72,16 +76,21 @@ impl Ingress {
     }
 
     /// Sends one request over a new HTTP/2 connection.
-    async fn send(&self, request: http::request::Builder, body: impl Into<Bytes>) -> (StatusCode, String) {
+    async fn request(&self, request: http::request::Builder, body: impl Into<Bytes>) -> Response<String> {
         let tls = self.connect("h2").await.unwrap();
         let (mut sender, connection) =
             hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tls)).await.unwrap();
         let _connection = AbortOnDropHandle::new(tokio::spawn(connection));
         let response = sender.send_request(request.body(Full::new(body.into())).unwrap()).await.unwrap();
         assert_eq!(response.version(), Version::HTTP_2);
-        let status = response.status();
-        let body = response.into_body().collect().await.unwrap().to_bytes();
-        (status, String::from_utf8(body.into()).unwrap())
+        let (head, body) = response.into_parts();
+        let body = body.collect().await.unwrap().to_bytes();
+        Response::from_parts(head, String::from_utf8(body.into()).unwrap())
+    }
+
+    async fn send(&self, request: http::request::Builder, body: impl Into<Bytes>) -> (StatusCode, String) {
+        let response = self.request(request, body).await;
+        (response.status(), response.into_body())
     }
 
     async fn get(&self, path: &str) -> (StatusCode, String) {
@@ -164,7 +173,7 @@ async fn web(mut request: Request) -> Response {
         }
         _ => format!("{} {path} {}", header("host"), header("x-forwarded-proto")),
     };
-    Response::new(answer.into())
+    Response::builder().header("server", "web").body(answer.into()).unwrap()
 }
 
 #[tokio::test]

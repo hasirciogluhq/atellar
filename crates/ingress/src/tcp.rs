@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, ensure};
 use arc_swap::ArcSwap;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -15,6 +15,7 @@ use tokio::time::timeout;
 use tokio_util::task::AbortOnDropHandle;
 
 use crate::connections::{Tasks, accept};
+use crate::metrics::Open;
 use crate::proxy::Proxy;
 use crate::table::{Route, Table};
 
@@ -45,9 +46,9 @@ impl Listeners {
                     let (route, proxy) = (table.load().tcp.get(&port).cloned(), proxy.clone());
                     async move {
                         if let Some(route) = route
-                            && let Err(e) = forward(tcp, client, &route, &proxy).await
+                            && let Err(e) = forward(tcp, client, &route, &proxy, &[]).await
                         {
-                            tracing::debug!(route = route.name, %client, "ingress: {e:#}");
+                            tracing::debug!(route = route.options.name, %client, "ingress: {e:#}");
                         }
                     }
                 })
@@ -59,15 +60,18 @@ impl Listeners {
 }
 
 /// Connects a client to a backend of the route, after a PROXY protocol header
-/// when the route asks for one.
-async fn forward(tcp: TcpStream, client: SocketAddr, route: &Route, proxy: &Proxy) -> Result<()> {
+/// when the route asks for one. `start` is what the client already sent.
+pub async fn forward(tcp: TcpStream, client: SocketAddr, route: &Route, proxy: &Proxy, start: &[u8]) -> Result<()> {
+    ensure!(route.options.allows(client.ip().to_canonical()), "the client is not allowed");
+    let _open = Open::new(&route.options.stats);
     let mut error = anyhow!("no backend");
-    for backend in route.candidates() {
+    for backend in route.candidates(None) {
         match proxy.dial(&backend).await {
             Ok(mut tunnel) => {
                 if route.proxy_protocol {
                     tunnel.write_all(&proxy_header(client, tcp.local_addr()?)).await?;
                 }
+                tunnel.write_all(start).await?;
                 return Ok(splice(tcp, tunnel, route.timeout).await?);
             }
             Err(e) => error = e,

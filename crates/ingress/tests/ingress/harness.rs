@@ -60,28 +60,37 @@ impl Manager {
     }
 
     pub fn put_route(&self, route: v1::IngressRoute) {
-        self.feed.put(&key("ingress_routes", &route.name.clone()), resource(route));
+        let id = format!("{}{}", route.name, route.path);
+        self.feed.put(&key("ingress_routes", &id), resource(route));
     }
 
-    /// Gives `host` a certificate that [`Manager::client`] trusts.
-    pub fn put_certificate(&self, host: &str) {
+    /// Gives `host` a new certificate that [`Manager::client`] trusts, and
+    /// returns it.
+    pub fn put_certificate(&self, host: &str) -> CertificateDer<'static> {
         let issued = self.pki.issue(&Identity::new(Kind::Manager, "eu", "x").with_sans([host]));
         let (cert_pem, key_pem) = (issued.cert_pem, issued.key_pem);
+        let der = CertificateDer::from_pem_slice(cert_pem.as_bytes()).unwrap();
         let certificate = v1::Certificate { host: host.into(), cert_pem, key_pem, ..Default::default() };
         self.feed.put(&key("certificates", host), resource(certificate));
+        der
     }
 
     pub fn client(&self, alpn: &str) -> TlsConnector {
-        let mut roots = RootCertStore::empty();
-        roots.add(CertificateDer::from_pem_slice(self.pki.ca.pem().as_bytes()).unwrap()).unwrap();
-        let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        config.alpn_protocols = vec![alpn.into()];
-        Arc::new(config).into()
+        client(self.pki.ca.pem(), alpn)
     }
+}
+
+/// A client that trusts one CA.
+pub fn client(ca_pem: &str, alpn: &str) -> TlsConnector {
+    let mut roots = RootCertStore::empty();
+    roots.add(CertificateDer::from_pem_slice(ca_pem.as_bytes()).unwrap()).unwrap();
+    let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![alpn.into()];
+    Arc::new(config).into()
 }
 
 pub async fn connect(tls: &TlsConnector, https: SocketAddr, host: &str) -> anyhow::Result<TlsStream<TcpStream>> {

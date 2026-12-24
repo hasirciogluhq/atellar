@@ -1,5 +1,5 @@
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -11,6 +11,10 @@ use atellar_origin::Target;
 use percent_encoding::percent_decode_str;
 use rand::seq::SliceRandom;
 use rustls::sign::CertifiedKey;
+use sha2::{Digest, Sha256};
+
+use crate::options::Options;
+use crate::upstream::Upstream;
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
 const TCP_TIMEOUT: Duration = Duration::from_secs(3600);
@@ -23,10 +27,17 @@ const RENEW_BEFORE: Duration = Duration::from_secs(30 * 24 * 3600);
 /// feed makes a new one, which replaces it at once.
 #[derive(Default)]
 pub struct Table {
-    /// HTTP routes by host, longest path first.
+    /// HTTP routes by host, longest path first. A host may be a wildcard, here
+    /// and in the other maps by host.
     pub hosts: HashMap<String, Vec<Arc<Route>>>,
+    /// Routes of TLS connections that are passed on as they are, by host.
+    pub passthrough: HashMap<String, Arc<Route>>,
     /// TCP routes by public port.
     pub tcp: HashMap<u16, Arc<Route>>,
+    /// By `namespace/name`.
+    pub ingresses: HashMap<String, Arc<Options>>,
+    /// Hosts whose Ingress brings its own certificate.
+    own_certificates: HashSet<String>,
     certificates: HashMap<String, Certificate>,
     /// Key authorizations of HTTP-01 challenges by token.
     pub tokens: HashMap<String, String>,
@@ -34,15 +45,27 @@ pub struct Table {
     challenges: HashMap<String, Certificate>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub struct Route {
-    /// `namespace/name` of the Ingress.
-    pub name: String,
+    /// Of its Ingress.
+    pub options: Arc<Options>,
     pub path: String,
     /// HTTP: until the response headers arrive. TCP: without data.
     pub timeout: Duration,
     pub proxy_protocol: bool,
     pub backends: Vec<Backend>,
+    /// `None` when the certificates of HTTPS backends cannot be verified.
+    pub upstream: Option<Upstream>,
+    pub sticky: Option<Sticky>,
+}
+
+/// How clients of a sticky route find their backend again. Every ingress node
+/// gives a backend the same ID.
+#[derive(Debug)]
+pub struct Sticky {
+    /// Name of the cookie, one per route.
+    pub cookie: String,
+    ids: Vec<(String, Backend)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -64,19 +87,13 @@ struct Certificate {
 
 impl Table {
     /// Builds the table from the Manager's resources. Certificates that did not
-    /// change are taken from `previous`.
+    /// change are taken from `previous`, and so is what an Ingress counts and
+    /// limits.
     pub fn new<'a>(items: impl IntoIterator<Item = &'a Arc<v1::Resource>>, previous: &Self) -> Self {
         let mut table = Self::default();
         for item in items {
             match &item.kind {
-                Some(Kind::IngressRoute(r)) if r.protocol == v1::IngressProtocol::Tcp => {
-                    if let Ok(port) = u16::try_from(r.port) {
-                        table.tcp.insert(port, Route::new(r, TCP_TIMEOUT).into());
-                    }
-                }
-                Some(Kind::IngressRoute(r)) => {
-                    table.hosts.entry(r.host.clone()).or_default().push(Route::new(r, HTTP_TIMEOUT).into());
-                }
+                Some(Kind::IngressRoute(r)) => table.add(r, previous),
                 Some(Kind::Certificate(c)) => {
                     let old = previous.certificates.get(&c.host);
                     table.certificates.extend(Certificate::entry(item, old, &c.host, &c.cert_pem, &c.key_pem));
@@ -92,44 +109,94 @@ impl Table {
             }
         }
         for routes in table.hosts.values_mut() {
-            routes.sort_by(|a, b| (Reverse(a.path.len()), &a.name).cmp(&(Reverse(b.path.len()), &b.name)));
+            routes.sort_by(|a, b| {
+                (Reverse(a.path.len()), &a.options.name).cmp(&(Reverse(b.path.len()), &b.options.name))
+            });
+        }
+        // A Secret that is replaced by deleting it first is gone for a moment.
+        for host in &table.own_certificates {
+            if let Some(old) = previous.certificates.get(host) {
+                table.certificates.entry(host.clone()).or_insert_with(|| old.clone());
+            }
         }
         table
+    }
+
+    fn add(&mut self, r: &v1::IngressRoute, previous: &Self) {
+        // A Manager of an earlier version sends only the route.
+        let alone = v1::Ingress { host: r.host.clone(), ..Default::default() };
+        let ingress = r.ingress.as_option().unwrap_or(&alone);
+        let options = self.ingresses.entry(r.name.clone()).or_insert_with(|| {
+            let previous = previous.ingresses.get(&r.name).map(|p| &**p);
+            Options::new(&r.name, ingress, &r.backend_ca_pem, previous).into()
+        });
+        if r.protocol == v1::IngressProtocol::Tcp {
+            if let Ok(port) = u16::try_from(r.port) {
+                self.tcp.insert(port, Route::new(r, options, TCP_TIMEOUT).into());
+            }
+            return;
+        }
+        let hosts = ingress.all_hosts().iter().cloned();
+        if ingress.tls_passthrough {
+            let route = Arc::new(Route::new(r, options, TCP_TIMEOUT));
+            self.passthrough.extend(hosts.map(|h| (h, route.clone())));
+            return;
+        }
+        let route = Arc::new(Route::new(r, options, HTTP_TIMEOUT));
+        for host in hosts {
+            if !ingress.tls_secret.is_empty() {
+                self.own_certificates.insert(host.clone());
+            }
+            self.hosts.entry(host).or_default().push(route.clone());
+        }
     }
 
     /// The route of `host` with the longest prefix of the percent-encoded
     /// `path`.
     pub fn route(&self, host: &str, path: &str) -> Option<&Arc<Route>> {
-        let routes = self.hosts.get(&normal_host(host))?;
+        let host = normal_host(host);
+        let routes = by_host(&self.hosts, &host).filter(|_| !self.passthrough.contains_key(&host))?;
         let path: std::borrow::Cow<'_, [u8]> = percent_decode_str(path).into();
         routes.iter().find(|r| r.matches(&path))
+    }
+
+    /// The route of a TLS connection that is passed on, by server name. The
+    /// exact host decides before a wildcard.
+    pub fn passthrough(&self, server_name: &str) -> Option<&Arc<Route>> {
+        let host = normal_host(server_name);
+        by_host(&self.passthrough, &host).filter(|_| !self.hosts.contains_key(&host))
     }
 
     /// The certificate for a TLS handshake by server name. ACME validators,
     /// which offer `acme-tls/1`, get the host's challenge certificate.
     pub fn certificate(&self, server_name: &str, validator: bool) -> Option<Arc<CertifiedKey>> {
         let certificates = if validator { &self.challenges } else { &self.certificates };
-        Some(certificates.get(&normal_host(server_name))?.key.clone())
+        Some(by_host(certificates, &normal_host(server_name))?.key.clone())
     }
 
-    /// Whether `host` has no certificate or one due for renewal.
+    /// Whether `host` needs a certificate from ACME: it has none or one due for
+    /// renewal, and does not bring its own.
     pub fn needs_certificate(&self, host: &str, now: SystemTime) -> bool {
-        self.certificates.get(host).is_none_or(|c| c.not_after < now + RENEW_BEFORE)
+        !self.own_certificates.contains(host)
+            && self.certificates.get(host).is_none_or(|c| c.not_after < now + RENEW_BEFORE)
     }
 }
 
 impl Route {
-    fn new(r: &v1::IngressRoute, default_timeout: Duration) -> Self {
+    fn new(r: &v1::IngressRoute, options: &Arc<Options>, default_timeout: Duration) -> Self {
         let timeout = match u64::try_from(r.timeout_seconds) {
             Ok(seconds @ 1..) => Duration::from_secs(seconds),
             _ => default_timeout,
         };
+        let backends: Vec<_> = r.backends.iter().filter_map(Backend::new).collect();
         Self {
-            name: r.name.clone(),
+            options: options.clone(),
             path: r.path.clone(),
             timeout,
             proxy_protocol: r.proxy_protocol,
-            backends: r.backends.iter().filter_map(Backend::new).collect(),
+            sticky: options.sticky.then(|| Sticky::new(&r.name, &r.path, &backends)),
+            backends,
+            upstream: options.upstream(&r.backend_name),
         }
     }
 
@@ -139,14 +206,47 @@ impl Route {
             .is_some_and(|rest| rest.is_empty() || rest[0] == b'/' || self.path.ends_with('/'))
     }
 
-    /// The backends one connection or request tries in order: those of this
-    /// cluster first, each group in random order.
-    pub fn candidates(&self) -> Vec<Backend> {
+    /// The percent-encoded `path` without the prefix of this route, which it
+    /// matches.
+    pub fn strip<'a>(&self, path: &'a str) -> &'a str {
+        let raw = path.as_bytes();
+        let mut end = 0;
+        for _ in self.path.trim_end_matches('/').bytes() {
+            let encoded = raw[end] == b'%'
+                && raw.get(end + 1..end + 3).is_some_and(|code| code.iter().all(u8::is_ascii_hexdigit));
+            end += if encoded { 3 } else { 1 };
+        }
+        &path[end..]
+    }
+
+    /// The backends one connection or request tries in order: the preferred
+    /// one, then those of this cluster, each group in random order.
+    pub fn candidates(&self, preferred: Option<Backend>) -> Vec<Backend> {
         let mut backends = self.backends.clone();
         backends.shuffle(&mut rand::rng());
-        backends.sort_by_key(|b| !b.local);
+        backends.sort_by_key(|b| (Some(*b) != preferred, !b.local));
         backends.truncate(MAX_ATTEMPTS);
         backends
+    }
+}
+
+impl Sticky {
+    fn new(ingress: &str, path: &str, backends: &[Backend]) -> Self {
+        let id =
+            |text: String| -> String { Sha256::digest(text)[..8].iter().map(|byte| format!("{byte:02x}")).collect() };
+        Self {
+            cookie: format!("atellar-{}", id(format!("{ingress} {path}"))),
+            ids: backends.iter().map(|b| (id(format!("{} {:?}", b.node, b.target)), *b)).collect(),
+        }
+    }
+
+    /// The backend with an ID, if it is still there.
+    pub fn backend(&self, id: &str) -> Option<Backend> {
+        self.ids.iter().find(|(i, _)| i == id).map(|(_, b)| *b)
+    }
+
+    pub fn id(&self, backend: &Backend) -> Option<&str> {
+        self.ids.iter().find(|(_, b)| b == backend).map(|(i, _)| i.as_str())
     }
 }
 
@@ -161,7 +261,8 @@ impl Backend {
 }
 
 impl Certificate {
-    /// The table entry of a certificate; a broken one is logged and left out.
+    /// The table entry of a certificate. A broken one is logged, and the old
+    /// one of the host stays.
     fn entry(
         source: &Arc<v1::Resource>,
         old: Option<&Self>,
@@ -177,7 +278,7 @@ impl Certificate {
             Ok(certificate) => Some((host.to_owned(), certificate)),
             Err(e) => {
                 tracing::warn!(host, "ingress: bad certificate: {e:#}");
-                None
+                Some((host.to_owned(), Self { source: source.clone(), ..old?.clone() }))
             }
         }
     }
@@ -188,6 +289,11 @@ impl Certificate {
         let not_after = UNIX_EPOCH + Duration::from_secs(leaf.validity().not_after.timestamp().max(0) as u64);
         Ok(Self { source: source.clone(), key: Arc::new(key), not_after })
     }
+}
+
+/// The value of the host, or of the wildcard it matches.
+fn by_host<'a, V>(map: &'a HashMap<String, V>, host: &str) -> Option<&'a V> {
+    map.get(host).or_else(|| map.get(&format!("*.{}", host.split_once('.')?.1)))
 }
 
 /// Lowercases a host name and drops a trailing dot.
@@ -234,7 +340,7 @@ mod tests {
             ("other.com", "/", None),
             ("unknown.com", "/", None),
         ] {
-            assert_eq!(table.route(host, path).map(|r| r.name.as_str()), want, "{host} {path}");
+            assert_eq!(table.route(host, path).map(|r| r.options.name.as_str()), want, "{host} {path}");
         }
     }
 
@@ -266,14 +372,9 @@ mod tests {
             http_route("web/default", "default.com", "/"),
         ]);
         let target = Target { namespace_id: 7, addr: "10.128.0.5:5432".parse().unwrap() };
-        let want = Route {
-            name: "db/pg".into(),
-            path: String::new(),
-            timeout: TCP_TIMEOUT,
-            proxy_protocol: true,
-            backends: vec![Backend { node: "10.0.0.1".parse().unwrap(), target, local: false }],
-        };
-        assert_eq!(*table.tcp[&5432], want);
+        let pg = &table.tcp[&5432];
+        assert_eq!((pg.options.name.as_str(), pg.timeout, pg.proxy_protocol), ("db/pg", TCP_TIMEOUT, true));
+        assert_eq!(pg.backends, [Backend { node: "10.0.0.1".parse().unwrap(), target, local: false }]);
         assert_eq!(table.hosts["example.com"][0].timeout, Duration::from_secs(5));
         assert_eq!(table.hosts["default.com"][0].timeout, HTTP_TIMEOUT);
     }
@@ -290,11 +391,11 @@ mod tests {
             ("local first", vec![backend(1, false), backend(2, true), backend(3, false), backend(4, true)], 2, 3),
             ("capped", (1..=5).map(|i| backend(i, true)).collect(), 3, 3),
         ] {
-            let route =
-                Route { name: desc.into(), path: "/".into(), timeout: HTTP_TIMEOUT, proxy_protocol: false, backends };
+            let options = Arc::new(Options::new(desc, &v1::Ingress::default(), "", None));
+            let route = Route { backends, ..Route::new(&v1::IngressRoute::default(), &options, HTTP_TIMEOUT) };
             let mut first = std::collections::HashSet::new();
             for _ in 0..50 {
-                let got = route.candidates();
+                let got = route.candidates(None);
                 assert_eq!(got.len(), want, "{desc}");
                 assert!(got.iter().enumerate().all(|(i, b)| b.local == (i < locals)), "{desc}: {got:?}");
                 first.extend(got.first().map(|b| b.node));

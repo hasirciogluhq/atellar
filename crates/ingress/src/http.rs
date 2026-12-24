@@ -1,11 +1,12 @@
 //! The HTTP and HTTPS listeners.
 
-use std::net::IpAddr;
+use std::io::Cursor;
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
 use arc_swap::ArcSwap;
 use bytes::Bytes;
 use http::header::{CONTENT_TYPE, HOST, LOCATION, X_CONTENT_TYPE_OPTIONS};
@@ -15,42 +16,59 @@ use http_body_util::{Either, Full};
 use hyper::body::{Frame, Incoming, SizeHint};
 use rustls::ServerConfig;
 use rustls::crypto::aws_lc_rs;
-use rustls::server::{ClientHello, ResolvesServerCert};
+use rustls::server::{Acceptor, ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 
-use crate::connections::{Active, FIRST_REQUEST, Protocol, Tasks, serve_http};
+use crate::connections::{Active, Client, FIRST_REQUEST, Protocol, Tasks, serve_http};
+use crate::metrics::Record;
 use crate::proxy::Proxy;
-use crate::table::Table;
+use crate::table::{Route, Table};
+use crate::tcp;
+use crate::upstream::Slot;
 
 /// The protocol ACME validators offer for TLS-ALPN-01.
 const ACME_ALPN: &[u8] = b"acme-tls/1";
 const CHALLENGE_PATH: &str = "/.well-known/acme-challenge/";
+/// The most a client may send before its TLS ClientHello is complete.
+const MAX_HELLO: usize = 64 << 10;
 
 /// The body of a response: a backend's or one made here.
 pub struct Body {
     data: Either<Incoming, Full<Bytes>>,
+    record: Option<Record>,
     /// The request counts as active until its answer was sent.
     _active: Option<Active>,
+    /// Its room on an HTTP/2 connection to the backend.
+    _slot: Option<Slot>,
 }
 
 impl Body {
     pub fn with_guard(self, active: Active) -> Self {
         Self { _active: Some(active), ..self }
     }
+
+    pub fn with_slot(self, slot: Option<Slot>) -> Self {
+        Self { _slot: slot, ..self }
+    }
+
+    fn with_record(self, record: Record) -> Self {
+        Self { record: Some(record), ..self }
+    }
 }
 
 impl From<Incoming> for Body {
     fn from(body: Incoming) -> Self {
-        Self { data: Either::Left(body), _active: None }
+        Self { data: Either::Left(body), record: None, _active: None, _slot: None }
     }
 }
 
 impl From<String> for Body {
     fn from(text: String) -> Self {
-        Self { data: Either::Right(text.into()), _active: None }
+        Self { data: Either::Right(text.into()), record: None, _active: None, _slot: None }
     }
 }
 
@@ -59,7 +77,13 @@ impl hyper::body::Body for Body {
     type Error = Box<dyn std::error::Error + Send + Sync>;
 
     fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
-        Pin::new(&mut self.data).poll_frame(cx)
+        let frame = Pin::new(&mut self.data).poll_frame(cx);
+        if let Poll::Ready(Some(Ok(frame))) = &frame
+            && let (Some(record), Some(data)) = (&mut self.record, frame.data_ref())
+        {
+            record.bytes += data.len() as u64;
+        }
+        frame
     }
 
     fn is_end_stream(&self) -> bool {
@@ -86,7 +110,7 @@ fn text(status_code: StatusCode, text: String) -> Response<Body> {
     response
 }
 
-fn not_found() -> Response<Body> {
+pub fn not_found() -> Response<Body> {
     text(StatusCode::NOT_FOUND, "404 page not found\n".into())
 }
 
@@ -104,17 +128,9 @@ fn authority<B>(request: &Request<B>) -> Option<Authority> {
     (!authority.as_str().contains('@')).then_some(authority)
 }
 
-/// Serves plain HTTP: HTTP-01 challenges, and redirects to HTTPS for everything
+/// Answers plain HTTP: HTTP-01 challenges, and redirects to HTTPS for everything
 /// else.
-pub async fn serve_plain(tcp: TcpStream, table: Arc<ArcSwap<Table>>, tasks: Tasks) {
-    serve_http(tcp, Protocol::Http1, &tasks, |request| {
-        let response = answer_plain(&table.load(), &request);
-        async { response }
-    })
-    .await;
-}
-
-pub fn answer_plain<B>(table: &Table, request: &Request<B>) -> Response<Body> {
+fn answer_plain<B>(table: &Table, request: &Request<B>) -> Response<Body> {
     if let Some(token) = request.uri().path().strip_prefix(CHALLENGE_PATH) {
         return match table.tokens.get(token) {
             Some(key_authorization) => text(StatusCode::OK, key_authorization.clone()),
@@ -131,15 +147,16 @@ pub fn answer_plain<B>(table: &Table, request: &Request<B>) -> Response<Body> {
     response
 }
 
-/// The HTTPS side: ends TLS and proxies requests to the backends of their route.
-pub struct Https {
+/// Serves the connections of both listeners and proxies requests to the backends
+/// of their route.
+pub struct Server {
     tls: TlsAcceptor,
     table: Arc<ArcSwap<Table>>,
     proxy: Arc<Proxy>,
     tasks: Tasks,
 }
 
-impl Https {
+impl Server {
     pub fn new(table: Arc<ArcSwap<Table>>, proxy: Arc<Proxy>, tasks: Tasks) -> Result<Self> {
         let mut config = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
             .with_safe_default_protocol_versions()?
@@ -151,36 +168,118 @@ impl Https {
         Ok(Self { tls: Arc::new(config).into(), table, proxy, tasks })
     }
 
-    pub async fn serve(self: Arc<Self>, tcp: TcpStream, client: IpAddr) {
-        if let Err(e) = self.serve_tls(tcp, client).await {
+    /// Serves a connection to the HTTP listener.
+    pub async fn serve_plain(self: Arc<Self>, tcp: TcpStream, client: SocketAddr) {
+        let client = Arc::new(Client::new(client, false));
+        serve_http(tcp, Protocol::Http1, &self.tasks, |request| {
+            let (this, client) = (self.clone(), client.clone());
+            async move {
+                if !request.uri().path().starts_with(CHALLENGE_PATH)
+                    && let Some(authority) = authority(&request)
+                    && let Some(route) = this.route(&authority, &request).filter(|r| r.options.plain_http)
+                {
+                    return this.forward(&authority, &route, request, &client).await;
+                }
+                answer_plain(&this.table.load(), &request)
+            }
+        })
+        .await;
+    }
+
+    /// Serves a connection to the HTTPS listener.
+    pub async fn serve(self: Arc<Self>, tcp: TcpStream, client: SocketAddr) {
+        let result = if self.table.load().passthrough.is_empty() {
+            self.serve_tls(tcp, client).await
+        } else {
+            self.pass_or_serve_tls(tcp, client).await
+        };
+        if let Err(e) = result {
             tracing::debug!(%client, "ingress: TLS: {e:#}");
         }
     }
 
-    async fn serve_tls(self: Arc<Self>, tcp: TcpStream, client: IpAddr) -> Result<()> {
-        let tls = timeout(FIRST_REQUEST, self.tls.accept(tcp)).await??;
+    /// Reads the ClientHello first: its server name decides whether the
+    /// connection is passed on or served here.
+    async fn pass_or_serve_tls(self: Arc<Self>, mut tcp: TcpStream, client: SocketAddr) -> Result<()> {
+        let (hello, name) = timeout(FIRST_REQUEST, read_hello(&mut tcp)).await??;
+        let route = name.and_then(|name| self.table.load().passthrough(&name).cloned());
+        if let Some(route) = route {
+            return tcp::forward(tcp, client, &route, &self.proxy, &hello).await;
+        }
+        let (read, write) = tcp.into_split();
+        self.serve_tls(tokio::io::join(Cursor::new(hello).chain(read), write), client).await
+    }
+
+    async fn serve_tls(
+        self: Arc<Self>,
+        io: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+        client: SocketAddr,
+    ) -> Result<()> {
+        let tls = timeout(FIRST_REQUEST, self.tls.accept(io)).await??;
         let protocol = match tls.get_ref().1.alpn_protocol() {
             // The validator got what it needs with the handshake.
             Some(ACME_ALPN) => bail!("closed after an ACME validation"),
             Some(b"h2") => Protocol::Http2,
             _ => Protocol::Http1,
         };
+        let client = Arc::new(Client::new(client, true));
         serve_http(tls, protocol, &self.tasks, |request| {
-            let this = self.clone();
-            async move { this.answer(request, client).await }
+            let (this, client) = (self.clone(), client.clone());
+            async move { this.answer(request, &client).await }
         })
         .await;
         Ok(())
     }
 
-    async fn answer(&self, request: Request<Incoming>, client: IpAddr) -> Response<Body> {
+    async fn answer(&self, request: Request<Incoming>, client: &Arc<Client>) -> Response<Body> {
         let Some(authority) = authority(&request) else { return status(StatusCode::BAD_REQUEST) };
-        let route = self.table.load().route(authority.host(), request.uri().path()).cloned();
-        match route {
-            Some(route) => self.proxy.forward(&route, request, &authority, client).await,
+        match self.route(&authority, &request) {
+            Some(route) => self.forward(&authority, &route, request, client).await,
             None => not_found(),
         }
     }
+
+    fn route<B>(&self, authority: &Authority, request: &Request<B>) -> Option<Arc<Route>> {
+        self.table.load().route(authority.host(), request.uri().path()).cloned()
+    }
+
+    async fn forward(
+        &self,
+        authority: &Authority,
+        route: &Route,
+        request: Request<Incoming>,
+        client: &Arc<Client>,
+    ) -> Response<Body> {
+        client.serves(&route.options.stats);
+        let mut record = Record::new(&route.options, &request, authority.host(), client.ip);
+        let response = self.proxy.forward(route, request, authority, client).await;
+        record.answered(response.status());
+        response.map(|body| body.with_record(record))
+    }
+}
+
+/// Reads until the TLS ClientHello is complete. Returns what was read and the
+/// server name; none also for bytes that are not TLS.
+async fn read_hello(tcp: &mut TcpStream) -> Result<(Vec<u8>, Option<String>)> {
+    let (mut acceptor, mut hello) = (Acceptor::default(), Vec::new());
+    while hello.len() < MAX_HELLO {
+        let start = hello.len();
+        ensure!(tcp.read_buf(&mut hello).await? > 0, "closed before the ClientHello");
+        let mut new = &hello[start..];
+        while !new.is_empty() {
+            acceptor.read_tls(&mut new)?;
+            match acceptor.accept() {
+                Ok(None) => {}
+                Ok(Some(accepted)) => {
+                    let name = accepted.client_hello().server_name().map(Into::into);
+                    return Ok((hello, name));
+                }
+                // The TLS server answers it with the right alert.
+                Err(_) => return Ok((hello, None)),
+            }
+        }
+    }
+    bail!("the ClientHello is too long")
 }
 
 /// Picks certificates from the current table.

@@ -3,8 +3,9 @@
 
 use std::convert::Infallible;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::pin;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use http::{Request, Response};
@@ -21,6 +22,7 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 use tokio_util::task::TaskTracker;
 
 use crate::http::Body;
+use crate::metrics::{Open, Stats};
 
 /// The time a client gets for the TLS handshake and for its first request.
 pub const FIRST_REQUEST: Duration = Duration::from_secs(10);
@@ -107,6 +109,30 @@ fn tune(tcp: &TcpStream) -> io::Result<()> {
     tcp.set_nodelay(true)?;
     let keepalive = TcpKeepalive::new().with_time(KEEPALIVE).with_interval(KEEPALIVE);
     SockRef::from(tcp).set_tcp_keepalive(&keepalive)
+}
+
+/// The client of one HTTP connection. It lives until the connection and what it
+/// was upgraded to end.
+pub struct Client {
+    pub ip: IpAddr,
+    /// Whether it came over TLS.
+    pub https: bool,
+    /// Counts the connection for the Ingress of its last request.
+    open: Mutex<Option<Open>>,
+}
+
+impl Client {
+    pub fn new(addr: SocketAddr, https: bool) -> Self {
+        Self { ip: addr.ip().to_canonical(), https, open: Mutex::default() }
+    }
+
+    /// Counts the connection for an Ingress.
+    pub fn serves(&self, stats: &Arc<Stats>) {
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        if open.as_ref().is_none_or(|o| !o.is_for(stats)) {
+            *open = Some(Open::new(stats));
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

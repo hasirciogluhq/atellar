@@ -1,40 +1,39 @@
-//! Forwards requests to backends as HTTP/1.1 through origin tunnels.
+//! Forwards requests to backends through origin tunnels.
 
-use std::collections::HashMap;
-use std::net::IpAddr;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context as TaskContext, Poll, ready};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use atellar_origin::{Dialer, Target};
 use bytes::Bytes;
 use http::header::{
-    CONNECTION, CONTENT_LENGTH, COOKIE, FORWARDED, HOST, HeaderName, PROXY_AUTHENTICATE, PROXY_AUTHORIZATION, TE,
-    TRANSFER_ENCODING, UPGRADE,
+    CONNECTION, CONTENT_LENGTH, COOKIE, FORWARDED, HOST, HeaderName, PROXY_AUTHENTICATE, PROXY_AUTHORIZATION,
+    RETRY_AFTER, SET_COOKIE, TE, TRANSFER_ENCODING, UPGRADE,
 };
-use http::uri::{Authority, PathAndQuery};
+use http::uri::{Authority, PathAndQuery, Scheme};
 use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, Uri, Version};
 use http_body_util::{Either, Empty};
-use hyper::body::{Body as _, Incoming};
-use hyper::client::conn::http1::{self, SendRequest};
+use hyper::body::{Body as _, Frame, Incoming, SizeHint};
 use hyper::upgrade::{OnUpgrade, Upgraded};
 use hyper_util::rt::TokioIo;
 use tokio::io::copy_bidirectional;
-use tokio::time::{Instant, timeout};
+use tokio::time::timeout;
 
-use crate::connections::Tasks;
+use crate::connections::{Client, Tasks};
 use crate::http::{Body, status};
 use crate::table::{Backend, Route};
+use crate::upstream::{Connection, Pool, RequestBody, Slot, Upstream};
 
 /// The time one backend gets to accept a connection before the next is tried.
 const DIAL_TIMEOUT: Duration = Duration::from_secs(5);
-/// Unused connections kept per backend, and for how long.
-const MAX_IDLE: usize = 32;
-const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 
 const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 const X_FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host");
 const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
+const X_FORWARDED_PREFIX: HeaderName = HeaderName::from_static("x-forwarded-prefix");
 
 /// Headers that are about one connection. `Trailer` stays: trailers are passed
 /// on.
@@ -49,22 +48,67 @@ const HOP_BY_HOP: [HeaderName; 8] = [
     UPGRADE,
 ];
 
-type RequestBody = Either<Incoming, Empty<Bytes>>;
+/// The body of a client's request.
+pub struct Upload {
+    body: Incoming,
+    /// How many more bytes may come.
+    limit: Option<Limit>,
+}
+
+struct Limit {
+    left: u64,
+    exceeded: Arc<AtomicBool>,
+}
+
+impl hyper::body::Body for Upload {
+    type Data = Bytes;
+    type Error = Box<dyn std::error::Error + Send + Sync>;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        let Some(frame) = ready!(Pin::new(&mut self.body).poll_frame(cx)?) else { return Poll::Ready(None) };
+        if let (Some(limit), Some(data)) = (&mut self.limit, frame.data_ref()) {
+            let Some(left) = limit.left.checked_sub(data.len() as u64) else {
+                limit.exceeded.store(true, Ordering::Relaxed);
+                return Poll::Ready(Some(Err("the request body is too large".into())));
+            };
+            limit.left = left;
+        }
+        Poll::Ready(Some(Ok(frame)))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+}
+
+/// A backend's answer.
+struct Answer {
+    response: Response<Incoming>,
+    backend: Backend,
+    slot: Option<Slot>,
+}
 
 pub struct Proxy {
     dialer: Dialer,
-    idle: Arc<Pool>,
+    pool: Arc<Pool>,
     tasks: Tasks,
 }
 
 impl Proxy {
     pub fn new(dialer: Dialer, tasks: Tasks) -> Self {
-        Self { dialer, idle: Arc::default(), tasks }
+        Self { dialer, pool: Arc::default(), tasks }
     }
 
     /// Closes connections that were not used for a while.
     pub fn sweep(&self) {
-        self.idle.sweep();
+        self.pool.sweep();
     }
 
     /// Opens a tunnel to a backend.
@@ -75,31 +119,49 @@ impl Proxy {
         dial.await.with_context(name)?.with_context(name)
     }
 
-    /// Answers a request with the response of one of the route's backends. The
-    /// route's timeout covers everything until the response headers arrive.
+    /// Answers a request with the response of one of the route's backends, or
+    /// refuses it when its Ingress does not let it in. The route's timeout
+    /// covers everything until the response headers arrive.
     pub async fn forward(
         &self,
         route: &Route,
         mut request: Request<Incoming>,
         authority: &Authority,
-        client: IpAddr,
+        client: &Arc<Client>,
     ) -> Response<Body> {
-        let upgrade = upgrade_of(request.headers()).cloned();
+        let options = &route.options;
+        if !options.allows(client.ip) {
+            return status(StatusCode::FORBIDDEN);
+        }
+        if let Some(Err(wait)) = options.limiter.as_ref().map(|l| l.take(client.ip)) {
+            let mut response = status(StatusCode::TOO_MANY_REQUESTS);
+            response.headers_mut().insert(RETRY_AFTER, (wait.as_secs() + 1).into());
+            return response;
+        }
+        if options.max_body.is_some_and(|max| request.body().size_hint().lower() > max) {
+            return status(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        // HTTP/2 backends cannot upgrade a connection.
+        let http2 = route.upstream == Some(Upstream::H2c);
+        let upgrade = upgrade_of(request.headers()).filter(|_| !http2).cloned();
+        let preferred = route.sticky.as_ref().and_then(|s| s.backend(cookie(request.headers(), &s.cookie)?));
+        let too_large = Arc::default();
         let upgraded = upgrade.is_some().then(|| hyper::upgrade::on(&mut request));
-        let result = match outgoing(request, upgrade.as_ref(), authority, client) {
-            Ok(request) => timeout(route.timeout, self.send(route, request)).await,
+        let result = match outgoing(route, request, upgrade.as_ref(), authority, client, &too_large) {
+            Ok(request) => timeout(route.timeout, self.send(route, request, preferred)).await,
             Err(e) => Ok(Err(e)),
         };
         let result = match result {
-            Ok(result) => result.and_then(|response| self.answer(response, upgrade, upgraded)),
+            Ok(result) => result.and_then(|answer| self.answer(route, answer, preferred, upgrade, upgraded, client)),
             Err(_) => {
-                tracing::debug!(route = route.name, "ingress: timeout");
+                tracing::debug!(route = options.name, "ingress: timeout");
                 return status(StatusCode::GATEWAY_TIMEOUT);
             }
         };
         result.unwrap_or_else(|e| {
-            tracing::debug!(route = route.name, "ingress: {e:#}");
-            status(StatusCode::BAD_GATEWAY)
+            tracing::debug!(route = options.name, "ingress: {e:#}");
+            let too_large = too_large.load(Ordering::Relaxed);
+            status(if too_large { StatusCode::PAYLOAD_TOO_LARGE } else { StatusCode::BAD_GATEWAY })
         })
     }
 
@@ -107,16 +169,28 @@ impl Proxy {
     /// have seen the request it is only sent again when it may be repeated and
     /// the connection was used before, since the backend can close those at any
     /// time.
-    async fn send(&self, route: &Route, mut request: Request<RequestBody>) -> Result<Response<Incoming>> {
+    async fn send(
+        &self,
+        route: &Route,
+        mut request: Request<RequestBody>,
+        preferred: Option<Backend>,
+    ) -> Result<Answer> {
+        let upstream = route.upstream.as_ref().context("no CA to verify the backends with")?;
         let mut error = anyhow!("no backend");
-        for backend in route.candidates() {
+        for backend in route.candidates(preferred) {
+            let key = (backend.node, backend.target, upstream.clone());
             loop {
-                let idle = self.idle.take(&backend);
+                let idle = self.pool.take(&key);
                 let reused = idle.is_some();
                 let mut connection = match idle {
                     Some(connection) => connection,
-                    None => match self.connect(&backend).await {
-                        Ok(connection) => connection,
+                    None => match self.connect(&backend, upstream).await {
+                        Ok(connection) => {
+                            if let Connection::Http2(connection) = &connection {
+                                self.pool.share(key.clone(), connection.clone());
+                            }
+                            connection
+                        }
                         Err(e) => {
                             error = e;
                             break;
@@ -124,12 +198,24 @@ impl Proxy {
                     },
                 };
                 let copy = if reused { repeat(&request) } else { None };
-                match connection.try_send_request(request).await {
+                match connection.send(request).await {
                     Ok(response) => {
-                        if response.status() != StatusCode::SWITCHING_PROTOCOLS {
-                            self.keep(&backend, connection);
-                        }
-                        return Ok(response);
+                        let slot = match connection {
+                            Connection::Http2(connection) => Some(connection.into_slot()),
+                            Connection::Http1(mut connection) => {
+                                if response.status() != StatusCode::SWITCHING_PROTOCOLS {
+                                    let pool = self.pool.clone();
+                                    // Takes other requests once this response was read.
+                                    self.tasks.spawn_background(async move {
+                                        if connection.ready().await.is_ok() {
+                                            pool.put(key, connection);
+                                        }
+                                    });
+                                }
+                                None
+                            }
+                        };
+                        return Ok(Answer { response, backend, slot });
                     }
                     Err(mut e) => {
                         // An unsent request comes back.
@@ -149,49 +235,49 @@ impl Proxy {
         Err(error)
     }
 
-    async fn connect(&self, backend: &Backend) -> Result<SendRequest<RequestBody>> {
-        let tunnel = TokioIo::new(self.dial(backend).await?);
-        // Header names as HTTP/1 software writes them, for backends that compare case.
-        let (sender, connection) = http1::Builder::new().title_case_headers(true).handshake(tunnel).await?;
-        // Its errors reach the request.
-        self.tasks.spawn_background(connection.with_upgrades());
-        Ok(sender)
-    }
-
-    /// Keeps a connection for other requests once its response was read.
-    fn keep(&self, backend: &Backend, mut connection: SendRequest<RequestBody>) {
-        let (idle, backend) = (self.idle.clone(), *backend);
-        self.tasks.spawn_background(async move {
-            if connection.ready().await.is_ok() {
-                idle.put(&backend, connection);
-            }
-        });
+    async fn connect(&self, backend: &Backend, upstream: &Upstream) -> Result<Connection> {
+        let tunnel = self.dial(backend).await?;
+        let open = Connection::open(upstream, tunnel, &self.tasks);
+        timeout(DIAL_TIMEOUT, open).await.context("connect to the backend")?.context("connect to the backend")
     }
 
     /// Turns a backend's response into the client's.
     fn answer(
         &self,
-        mut response: Response<Incoming>,
+        route: &Route,
+        Answer { mut response, backend, slot }: Answer,
+        preferred: Option<Backend>,
         upgrade: Option<HeaderValue>,
-        client: Option<OnUpgrade>,
+        upgraded: Option<OnUpgrade>,
+        client: &Arc<Client>,
     ) -> Result<Response<Body>> {
         *response.version_mut() = Version::HTTP_11;
         if response.status() != StatusCode::SWITCHING_PROTOCOLS {
-            remove_hop_by_hop(response.headers_mut());
-            return Ok(response.map(Body::from));
+            let headers = response.headers_mut();
+            remove_hop_by_hop(headers);
+            route.options.response_headers.apply(headers);
+            if let Some(sticky) = &route.sticky
+                && preferred != Some(backend)
+                && let Some(id) = sticky.id(&backend)
+            {
+                let secure = if client.https { "; Secure" } else { "" };
+                let cookie = format!("{}={id}; Path=/; HttpOnly{secure}", sticky.cookie);
+                headers.append(SET_COOKIE, HeaderValue::try_from(cookie)?);
+            }
+            return Ok(response.map(|body| Body::from(body).with_slot(slot)));
         }
         let accepted = upgrade_of(response.headers()).cloned();
         let same = |a: &HeaderValue, b: &HeaderValue| a.as_bytes().eq_ignore_ascii_case(b.as_bytes());
-        let (Some(asked), Some(accepted), Some(client)) = (upgrade, accepted, client) else {
+        let (Some(asked), Some(accepted), Some(upgraded)) = (upgrade, accepted, upgraded) else {
             bail!("the backend switched protocols without being asked");
         };
         if !same(&asked, &accepted) {
             bail!("the backend switched to {accepted:?} instead of {asked:?}");
         }
-        let backend = hyper::upgrade::on(&mut response);
+        let (backend, client) = (hyper::upgrade::on(&mut response), client.clone());
         self.tasks.spawn(async move {
-            if let Err(e) = tunnel(client, backend).await {
-                tracing::debug!("ingress: upgraded connection: {e:#}");
+            if let Err(e) = tunnel(upgraded, backend).await {
+                tracing::debug!(client = %client.ip, "ingress: upgraded connection: {e:#}");
             }
         });
         remove_hop_by_hop(response.headers_mut());
@@ -209,14 +295,27 @@ async fn tunnel(client: OnUpgrade, backend: OnUpgrade) -> Result<()> {
 
 /// The request as the backend gets it.
 fn outgoing(
+    route: &Route,
     request: Request<Incoming>,
     upgrade: Option<&HeaderValue>,
     authority: &Authority,
-    client: IpAddr,
+    client: &Client,
+    too_large: &Arc<AtomicBool>,
 ) -> Result<Request<RequestBody>> {
+    let options = &route.options;
+    let http2 = route.upstream == Some(Upstream::H2c);
     let (mut head, body) = request.into_parts();
-    head.uri = Uri::from(head.uri.path_and_query().cloned().unwrap_or(PathAndQuery::from_static("/")));
-    head.version = Version::HTTP_11;
+    let mut target = head.uri.path_and_query().cloned().unwrap_or(PathAndQuery::from_static("/"));
+    if options.strip_prefix {
+        target = strip(route, &target)?;
+    }
+    if http2 {
+        head.uri = Uri::builder().scheme(Scheme::HTTP).authority(authority.clone()).path_and_query(target).build()?;
+        head.version = Version::HTTP_2;
+    } else {
+        head.uri = target.into();
+        head.version = Version::HTTP_11;
+    }
     let headers = &mut head.headers;
     let trailers = tokens(headers, &TE).any(|t| t.eq_ignore_ascii_case("trailers"));
     remove_hop_by_hop(headers);
@@ -235,20 +334,43 @@ fn outgoing(
     // Only the ingress knows who the client is; its own claims are dropped.
     headers.remove(FORWARDED);
     let host = HeaderValue::from_str(authority.as_str())?;
-    headers.insert(HOST, host.clone());
+    if http2 {
+        headers.remove(HOST);
+    } else {
+        headers.insert(HOST, host.clone());
+    }
     headers.insert(X_FORWARDED_HOST, host);
-    headers.insert(X_FORWARDED_FOR, HeaderValue::try_from(client.to_string())?);
-    headers.insert(X_FORWARDED_PROTO, HeaderValue::from_static("https"));
+    headers.insert(X_FORWARDED_FOR, HeaderValue::try_from(client.ip.to_string())?);
+    headers.insert(X_FORWARDED_PROTO, HeaderValue::from_static(if client.https { "https" } else { "http" }));
+    if options.strip_prefix {
+        headers.insert(X_FORWARDED_PREFIX, HeaderValue::from_str(route.path.trim_end_matches('/'))?);
+    }
+    options.request_headers.apply(headers);
     let body = if body.is_end_stream() {
         Either::Right(Empty::new())
     } else {
-        if !headers.contains_key(CONTENT_LENGTH) {
+        if !http2 && !headers.contains_key(CONTENT_LENGTH) {
             // Without it hyper takes a GET for one without a body.
             headers.insert(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
         }
-        Either::Left(body)
+        let limit = options.max_body.map(|left| Limit { left, exceeded: too_large.clone() });
+        Either::Left(Upload { body, limit })
     };
     Ok(Request::from_parts(head, body))
+}
+
+/// The request target without the path prefix of the route.
+fn strip(route: &Route, target: &PathAndQuery) -> Result<PathAndQuery> {
+    let path = route.strip(target.path());
+    let slash = if path.starts_with('/') { "" } else { "/" };
+    let query = target.query().map(|q| format!("?{q}")).unwrap_or_default();
+    Ok(PathAndQuery::try_from(format!("{slash}{path}{query}"))?)
+}
+
+/// The value of a cookie.
+fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let cookies = headers.get_all(COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';'));
+    cookies.filter_map(|c| c.trim().split_once('=')).find(|(k, _)| *k == name).map(|(_, v)| v)
 }
 
 /// A copy of a request that has no body and may reach a backend twice.
@@ -287,49 +409,5 @@ fn remove_hop_by_hop(headers: &mut HeaderMap) {
     let listed: Vec<HeaderName> = tokens(headers, &CONNECTION).filter_map(|t| t.parse().ok()).collect();
     for name in listed.iter().chain(&HOP_BY_HOP) {
         headers.remove(name);
-    }
-}
-
-/// Unused connections to backends.
-#[derive(Default)]
-struct Pool(Mutex<HashMap<(IpAddr, Target), Vec<Idle>>>);
-
-struct Idle {
-    connection: SendRequest<RequestBody>,
-    since: Instant,
-}
-
-impl Idle {
-    fn usable(&self) -> bool {
-        !self.connection.is_closed() && self.since.elapsed() < IDLE_TIMEOUT
-    }
-}
-
-impl Pool {
-    /// Takes the connection used last.
-    fn take(&self, backend: &Backend) -> Option<SendRequest<RequestBody>> {
-        let mut pool = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let idle = pool.get_mut(&(backend.node, backend.target))?;
-        while let Some(i) = idle.pop() {
-            if i.usable() {
-                return Some(i.connection);
-            }
-        }
-        None
-    }
-
-    fn put(&self, backend: &Backend, connection: SendRequest<RequestBody>) {
-        let mut pool = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let idle = pool.entry((backend.node, backend.target)).or_default();
-        if idle.len() < MAX_IDLE {
-            idle.push(Idle { connection, since: Instant::now() });
-        }
-    }
-
-    fn sweep(&self) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).retain(|_, idle| {
-            idle.retain(Idle::usable);
-            !idle.is_empty()
-        });
     }
 }
