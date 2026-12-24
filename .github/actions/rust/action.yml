@@ -11,18 +11,19 @@ runs:
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends libprotobuf-dev musl-tools protobuf-compiler zstd
         sudo scripts/bpf-linker.sh
+        command -v rustup || sudo apt-get install -y --no-install-recommends rustup
 
     - name: Install packages (macOS)
       if: runner.os == 'macOS'
       shell: bash
       run: brew install protobuf
 
-    # The toolchains that the rust-toolchain.toml files name.
+    # The first use of a toolchain installs what its rust-toolchain.toml names.
     - name: Install Rust
       shell: bash
       run: |
-        rustup toolchain install
-        if [ "$RUNNER_OS" = Linux ]; then cd crates/datapath-ebpf && rustup toolchain install; fi
+        rustc --version
+        if [ "$RUNNER_OS" = Linux ]; then cd crates/datapath-ebpf && rustc --version; fi
 
     # One cache per job. Pull requests read those of the default branch and write none.
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
