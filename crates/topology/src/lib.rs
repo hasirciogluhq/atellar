@@ -10,7 +10,7 @@ use std::ops::RangeInclusive;
 use std::time::{Duration, SystemTime};
 
 use atellar_api::v1::{self, PathType};
-use atellar_api::{EnumValue, timestamp};
+use atellar_api::{EnumValue, system_time, timestamp};
 use ipnet::IpNet;
 
 use segments::{label, overlaps, segments};
@@ -28,6 +28,10 @@ const RELAY_PORTS: RangeInclusive<i32> = 51900..=51999;
 /// relays for `PUNCH_BACKOFF`.
 const PUNCH_TIMEOUT: Duration = Duration::from_secs(30);
 const PUNCH_BACKOFF: Duration = Duration::from_secs(10 * 60);
+
+/// How old the reported health of a path that stays up gets. Every report comes
+/// back as a change of the input, so new ones each time would never settle.
+const REFRESH_HEALTH_AFTER: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, Default)]
 pub struct Node {
@@ -166,11 +170,19 @@ impl Planner {
         let mut relays: HashMap<String, Vec<v1::RelaySession>> = HashMap::new();
         for path in &mut paths {
             let health = plan.health.get(&(path.node_a.as_str(), path.node_b.as_str())).copied().unwrap_or_default();
-            if path.r#type != PathType::Unspecified && health.up {
-                path.up = true;
+            let old = plan.old.get(path.meta.name.as_str());
+            path.up = path.r#type != PathType::Unspecified && health.up;
+            let fresh = |old: &&&v1::Path| {
+                let age = input.now.duration_since(system_time(&old.last_ok));
+                old.up && age.is_ok_and(|age| age < REFRESH_HEALTH_AFTER)
+            };
+            if let Some(old) = old.filter(fresh).filter(|_| path.up) {
+                path.rtt_micros = old.rtt_micros;
+                path.last_ok = old.last_ok.clone();
+            } else if path.up {
                 path.rtt_micros = health.rtt.as_micros() as i64;
                 path.last_ok = timestamp(input.now).into();
-            } else if let Some(old) = plan.old.get(path.meta.name.as_str()) {
+            } else if let Some(old) = old {
                 path.last_ok = old.last_ok.clone();
             }
             if path.r#type == PathType::WireguardRelay {
@@ -1041,18 +1053,23 @@ mod tests {
 
     #[test]
     fn path_health() {
-        let old = MessageField::some(timestamp(T0));
         let now = T0 + Duration::from_secs(60);
-        for (name, up, r#override, want) in [
-            ("up", true, None, (true, 3000, timestamp(now).into())),
-            ("down keeps last_ok", false, None, (false, 0, old.clone())),
-            ("disabled is never up", true, Some(disabled()), (false, 0, old.clone())),
+        let refreshed = || Some(timestamp(now));
+        for (name, old_up, age, up, r#override, want) in [
+            ("comes up", false, 1, true, None, (true, 3000, refreshed())),
+            ("stays up", true, 30, true, None, (true, 3000, refreshed())),
+            ("reported a moment ago", true, 29, true, None, (true, 1000, None)),
+            ("down keeps last_ok", true, 1, false, None, (false, 0, None)),
+            ("disabled is never up", true, 60, true, Some(disabled()), (false, 0, None)),
         ] {
+            let old = MessageField::some(timestamp(now - Duration::from_secs(age)));
+            let want = (want.0, want.1, want.2.map_or(old.clone(), MessageField::some));
             let mut case = Case::aws();
             case.input.now = now;
             case.input.pairs.clear();
             case.pair("c1-w1", "c1-w2");
-            case.paths = vec![v1::Path { last_ok: old.clone(), r#override: r#override.into(), ..path("c1-w1--c1-w2") }];
+            let (r#override, last_ok) = (r#override.into(), old.clone());
+            case.paths = vec![v1::Path { up: old_up, rtt_micros: 1000, last_ok, r#override, ..path("c1-w1--c1-w2") }];
             case.health("c1-w1", "c1-w2", up, 3);
             let got = case.plan().paths.remove(0);
             assert_eq!((got.up, got.rtt_micros, got.last_ok), want, "{name}");
