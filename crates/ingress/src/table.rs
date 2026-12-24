@@ -344,6 +344,58 @@ mod tests {
         }
     }
 
+    fn ingress_route(name: &str, path: &str, ingress: v1::Ingress) -> v1::Resource {
+        let (name, path) = (name.into(), path.into());
+        resource(v1::IngressRoute { name, path, ingress: ingress.into(), ..Default::default() })
+    }
+
+    /// The exact host decides before a wildcard, also between routes that are
+    /// passed on and routes that are not.
+    #[test]
+    fn matches_wildcards() {
+        let hosts = |hosts: &[&str]| v1::Ingress {
+            hosts: hosts.iter().map(|h| (*h).into()).collect(),
+            tls_secret: "cert".into(),
+            ..Default::default()
+        };
+        let passed = |names: &[&str]| v1::Ingress { tls_passthrough: true, tls_secret: String::new(), ..hosts(names) };
+        let table = table([
+            ingress_route("web/any", "/", hosts(&["*.a.com", "b.com"])),
+            ingress_route("web/one", "/", hosts(&["one.a.com", "x.c.com"])),
+            ingress_route("web/raw", "/", passed(&["raw.a.com", "*.c.com"])),
+        ]);
+        for (host, http, passthrough) in [
+            ("two.a.com", Some("web/any"), None),
+            ("One.A.com", Some("web/one"), None),
+            ("b.com", Some("web/any"), None),
+            ("raw.a.com", None, Some("web/raw")),
+            ("y.c.com", None, Some("web/raw")),
+            ("x.c.com", Some("web/one"), None),
+            ("a.com", None, None),
+            ("deep.two.a.com", None, None),
+        ] {
+            let name = |r: Option<&Arc<Route>>| r.map(|r| r.options.name.clone());
+            assert_eq!(name(table.route(host, "/")).as_deref(), http, "{host}");
+            assert_eq!(name(table.passthrough(host)).as_deref(), passthrough, "{host}");
+        }
+        assert!(!table.needs_certificate("b.com", SystemTime::now()), "it brings its own");
+    }
+
+    #[test]
+    fn strips_prefixes() {
+        for (prefix, path, want) in [
+            ("/", "/x", "/x"),
+            ("/api", "/api", ""),
+            ("/api", "/api/x", "/x"),
+            ("/api/", "/api/x", "/x"),
+            ("/api", "/%61pi/%78", "/%78"),
+            ("/a%zz", "/a%zz/x", "/x"),
+        ] {
+            let table = table([http_route("web/api", "a.com", prefix)]);
+            assert_eq!(table.route("a.com", path).unwrap().strip(path), want, "{prefix} {path}");
+        }
+    }
+
     #[test]
     fn reads_routes() {
         let backend = |node: &str, ip: &str, port| v1::IngressBackend {
