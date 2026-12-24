@@ -1,0 +1,27 @@
+[package]
+name = "atellar-auth"
+description = "Credentials, principals and authorization"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+atellar-api.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+connectrpc.workspace = true
+hex.workspace = true
+http.workspace = true
+rand.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

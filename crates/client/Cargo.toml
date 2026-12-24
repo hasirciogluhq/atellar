@@ -1,0 +1,21 @@
+[package]
+name = "atellar-client"
+description = "Client of the Atellar API"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+atellar-api.workspace = true
+atellar-auth.workspace = true
+atellar-pki.workspace = true
+connectrpc.workspace = true
+http.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

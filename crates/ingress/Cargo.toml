@@ -1,0 +1,42 @@
+[package]
+name = "atellar-ingress"
+description = "Edge proxy: HTTP and TCP listeners, certificates and routing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+arc-swap.workspace = true
+atellar-api.workspace = true
+atellar-auth.workspace = true
+atellar-origin.workspace = true
+atellar-pki.workspace = true
+atellar-stream.workspace = true
+base64.workspace = true
+bytes.workspace = true
+futures.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+instant-acme.workspace = true
+ipnet.workspace = true
+nix.workspace = true
+prometheus-client.workspace = true
+rand.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+serde_json.workspace = true
+socket2.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+x509-parser.workspace = true
+
+[lints]
+workspace = true

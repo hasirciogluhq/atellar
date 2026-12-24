@@ -1,0 +1,24 @@
+[package]
+name = "atellar-stream"
+description = "Snapshot and delta sync protocol of the bidirectional streams"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+atellar-api.workspace = true
+atellar-auth.workspace = true
+atellar-pki.workspace = true
+anyhow.workspace = true
+connectrpc.workspace = true
+futures.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

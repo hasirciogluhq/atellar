@@ -1,0 +1,17 @@
+[package]
+name = "atellar-ipam"
+description = "Address blocks and allocations with a reuse cooldown"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+ipnet.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

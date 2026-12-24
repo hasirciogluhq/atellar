@@ -1,0 +1,16 @@
+[package]
+name = "atellar-topology"
+description = "Underlay segments and the path of every node pair"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+atellar-api.workspace = true
+ipnet.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,27 @@
+[package]
+name = "atellar-backbone"
+description = "WireGuard backbone: peers, routes, path probing, hole punching and relays"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+atellar-api.workspace = true
+base64.workspace = true
+ipnet.workspace = true
+nix.workspace = true
+rtnetlink.workspace = true
+netlink-packet-wireguard.workspace = true
+genetlink.workspace = true
+futures.workspace = true
+rand.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+x25519-dalek.workspace = true
+
+[lints]
+workspace = true

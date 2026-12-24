@@ -5,3 +5,5 @@
 .env
 .e2e/
 tools/tofu/**/.terraform/
+/target/
+/crates/datapath-ebpf/target/

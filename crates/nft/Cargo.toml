@@ -1,0 +1,22 @@
+[package]
+name = "atellar-nft"
+description = "The Atellar nftables table: zones, NAT, service fallback and policy sets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+ipnet.workspace = true
+nix.workspace = true
+netlink-sys.workspace = true
+netlink-packet-core.workspace = true
+netlink-packet-netfilter.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

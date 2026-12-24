@@ -1,0 +1,23 @@
+[package]
+name = "atellar-endpoint"
+description = "Container interfaces, routing domains and host devices"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+ipnet.workspace = true
+nix.workspace = true
+rtnetlink.workspace = true
+futures.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+sha2.workspace = true
+hex.workspace = true
+
+[lints]
+workspace = true

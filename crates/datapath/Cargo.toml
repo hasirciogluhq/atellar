@@ -1,0 +1,23 @@
+[package]
+name = "atellar-datapath"
+description = "Loader, pinned maps, attachment and flow records of the eBPF data plane"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+atellar-api.workspace = true
+atellar-datapath-abi.workspace = true
+aya.workspace = true
+ipnet.workspace = true
+nix.workspace = true
+rtnetlink.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

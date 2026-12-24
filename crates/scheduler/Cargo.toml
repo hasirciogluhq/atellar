@@ -1,0 +1,16 @@
+[package]
+name = "atellar-scheduler"
+description = "Node selection for new containers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+atellar-api.workspace = true
+atellar-store.workspace = true
+
+[lints]
+workspace = true
