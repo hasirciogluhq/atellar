@@ -1,0 +1,309 @@
+//! The end-to-end checks, run against any topology through its [`Access`].
+//! Containers are pinned to workers by a node label, so every kind of path
+//! (same node, same segment, direct WireGuard, hole punched, relayed, other
+//! cluster) carries real traffic.
+
+use std::cell::Cell;
+use std::collections::{BTreeSet, HashMap};
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail, ensure};
+use futures::future::join_all;
+use serde_json::Value;
+use tokio::time::Instant;
+
+use crate::deploy::{Access, NatMode};
+use crate::process::{Output, Timeouts};
+use crate::topology::{Node, TOPOLOGY};
+
+/// Image of the test servers, pulled by the nodes from Docker Hub.
+pub const WEB_IMAGE: &str = "busybox:1.37";
+
+const NS: &str = "e2e";
+const PRIVATE: &str = "e2e-private";
+
+/// Runs the checks whose name contains `only`, one after the other, and fails
+/// if any of them failed. The setup is idempotent, so the suite can be rerun.
+pub async fn run(access: &impl Access, timeouts: Timeouts, only: &str) -> Result<()> {
+    let mut suite = Suite { access, timeouts, ips: HashMap::new(), execs: Cell::new(0) };
+    let start = Instant::now();
+    suite.setup().await.context("setup")?;
+    println!("ok    {:7.1}s  setup", start.elapsed().as_secs_f64());
+
+    let mut failed = 0;
+    let mut ran = 0;
+    // Each check is a line here, so its future only runs when it is selected.
+    macro_rules! checks {
+        ($($name:literal => $check:ident,)*) => {$(
+            if $name.contains(only) {
+                let start = Instant::now();
+                let result = suite.$check().await;
+                let seconds = start.elapsed().as_secs_f64();
+                ran += 1;
+                match result {
+                    Ok(()) => println!("ok    {seconds:7.1}s  {}", $name),
+                    Err(e) => {
+                        failed += 1;
+                        println!("FAIL  {seconds:7.1}s  {}\n{e:#}", $name);
+                    }
+                }
+            }
+        )*};
+    }
+    checks! {
+        "every node is ready" => nodes_ready,
+        "containers reach each other across every path" => every_path,
+        "a Service name balances over its backends" => service_balances,
+        "container names resolve" => container_names,
+        "a Private namespace is isolated" => private_isolated,
+        "containers reach the internet" => internet,
+        "an HTTP Ingress serves HTTPS with an ACME certificate on every ingress node" => http_ingress,
+        "a TCP Ingress forwards a public port" => tcp_ingress,
+        "a pair behind two cone NATs hole punches" => hole_punch,
+        "a symmetric NAT falls back to a relay" => relay,
+    }
+    println!("{} of {ran} checks passed in {:.0}s", ran - failed, start.elapsed().as_secs_f64());
+    ensure!(ran > 0, "no check contains {only:?}");
+    ensure!(failed == 0, "{failed} checks failed");
+    Ok(())
+}
+
+struct Suite<'a, A> {
+    access: &'a A,
+    timeouts: Timeouts,
+    /// Address of every worker's test server.
+    ips: HashMap<&'static str, String>,
+    /// Numbers the processes started in containers.
+    execs: Cell<u32>,
+}
+
+/// The name of the test server on a worker.
+fn web(node: &str) -> String {
+    format!("web-{node}")
+}
+
+/// The answer of any test server.
+fn from_web(output: &Output) -> bool {
+    output.ok() && output.out.starts_with("web-")
+}
+
+impl<A: Access> Suite<'_, A> {
+    async fn setup(&mut self) -> Result<()> {
+        for node in TOPOLOGY.workers() {
+            self.access.cli(&["nodes", "label", &node.name, &format!("e2e/node={}", node.name)]).await?;
+        }
+        self.create(&["namespaces", "create", NS]).await?;
+        let private = ["--type", "private", "--cidr", "10.200.0.0/16,fd00:200::/48"];
+        let services = ["--service-cidr", "10.201.0.0/16,fd00:201::/108"];
+        self.create(&[&["namespaces", "create", PRIVATE], &private[..], &services].concat()).await?;
+        for node in TOPOLOGY.workers() {
+            self.run_web(NS, node).await?;
+        }
+        self.run_web(PRIVATE, TOPOLOGY.node("c1-w1")?).await?;
+        for node in TOPOLOGY.workers() {
+            let ip = self.running(NS, &web(&node.name), 300).await?;
+            self.ips.insert(&node.name, ip);
+        }
+        Ok(())
+    }
+
+    /// Runs a create command; an object left from an earlier run is fine.
+    async fn create(&self, args: &[&str]) -> Result<()> {
+        match self.access.cli(args).await {
+            Err(e) if !e.to_string().contains("already_exists") => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    async fn run_web(&self, namespace: &str, node: &Node) -> Result<()> {
+        let name = web(&node.name);
+        let cluster = format!("name={}", node.cluster);
+        let selector = format!("e2e/node={}", node.name);
+        let serve = "--args=mkdir -p /www; hostname > /www/index.html; exec httpd -f -p 8080 -h /www";
+        let what = ["containers", "create", &name, "-n", namespace, "--image", WEB_IMAGE, "--label", "app=web"];
+        let place = ["--cluster-selector", &cluster, "--node-selector", &selector];
+        self.create(&[&what[..], &place, &["--command", "sh", "--args=-c", serve]].concat()).await
+    }
+
+    /// Waits until a container runs and returns its IPv4 address.
+    async fn running(&self, namespace: &str, name: &str, seconds: u64) -> Result<String> {
+        let what = format!("{namespace}/{name} running");
+        self.timeouts
+            .until(&what, seconds, async || {
+                let containers = self.access.objects(&["containers", "get", name, "-n", namespace]).await?;
+                let status = &containers.first().context("no container")?["status"];
+                ensure!(status["phase"] == "CONTAINER_PHASE_RUNNING", "{status}");
+                Ok(status["ipv4"].as_str().map(str::to_owned))
+            })
+            .await
+    }
+
+    /// Runs wget in the test server of a worker.
+    async fn fetch(&self, namespace: &str, node: &str, url: &str) -> Result<Output> {
+        self.execs.set(self.execs.get() + 1);
+        let id = format!("t{}-{}", std::process::id(), self.execs.get());
+        let timeout = self.seconds(5);
+        let container = format!("{namespace}_{}", web(node));
+        let command = format!("ctr -n atellar tasks exec --exec-id {id} {container} wget -qO- -T {timeout} {url}");
+        self.access.exec(node, &command).await
+    }
+
+    /// Runs curl on a client of the public network.
+    async fn curl(&self, args: &str) -> Result<Output> {
+        self.access.exec("nat-a", &format!("curl -s --max-time {} {args}", self.seconds(5))).await
+    }
+
+    fn seconds(&self, seconds: u64) -> u64 {
+        self.timeouts.stretch(seconds).as_secs().max(1)
+    }
+
+    async fn nodes_ready(&self) -> Result<()> {
+        let nodes = self.access.objects(&["nodes", "list"]).await?;
+        let names: BTreeSet<&str> = nodes.iter().filter_map(|n| n["meta"]["name"].as_str()).collect();
+        let want: BTreeSet<&str> = TOPOLOGY.workers().map(|n| n.name.as_str()).collect();
+        ensure!(nodes.len() == want.len() && names == want, "nodes are {names:?}");
+        for node in &nodes {
+            ensure!(node["status"]["state"] == "NODE_STATE_READY", "{node}");
+        }
+        Ok(())
+    }
+
+    /// Pairs behind two NATs may still be hole punching; after its timeout (30s)
+    /// the Manager falls back to a relay, so failing pairs are retried.
+    async fn every_path(&self) -> Result<()> {
+        let names: Vec<&str> = TOPOLOGY.workers().map(|n| n.name.as_str()).collect();
+        let mut pending: Vec<(&str, &str)> = names.iter().flat_map(|a| names.iter().map(|b| (*a, *b))).collect();
+        let end = Instant::now() + self.timeouts.stretch(90);
+        loop {
+            let tries = pending.iter().map(async |(a, b)| match self.reaches(a, b).await {
+                Ok(()) => None,
+                Err(e) => Some(((*a, *b), format!("{e:#}"))),
+            });
+            let failures: Vec<_> = join_all(tries).await.into_iter().flatten().collect();
+            if failures.is_empty() {
+                return Ok(());
+            }
+            if Instant::now() >= end {
+                bail!("{}", failures.into_iter().map(|f| f.1).collect::<Vec<_>>().join("\n"));
+            }
+            pending = failures.into_iter().map(|f| f.0).collect();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+    }
+
+    /// The test server of worker `a` gets the page of worker `b`'s.
+    async fn reaches(&self, a: &str, b: &str) -> Result<()> {
+        let r = self.fetch(NS, a, &format!("http://{}:8080/", self.ips[b])).await?;
+        ensure!(r.ok() && r.out == web(b), "{a} -> {b}: {}{}", r.out, r.err);
+        Ok(())
+    }
+
+    async fn service_balances(&self) -> Result<()> {
+        self.create(&["services", "create", "web", "-n", NS, "--selector", "app=web", "--port", "80:8080"]).await?;
+        let mut seen = BTreeSet::new();
+        self.timeouts
+            .until("answers of two backends", 120, async || {
+                let r = self.fetch(NS, "c3-w2", "http://web/").await?;
+                ensure!(from_web(&r), "{}{}", r.out, r.err);
+                seen.insert(r.out);
+                Ok((seen.len() >= 2).then_some(()))
+            })
+            .await
+    }
+
+    async fn container_names(&self) -> Result<()> {
+        let r = self.fetch(NS, "c1-w2", &format!("http://{}:8080/", web("c2-w1"))).await?;
+        ensure!(r.out == web("c2-w1"), "{}{}", r.out, r.err);
+        Ok(())
+    }
+
+    async fn private_isolated(&self) -> Result<()> {
+        self.running(PRIVATE, &web("c1-w1"), 180).await?;
+        // Without this, any other failure would look like isolation.
+        self.timeouts
+            .until("the private container's own server", 30, async || {
+                let own = self.fetch(PRIVATE, "c1-w1", "http://127.0.0.1:8080/").await?;
+                ensure!(own.ok() && own.out == web("c1-w1"), "{}{}", own.out, own.err);
+                Ok(Some(()))
+            })
+            .await?;
+        let r = self.fetch(PRIVATE, "c1-w1", &format!("http://{}:8080/", self.ips["c2-w1"])).await?;
+        ensure!(!r.ok(), "reached {}", r.out);
+        Ok(())
+    }
+
+    async fn internet(&self) -> Result<()> {
+        let r = self.fetch(NS, "c2-w2", "http://example.com/").await?;
+        ensure!(r.ok(), "{}{}", r.out, r.err);
+        Ok(())
+    }
+
+    async fn http_ingress(&self) -> Result<()> {
+        let route = ["--host", "web.e2e.test", "--service", "web", "--service-port", "80"];
+        self.create(&[&["ingresses", "create", "web", "-n", NS], &route[..]].concat()).await?;
+        self.timeouts
+            .until("certificate", 120, async || {
+                let ingresses = self.access.objects(&["ingresses", "get", "web", "-n", NS]).await?;
+                let status = &ingresses.first().context("no ingress")?["status"];
+                ensure!(status["certificateReady"] == true, "{status}");
+                Ok(Some(()))
+            })
+            .await?;
+        for node in TOPOLOGY.workers().filter(|n| n.ingress) {
+            let ip = self.access.node_ip(&node.name)?;
+            let https = format!("-k --resolve web.e2e.test:443:{ip} https://web.e2e.test/");
+            self.web_answers(&format!("https on {}", node.name), &https).await?;
+            let http = format!("-o /dev/null -w '%{{http_code}}' -H 'Host: web.e2e.test' http://{ip}/");
+            let redirect = self.curl(&http).await?;
+            ensure!(redirect.out == "308", "http on {}: {}{}", node.name, redirect.out, redirect.err);
+        }
+        Ok(())
+    }
+
+    async fn tcp_ingress(&self) -> Result<()> {
+        let route = ["--protocol", "tcp", "--port", "9000", "--service", "web", "--service-port", "80"];
+        self.create(&[&["ingresses", "create", "web-tcp", "-n", NS], &route[..]].concat()).await?;
+        self.web_answers("tcp ingress", &format!("http://{}:9000/", self.access.node_ip("c1-w1")?)).await
+    }
+
+    /// Waits until a test server answers curl.
+    async fn web_answers(&self, what: &str, args: &str) -> Result<()> {
+        self.timeouts
+            .until(what, 60, async || {
+                let r = self.curl(args).await?;
+                ensure!(from_web(&r), "exit {}: {}{}", r.code, r.out, r.err);
+                Ok(Some(()))
+            })
+            .await
+    }
+
+    /// Waits until the path between c1-w2 and c2-w2, which sit behind different
+    /// NATs in different clusters, is up and of a kind.
+    async fn natted_path(&self, kind: &str) -> Result<()> {
+        self.timeouts
+            .until(kind, 120, async || {
+                let paths = self.access.objects(&["paths", "list"]).await?;
+                let path = paths.iter().find(|p| p["meta"]["name"] == "c1-w2--c2-w2").unwrap_or(&Value::Null);
+                ensure!(path["type"] == kind && path["up"] == true, "the path is {path}");
+                Ok(Some(()))
+            })
+            .await
+    }
+
+    async fn hole_punch(&self) -> Result<()> {
+        self.natted_path("PATH_TYPE_WIREGUARD_DIRECT").await?;
+        self.reaches("c1-w2", "c2-w2").await
+    }
+
+    async fn relay(&self) -> Result<()> {
+        self.access.nat("nat-b", NatMode::Symmetric).await?;
+        let relayed = async {
+            self.natted_path("PATH_TYPE_WIREGUARD_RELAY").await?;
+            let traffic = async || self.reaches("c1-w2", "c2-w2").await.map(Some);
+            self.timeouts.until("traffic over the relay", 60, traffic).await
+        };
+        let result = relayed.await;
+        self.access.nat("nat-b", NatMode::Cone).await?;
+        result
+    }
+}

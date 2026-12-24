@@ -1,47 +1,52 @@
 # syntax=docker/dockerfile:1
 #
-# The atellar image: one binary for every role. The Hub and Managers run it
-# in the local test suite; nodes pull it to run the DNS and ingress system
-# DaemonSets. The node stage is a test node for the local suite
-# (tools/ts/local.ts): containerd, runc and the agent in one privileged
-# container. Build from the repository root:
-#   docker build -t atellar .
-#   docker build --target node -t atellar-node .
+# The atellar image: one binary for every role; nodes pull it to run the DNS and ingress system
+# DaemonSets. Build from the repository root:
+#   docker build -t atellar .                                      from source
+#   docker build --build-context binary=<dir> -t atellar .         from the prebuilt <dir>/atellar
+#   docker build --target binary -o <dir> .                        only the binary, into <dir>
+# crates/e2e builds every image of the test topologies the second way, unless it is told to build
+# from source.
 
-FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS build
+# The base of the release image. A prebuilt binary that is linked to glibc needs ubuntu:24.04.
+ARG BASE=alpine:3.22
 
+# The static binary, built on the target platform itself (use a builder of that architecture).
+FROM ubuntu:24.04 AS build
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    ca-certificates gcc libc6-dev make musl-tools protobuf-compiler rustup
 WORKDIR /src
-ENV CGO_ENABLED=0
+# The toolchains and the eBPF linker change rarely, so they come before the sources.
+COPY rust-toolchain.toml ./
+RUN rustup toolchain install && rustup target add "$(uname -m)-unknown-linux-musl"
+COPY crates/datapath-ebpf/rust-toolchain.toml crates/datapath-ebpf/
+RUN cd crates/datapath-ebpf && rustup toolchain install
+RUN cargo install --root /usr/local --version 0.13.0 --locked bpf-linker
+COPY Cargo.toml Cargo.lock LICENSE ./
+COPY api/ api/
+COPY crates/ crates/
+RUN --mount=type=cache,target=/root/.cargo/registry --mount=type=cache,target=/src/target \
+    target="$(uname -m)-unknown-linux-musl" && \
+    cargo build --release --locked --package atellar-cli --target "$target" && \
+    install -D "target/$target/release/atellar" /out/atellar
 
-COPY go.mod go.sum ./
-RUN --mount=type=cache,target=/go/pkg/mod go mod download
+# Replaced by the directory of a prebuilt binary with --build-context binary=<dir>.
+FROM scratch AS binary
+COPY --from=build /out/atellar /atellar
 
-COPY api/ ./api/
-COPY client/ ./client/
-COPY cmd/ ./cmd/
-COPY internal/ ./internal/
-
-ARG VERSION=dev
-ARG TARGETOS TARGETARCH
-RUN --mount=type=cache,target=/go/pkg/mod \
-    --mount=type=cache,target=/root/.cache/go-build \
-    GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
-      -ldflags="-s -w -X github.com/hasirciogluhq/atellar/internal/version.Version=${VERSION}" \
-      -o /out/atellar ./cmd/atellar
-
-FROM alpine:3.22 AS node
-
-# ctr imports the system image and runs test commands; iproute2, nftables
-# and wireguard-tools are for debugging only: the agent uses netlink.
-RUN apk add --no-cache ca-certificates containerd containerd-ctr runc iproute2 nftables wireguard-tools
-COPY --from=build /out/atellar /usr/local/bin/atellar
+# A test node of the local e2e topology: containerd, runc and the agent in one privileged
+# container. The topology's NATs and its stand-in for the internet run it too. curl and conntrack
+# are for the tests; iproute2, nftables and wireguard-tools for debugging only: the agent uses
+# netlink.
+FROM ubuntu:24.04 AS node
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    busybox-static ca-certificates conntrack containerd curl dnsmasq-base iproute2 iptables nftables \
+    runc wireguard-tools && rm -rf /var/lib/apt/lists/*
 COPY scripts/node-entrypoint.sh /usr/local/bin/node-entrypoint
+COPY --from=binary --chmod=755 /atellar /usr/local/bin/atellar
 ENTRYPOINT ["/usr/local/bin/node-entrypoint"]
 
-FROM alpine:3.22
-
-RUN apk add --no-cache ca-certificates
-
-COPY --from=build /out/atellar /usr/local/bin/atellar
-
+# Alpine brings the CA certificates.
+FROM ${BASE} AS release
+COPY --from=binary --chmod=755 /atellar /usr/local/bin/atellar
 ENTRYPOINT ["/usr/local/bin/atellar"]

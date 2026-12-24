@@ -12,3 +12,5 @@ dist
 *.md
 .env
 .env.*
+target
+crates/datapath-ebpf/target
