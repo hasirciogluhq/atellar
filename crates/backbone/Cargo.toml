@@ -16,7 +16,7 @@ atellar-endpoint.workspace = true
 base64.workspace = true
 futures.workspace = true
 # The versions netlink-packet-wireguard speaks.
-genetlink = "0.3"
+genetlink.workspace = true
 netlink-packet-core = "0.9"
 netlink-packet-generic = "0.5"
 netlink-packet-wireguard.workspace = true

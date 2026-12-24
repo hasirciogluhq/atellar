@@ -42,7 +42,6 @@ atellar-store = { path = "crates/store" }
 atellar-stream = { path = "crates/stream" }
 atellar-topology = { path = "crates/topology" }
 
-aes-gcm = "0.10"
 anyhow = "1"
 arc-swap = "1"
 aws-lc-rs = "1"
@@ -59,7 +58,7 @@ connectrpc = { version = "0.10", features = ["client", "server", "axum", "tls"] 
 connectrpc-build = "0.10"
 containerd-client = "0.9"
 futures = "0.3"
-genetlink = "0.2"
+genetlink = "0.3"
 hex = "0.4"
 hickory-proto = "0.26"
 http = "1"
