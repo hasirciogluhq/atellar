@@ -1,0 +1,596 @@
+//! What every agent, system workload and the Hub get (pure).
+
+use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use atellar_api::v1::__buffa::oneof::{env_var, mount};
+use atellar_api::{DEFAULT_DOMAIN, domain_id, resource, v1};
+use atellar_auth::SYSTEM_NAMESPACE;
+use atellar_policy::{Compiled, compile};
+use atellar_stream::{Items, key, object_key};
+use atellar_topology::Output;
+use ipnet::IpNet;
+
+use crate::controller::split_owner;
+use crate::view::{Named, View, named};
+
+/// What system workloads need to dial their Manager.
+pub struct Access {
+    /// `host:port` of this replica.
+    pub manager: String,
+    pub ca_pem: String,
+    /// Signs their tokens.
+    pub cluster_key: Vec<u8>,
+}
+
+/// The resources of all feeds. What several nodes get is made once and shared.
+pub struct Feeds<'a> {
+    view: &'a View<'a>,
+    /// The stream form of the view's containers, in the same order.
+    containers: &'a [Arc<v1::Resource>],
+    plan: &'a Output,
+    access: &'a Access,
+    now: SystemTime,
+    /// The routes to every address, by routing domain.
+    routes: HashMap<u32, Vec<Route<'a>>>,
+    /// By routing domain.
+    services: HashMap<u32, Vec<(String, Arc<v1::Resource>)>>,
+    policies: Compiled,
+}
+
+struct Route<'a> {
+    key: String,
+    /// Where the address is.
+    node: &'a str,
+    resource: Arc<v1::Resource>,
+}
+
+impl<'a> Feeds<'a> {
+    pub fn new(
+        view: &'a View<'a>,
+        containers: &'a [Arc<v1::Resource>],
+        plan: &'a Output,
+        access: &'a Access,
+        now: SystemTime,
+    ) -> Self {
+        let mut routes: HashMap<u32, Vec<_>> = HashMap::new();
+        for (namespace, node, ip) in addresses(view) {
+            let Some(ns) = view.hub.namespaces.get(namespace) else { continue };
+            let Ok(prefix) = ip.parse::<IpAddr>().map(IpNet::from) else { continue };
+            let domain = domain_id(ns);
+            let route = v1::Route {
+                domain_id: domain,
+                prefix: prefix.to_string(),
+                namespace_id: ns.namespace_id,
+                node_backbone_ip: view.backbone_ip(node),
+                ..Default::default()
+            };
+            let key = key("routes", &format!("{domain}/{prefix}"));
+            routes.entry(domain).or_default().push(Route { key, node, resource: resource(route).into() });
+        }
+        let mut services: HashMap<u32, Vec<_>> = HashMap::new();
+        for s in view.hub.services.values().filter(|s| s.mode == v1::ServiceMode::Vip) {
+            let Some(ns) = view.hub.namespaces.get(s.meta.namespace.as_str()) else { continue };
+            let backends = view.backends(s).map(|b| v1::Backend {
+                ipv4: b.ipv4.to_owned(),
+                ipv6: b.ipv6.to_owned(),
+                local: b.local,
+                ..Default::default()
+            });
+            let entry = v1::ServiceEntry {
+                namespace: ns.meta.name.clone(),
+                namespace_id: ns.namespace_id,
+                name: s.meta.name.clone(),
+                mode: s.mode,
+                ipv4: s.status.ipv4.clone(),
+                ipv6: s.status.ipv6.clone(),
+                ports: s.ports.clone(),
+                backends: backends.collect(),
+                domain_id: domain_id(ns),
+                ..Default::default()
+            };
+            let key = object_key("service_entries", &s.meta);
+            services.entry(entry.domain_id).or_default().push((key, resource(entry).into()));
+        }
+        let policies = compile(
+            view.hub.policies.iter().copied(),
+            view.hub.namespaces.values().map(|ns| &**ns),
+            &policy_endpoints(view),
+        );
+        Self { view, containers, plan, access, now, routes, services, policies }
+    }
+
+    /// The desired state of one node.
+    pub fn agent(&self, node: &str) -> Items {
+        let hub = self.view.hub;
+        let mut out = Items::new();
+        let config = v1::ClusterConfig {
+            cluster: self.view.cluster.to_owned(),
+            backbone_ip: self.view.backbone_ip(node),
+            ..Default::default()
+        };
+        out.insert(key("cluster_config", self.view.cluster), resource(config).into());
+
+        let mut domains = HashSet::new();
+        for (c, r) in self.view.containers.iter().zip(self.containers).filter(|(c, _)| c.status.node == node) {
+            let Some(ns) = hub.namespaces.get(c.meta.namespace.as_str()) else { continue };
+            out.insert(object_key("namespaces", &ns.meta), ns.resource.clone());
+            if !c.spec.host_network {
+                domains.insert(domain_id(ns));
+            }
+            out.insert(object_key("containers", &c.meta), container(c, r, self.view, self.access, self.now));
+            for (kind, name) in references(&c.spec) {
+                let id = (c.meta.namespace.as_str(), name);
+                let object = match kind {
+                    "configs" => hub.configs.get(&id).map(|o| o.resource),
+                    _ => hub.secrets.get(&id).map(|o| o.resource),
+                };
+                out.extend(object.map(|o| (key(kind, &format!("{}/{name}", c.meta.namespace)), o.clone())));
+            }
+        }
+
+        for p in self.plan.peers.get(node).into_iter().flatten() {
+            out.insert(key("peers", &p.node), resource(p.clone()).into());
+        }
+        for r in self.plan.relays.get(node).into_iter().flatten() {
+            out.insert(key("relay_sessions", &r.port.to_string()), resource(r.clone()).into());
+        }
+        for domain in &domains {
+            let remote = self.routes.get(domain).into_iter().flatten().filter(|r| r.node != node);
+            out.extend(remote.map(|r| (r.key.clone(), r.resource.clone())));
+            out.extend(self.services.get(domain).into_iter().flatten().cloned());
+        }
+        if domains.contains(&DEFAULT_DOMAIN) {
+            out.insert(key("policy_sets", "default"), resource(self.policies.node(node)).into());
+        }
+        out
+    }
+
+    /// What a system workload subscribed to.
+    pub fn workload(&self, kinds: &[String]) -> Items {
+        let hub = self.view.hub;
+        let mut out = Items::new();
+        for kind in kinds {
+            match kind.as_str() {
+                "namespaces" => {
+                    out.extend(hub.namespaces.values().map(|ns| (object_key(kind, &ns.meta), ns.resource.clone())));
+                }
+                "dns_records" => out.extend(self.dns_records()),
+                "ingress_routes" => out.extend(self.ingress_routes()),
+                // The Hub keeps ACME state in the system namespace: Secrets
+                // "tls-..." hold host certificates, Configs "acme-..." pending
+                // challenges.
+                "certificates" => {
+                    let secrets = hub.secrets.values().filter(|s| in_system(&s.meta, "tls-"));
+                    out.extend(secrets.map(|s| {
+                        let text = |key| s.data.get(key).map(|v| String::from_utf8_lossy(v).into_owned());
+                        let certificate = v1::Certificate {
+                            host: text("host").unwrap_or_default(),
+                            cert_pem: text("cert.pem").unwrap_or_default(),
+                            key_pem: text("key.pem").unwrap_or_default(),
+                            ..Default::default()
+                        };
+                        (object_key(kind, &s.meta), resource(certificate).into())
+                    }));
+                }
+                "acme_challenges" => {
+                    let configs = hub.configs.values().filter(|c| in_system(&c.meta, "acme-"));
+                    out.extend(configs.map(|c| {
+                        let text = |key| c.data.get(key).cloned().unwrap_or_default();
+                        let challenge = v1::AcmeChallenge {
+                            token: text("token"),
+                            key_authorization: text("key_authorization"),
+                            host: text("host"),
+                            cert_pem: text("cert.pem"),
+                            key_pem: text("key.pem"),
+                            ..Default::default()
+                        };
+                        (object_key(kind, &c.meta), resource(challenge).into())
+                    }));
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn dns_records(&self) -> Items {
+        let hub = self.view.hub;
+        let containers = self.view.containers.iter().filter(|c| !c.status.ipv4.is_empty());
+        let containers = containers.map(|c| {
+            let (v4, v6) = (c.status.ipv4.clone(), c.status.ipv6.clone());
+            (named(&c.meta), vec![v4], vec![v6])
+        });
+        let endpoints = hub
+            .endpoints
+            .iter()
+            .map(|e| ((e.namespace.as_str(), e.name.as_str()), vec![e.ipv4.clone()], vec![e.ipv6.clone()]));
+        let services = hub.services.values().map(|s| {
+            let (v4, v6) = if s.mode == v1::ServiceMode::Vip {
+                (vec![s.status.ipv4.clone()], vec![s.status.ipv6.clone()])
+            } else {
+                self.view.backends(s).map(|b| (b.ipv4.to_owned(), b.ipv6.to_owned())).unzip()
+            };
+            (named(&s.meta), v4, v6)
+        });
+        let records = containers.chain(endpoints).chain(services).filter_map(|((namespace, name), ipv4, ipv6)| {
+            let record = v1::DNSRecord {
+                namespace: namespace.to_owned(),
+                namespace_id: hub.namespaces.get(namespace)?.namespace_id,
+                name: name.to_owned(),
+                ipv4,
+                ipv6,
+                ..Default::default()
+            };
+            Some((key("dns_records", &format!("{namespace}/{name}")), resource(record).into()))
+        });
+        records.collect()
+    }
+
+    fn ingress_routes(&self) -> Items {
+        let mut backends: HashMap<Named<'_>, Vec<_>> = HashMap::new();
+        for b in self.view.ingress_backends() {
+            backends.entry(named(&b.ingress.meta)).or_default().push(b.backend);
+        }
+        let routes = self.view.hub.ingresses.iter().map(|i| {
+            let name = format!("{}/{}", i.meta.namespace, i.meta.name);
+            let route = v1::IngressRoute {
+                name: name.clone(),
+                protocol: i.protocol,
+                host: i.host.clone(),
+                path: i.path.clone(),
+                port: i.port,
+                proxy_protocol: i.proxy_protocol,
+                timeout_seconds: i.timeout_seconds,
+                backends: backends.remove(&named(&i.meta)).unwrap_or_default(),
+                ..Default::default()
+            };
+            (key("ingress_routes", &name), resource(route).into())
+        });
+        routes.collect()
+    }
+}
+
+/// The one workload that may subscribe to a kind.
+pub fn subscriber(kind: &str) -> Option<&'static str> {
+    match kind {
+        "namespaces" | "dns_records" => Some("dns"),
+        "ingress_routes" | "certificates" | "acme_challenges" => Some("ingress"),
+        _ => None,
+    }
+}
+
+/// The cluster's state as the Hub gets it, without the workload statuses.
+pub fn up(view: &View<'_>, containers: &[Arc<v1::Resource>], plan: &Output) -> Items {
+    let mut out = Items::new();
+    for n in view.nodes {
+        let node = v1::Node { meta: identity(&n.meta), status: n.status.clone(), ..Default::default() };
+        out.insert(object_key("nodes", &n.meta), resource(node).into());
+    }
+    for (c, r) in view.containers.iter().zip(containers) {
+        out.insert(object_key("containers", &c.meta), r.clone());
+    }
+    for s in &plan.segments {
+        out.insert(object_key("segments", &s.meta), resource(s.clone()).into());
+    }
+    for p in &plan.paths {
+        out.insert(object_key("paths", &p.meta), resource(p.clone()).into());
+    }
+    out
+}
+
+/// Only what names an object: the rest of a status update is not the Manager's.
+pub fn identity<T: From<v1::Meta>>(meta: &v1::Meta) -> T {
+    v1::Meta { name: meta.name.clone(), namespace: meta.namespace.clone(), ..Default::default() }.into()
+}
+
+/// What system workloads find in their environment to dial their Manager.
+const ACCESS_ENV: [&str; 5] = ["ATELLAR_MANAGER", "ATELLAR_TOKEN", "ATELLAR_CA", "ATELLAR_NODE", "ATELLAR_BACKBONE_IP"];
+
+/// The system workload a container belongs to.
+fn system_workload(c: &v1::Container) -> Option<&str> {
+    let ("daemonset", workload) = split_owner(&c.owner) else { return None };
+    (c.meta.namespace == SYSTEM_NAMESPACE && atellar_auth::workload_scopes(workload).is_some()).then_some(workload)
+}
+
+/// A container as its node gets it. One of a system workload also gets what it
+/// needs to dial its Manager. The token stays the same for a whole period, so
+/// the spec does not change (and the container is not recreated) every time.
+pub fn container(
+    c: &v1::Container,
+    resource: &Arc<v1::Resource>,
+    view: &View<'_>,
+    access: &Access,
+    now: SystemTime,
+) -> Arc<v1::Resource> {
+    let Some(workload) = system_workload(c) else { return resource.clone() };
+    let values = [
+        access.manager.clone(),
+        atellar_auth::workload_token(&access.cluster_key, workload, view.cluster, now),
+        access.ca_pem.clone(),
+        c.status.node.clone(),
+        view.backbone_ip(&c.status.node),
+    ];
+    let env = ACCESS_ENV.into_iter().zip(values).map(|(name, value)| v1::EnvVar {
+        name: name.to_owned(),
+        source: Some(env_var::Source::Value(value)),
+        ..Default::default()
+    });
+    let mut c = c.clone();
+    c.spec.get_or_insert_default().env.extend(env);
+    atellar_api::resource(c).into()
+}
+
+/// Undoes what [`container`] added to a container its node reports.
+pub fn remove_access(c: &mut v1::Container) {
+    if system_workload(c).is_some() {
+        c.spec.get_or_insert_default().env.retain(|e| !ACCESS_ENV.contains(&e.name.as_str()));
+    }
+}
+
+fn in_system(meta: &v1::Meta, prefix: &str) -> bool {
+    meta.namespace == SYSTEM_NAMESPACE && meta.name.starts_with(prefix)
+}
+
+/// Namespace, node and address of every container of every cluster.
+fn addresses<'a>(view: &View<'a>) -> impl Iterator<Item = (&'a str, &'a str, &'a str)> {
+    let local =
+        view.containers.iter().map(|c| (&*c.meta.namespace, &*c.status.node, [&*c.status.ipv4, &*c.status.ipv6]));
+    let remote = view.hub.endpoints.iter().map(|e| (&*e.namespace, &*e.node, [&*e.ipv4, &*e.ipv6]));
+    local.chain(remote).flat_map(|(namespace, node, ips)| ips.map(|ip| (namespace, node, ip)))
+}
+
+fn policy_endpoints<'a>(view: &View<'a>) -> Vec<atellar_policy::Endpoint<'a>> {
+    let endpoint = |namespace, labels, node, ipv4: &str, ipv6: &str| atellar_policy::Endpoint {
+        namespace,
+        labels,
+        node,
+        ipv4: ipv4.parse().ok(),
+        ipv6: ipv6.parse().ok(),
+    };
+    let local = view
+        .containers
+        .iter()
+        .map(|c| endpoint(&c.meta.namespace, &c.meta.labels, &c.status.node, &c.status.ipv4, &c.status.ipv6));
+    let remote = view.hub.endpoints.iter().map(|e| endpoint(&e.namespace, &e.labels, &e.node, &e.ipv4, &e.ipv6));
+    local.chain(remote).filter(|e| e.ipv4.is_some()).collect()
+}
+
+/// Kind and name of the Configs and Secrets a container uses.
+fn references(spec: &v1::ContainerSpec) -> impl Iterator<Item = (&'static str, &str)> {
+    let env = spec.env.iter().filter_map(|e| match e.source.as_ref()? {
+        env_var::Source::Config(r) => Some(("configs", r.name.as_str())),
+        env_var::Source::Secret(r) => Some(("secrets", r.name.as_str())),
+        env_var::Source::Value(_) => None,
+    });
+    let mounts = spec.mounts.iter().filter_map(|m| match m.source.as_ref()? {
+        mount::Source::Config(r) => Some(("configs", r.name.as_str())),
+        mount::Source::Secret(r) => Some(("secrets", r.name.as_str())),
+        mount::Source::HostPath(_) => None,
+    });
+    env.chain(mounts)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::UNIX_EPOCH;
+
+    use atellar_api::ResourceKind;
+    use atellar_api::v1::{NetworkType, ServiceMode};
+
+    use super::*;
+    use crate::view::Hub;
+
+    fn meta(namespace: &str, name: &str) -> v1::Meta {
+        v1::Meta { namespace: namespace.into(), name: name.into(), ..Default::default() }
+    }
+
+    fn labels() -> buffa::Map<String, String> {
+        [("app".to_owned(), "api".to_owned())].into_iter().collect()
+    }
+
+    fn container(namespace: &str, name: &str, node: &str, ipv4: &str) -> v1::Container {
+        let status = v1::ContainerStatus {
+            cluster: "eu".into(),
+            node: node.into(),
+            ipv4: ipv4.into(),
+            ready: true,
+            ..Default::default()
+        };
+        v1::Container {
+            meta: v1::Meta { labels: labels(), ..meta(namespace, name) }.into(),
+            status: status.into(),
+            ..Default::default()
+        }
+    }
+
+    fn hub() -> Vec<Arc<v1::Resource>> {
+        let namespace = |name: &str, namespace_id, network_type: NetworkType| {
+            let meta = meta("", name).into();
+            resource(v1::Namespace { meta, namespace_id, network_type: network_type.into(), ..Default::default() })
+        };
+        let node = |name: &str, cluster: &str, backbone_ip: &str| {
+            let status = v1::NodeStatus { backbone_ip: backbone_ip.into(), ..Default::default() };
+            let meta = meta("", name).into();
+            resource(v1::Node { meta, cluster: cluster.into(), status: status.into(), ..Default::default() })
+        };
+        let service = |name: &str, mode: ServiceMode| {
+            let ports = vec![v1::ServicePort { port: 80, target_port: 8080, ..Default::default() }];
+            let status = v1::ServiceStatus { ipv4: "10.96.0.1".into(), ..Default::default() };
+            resource(v1::Service {
+                meta: meta("web", name).into(),
+                selector: labels(),
+                mode: mode.into(),
+                ports,
+                status: status.into(),
+                ..Default::default()
+            })
+        };
+        let secret = |namespace: &str, name: &str| {
+            let data = [("host", "a.example"), ("cert.pem", "cert"), ("key.pem", "key")];
+            let data = data.into_iter().map(|(k, v)| (k.to_owned(), v.as_bytes().to_vec())).collect();
+            resource(v1::Secret { meta: meta(namespace, name).into(), data, ..Default::default() })
+        };
+        let config = |namespace: &str, name: &str| {
+            let data = [("token".to_owned(), "tok".to_owned())].into_iter().collect();
+            resource(v1::Config { meta: meta(namespace, name).into(), data, ..Default::default() })
+        };
+        let ingress = v1::Ingress {
+            meta: meta("web", "site").into(),
+            host: "a.example".into(),
+            service: "vip".into(),
+            service_port: 80,
+            ..Default::default()
+        };
+        let remote = v1::Endpoint {
+            namespace: "web".into(),
+            name: "api-9".into(),
+            node: "us-1".into(),
+            labels: labels(),
+            ipv4: "10.1.9.1".into(),
+            ready: true,
+            ..Default::default()
+        };
+        let resources = [
+            namespace("web", 2, NetworkType::Default),
+            namespace("vault", 3, NetworkType::Private),
+            namespace(SYSTEM_NAMESPACE, 1, NetworkType::Default),
+            node("n1", "eu", "100.64.0.1"),
+            node("n2", "eu", "100.64.0.2"),
+            node("us-1", "us", "100.64.0.9"),
+            service("vip", ServiceMode::Vip),
+            service("headless", ServiceMode::Dns),
+            secret("web", "password"),
+            secret("web", "unused"),
+            secret(SYSTEM_NAMESPACE, "tls-a.example"),
+            config("web", "settings"),
+            config(SYSTEM_NAMESPACE, "acme-tok"),
+            resource(ingress),
+            resource(remote),
+        ];
+        resources.into_iter().map(Arc::new).collect()
+    }
+
+    fn access() -> Access {
+        Access { manager: "m:7441".into(), ca_pem: "ca".into(), cluster_key: b"key".to_vec() }
+    }
+
+    /// Runs `check` with the feeds of a cluster of two nodes.
+    fn with_feeds(check: impl FnOnce(&Feeds<'_>)) {
+        let resources = hub();
+        let hub = Hub::new(&resources);
+        let mut api = container("web", "api-1", "n1", "10.1.0.1");
+        let reference = |name: &str| v1::KeyRef { name: name.into(), ..Default::default() };
+        api.spec.get_or_insert_default().env = [
+            env_var::Source::Config(reference("missing").into()),
+            env_var::Source::Secret(reference("password").into()),
+        ]
+        .map(|source| v1::EnvVar { source: Some(source), ..Default::default() })
+        .to_vec();
+        let mount = mount::Source::Config(reference("settings").into());
+        api.spec.get_or_insert_default().mounts = vec![v1::Mount { source: Some(mount), ..Default::default() }];
+        let dns = v1::Container { owner: "daemonset/dns".into(), ..container(SYSTEM_NAMESPACE, "dns-1", "n2", "") };
+        let containers =
+            [api, container("web", "api-2", "n2", "10.1.0.2"), container("vault", "db", "n2", "10.9.0.1"), dns]
+                .map(Arc::new);
+        let forms = containers.each_ref().map(|c| Arc::new(resource(v1::Container::clone(c))));
+        let view = View::new("eu", &hub, &[], &containers);
+        let plan = Output {
+            peers: [("n1".to_owned(), vec![v1::Peer { node: "n2".into(), ..Default::default() }])].into(),
+            ..Default::default()
+        };
+        check(&Feeds::new(&view, &forms, &plan, &access(), UNIX_EPOCH));
+    }
+
+    fn keys(items: &Items) -> Vec<&str> {
+        let mut keys: Vec<_> = items.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        keys
+    }
+
+    #[test]
+    fn a_node_gets_what_its_containers_need() {
+        with_feeds(|feeds| {
+            let n1 = feeds.agent("n1");
+            let want = [
+                "cluster_config/eu",
+                "configs/web/settings",
+                "containers/web/api-1",
+                "namespaces//web",
+                "peers/n2",
+                "policy_sets/default",
+                "routes/1/10.1.0.2/32",
+                "routes/1/10.1.9.1/32",
+                "secrets/web/password",
+                "service_entries/web/vip",
+            ];
+            assert_eq!(keys(&n1), want);
+            let Some(ResourceKind::Route(route)) = &n1["routes/1/10.1.9.1/32"].kind else { panic!() };
+            assert_eq!((route.node_backbone_ip.as_str(), route.namespace_id), ("100.64.0.9", 2));
+            let Some(ResourceKind::ServiceEntry(entry)) = &n1["service_entries/web/vip"].kind else { panic!() };
+            let backends: Vec<_> = entry.backends.iter().map(|b| (b.ipv4.as_str(), b.local)).collect();
+            assert_eq!(backends, [("10.1.0.1", true), ("10.1.0.2", true), ("10.1.9.1", false)]);
+
+            // No route leads from one routing domain to another.
+            let n2 = feeds.agent("n2");
+            assert!(n2.contains_key("containers/vault/db"));
+            assert!(!keys(&n2).iter().any(|k| k.starts_with("routes/") && k.contains("10.9.")), "{:?}", keys(&n2));
+            assert_eq!(keys(&feeds.agent("empty")), ["cluster_config/eu"]);
+        });
+    }
+
+    #[test]
+    fn system_workloads_get_access_to_the_manager() {
+        with_feeds(|feeds| {
+            let n2 = feeds.agent("n2");
+            let key = format!("containers/{SYSTEM_NAMESPACE}/dns-1");
+            let Some(ResourceKind::Container(dns)) = &n2[&key].kind else { panic!() };
+            let names: Vec<_> = dns.spec.env.iter().map(|e| e.name.as_str()).collect();
+            assert_eq!(names, ACCESS_ENV);
+            let Some(env_var::Source::Value(token)) = &dns.spec.env[1].source else { panic!() };
+            let claims = atellar_auth::verify(b"key", token, UNIX_EPOCH).unwrap();
+            assert_eq!((claims.name.as_str(), claims.cluster.as_str()), ("dns", "eu"));
+            assert_eq!(dns.spec.env[4].source, Some(env_var::Source::Value("100.64.0.2".into())));
+
+            let mut adopted = v1::Container::clone(dns);
+            remove_access(&mut adopted);
+            assert!(adopted.spec.env.is_empty());
+        });
+    }
+
+    #[test]
+    fn workloads_get_the_kinds_they_ask_for() {
+        with_feeds(|feeds| {
+            let get = |kind: &str| feeds.workload(&[kind.to_owned()]);
+            let dns = get("dns_records");
+            let records = ["vault/db", "web/api-1", "web/api-2", "web/api-9", "web/headless", "web/vip"]
+                .map(|r| format!("dns_records/{r}"));
+            assert_eq!(keys(&dns), records);
+            let ipv4 = |name: &str| match &dns[&format!("dns_records/web/{name}")].kind {
+                Some(ResourceKind::DnsRecord(r)) => r.ipv4.clone(),
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(ipv4("vip"), ["10.96.0.1"]);
+            assert_eq!(ipv4("headless"), ["10.1.0.1", "10.1.0.2", "10.1.9.1"]);
+
+            let routes = get("ingress_routes");
+            let Some(ResourceKind::IngressRoute(route)) = &routes["ingress_routes/web/site"].kind else { panic!() };
+            let backends: Vec<_> =
+                route.backends.iter().map(|b| (b.ip.as_str(), b.port, &*b.node_backbone_ip)).collect();
+            let want = [("10.1.0.1", "100.64.0.1"), ("10.1.0.2", "100.64.0.2"), ("10.1.9.1", "100.64.0.9")];
+            assert_eq!(backends, want.map(|(ip, node)| (ip, 8080, node)));
+
+            let certificates = get("certificates");
+            let key = format!("certificates/{SYSTEM_NAMESPACE}/tls-a.example");
+            assert_eq!(keys(&certificates), [&key]);
+            let Some(ResourceKind::Certificate(c)) = &certificates[&key].kind else { panic!() };
+            assert_eq!((&*c.host, &*c.cert_pem, &*c.key_pem), ("a.example", "cert", "key"));
+            let challenges = get("acme_challenges");
+            assert_eq!(keys(&challenges), [format!("acme_challenges/{SYSTEM_NAMESPACE}/acme-tok")]);
+            assert_eq!(get("namespaces").len(), 3);
+            assert!(get("secrets").is_empty());
+        });
+    }
+}

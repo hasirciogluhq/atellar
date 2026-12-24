@@ -4,7 +4,7 @@ use anyhow::{Result, bail, ensure};
 use clap::{Args, Subcommand};
 
 use crate::install::{Install, joined, local_postgres};
-use crate::{Env, init_logging};
+use crate::{Env, run_role};
 
 #[derive(Subcommand)]
 pub enum Command {
@@ -53,7 +53,6 @@ pub struct Join {
 pub struct Flags {
     /// listen address
     #[arg(long, env = "ATELLAR_LISTEN", default_value = ":7441")]
-    #[expect(dead_code, reason = "read by the Manager, which `run` does not start yet")]
     listen: String,
     /// host:port nodes reach this replica on
     #[arg(long, env = "ATELLAR_ADVERTISE")]
@@ -80,8 +79,9 @@ impl Command {
                 if j.hub.is_empty() || j.token.is_empty() || j.ca_cert_hash.is_empty() {
                     bail!("--hub, --token and --ca-cert-hash are required");
                 }
-                let cluster = role::join(&j, env.host.path(&j.credentials)).await?;
-                writeln!(env.out, "joined cluster {cluster}; credentials in {}", j.credentials.display())?;
+                let joined = atellar_manager::join(&j.hub, &j.token, &j.ca_cert_hash).await?;
+                joined.save(&env.host.path(&j.credentials))?;
+                writeln!(env.out, "joined cluster {}; credentials in {}", joined.cluster, j.credentials.display())?;
                 Ok(writeln!(env.out, "next: atellar manager install --advertise <host:port nodes reach>")?)
             }
             Command::Install(install) => {
@@ -98,23 +98,10 @@ impl Command {
             }
             Command::Run(flags) => {
                 flags.check()?;
-                init_logging();
-                role::run(flags).await
+                let Flags { listen, advertise, credentials, database_url } = flags;
+                let config = atellar_manager::Config { listen, advertise, credentials, database_url };
+                run_role(|shutdown| atellar_manager::run(config, shutdown)).await
             }
         }
-    }
-}
-
-/// The calls into the Manager crate, which is still empty.
-mod role {
-    use super::{Flags, Join, PathBuf, Result, bail};
-
-    /// Joins, saves the credentials and returns the cluster.
-    pub async fn join(_: &Join, _credentials: PathBuf) -> Result<String> {
-        bail!("this build does not contain the Manager yet")
-    }
-
-    pub async fn run(_: Flags) -> Result<()> {
-        bail!("this build does not contain the Manager yet")
     }
 }
