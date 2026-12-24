@@ -1,0 +1,299 @@
+inet atellar @egress
+element 00000001  : 0 [end]
+element 00000005  : 0 [end]
+inet atellar @vrf_zone
+element 2d6c7461 31667276 00000000 00000000  : 00000001 0 [end]
+element 2d6c7461 31667276 00003030 00000000  : 00000005 0 [end]
+element 2d6c7461 32667276 00003030 00000000  : 00000006 0 [end]
+inet atellar @__map0
+element 00000000  : 0300000a 0000901f 0 [end]
+element 00000001  : 0400000a 0000901f 0 [end]
+inet atellar @__map1
+element 00000000  : 0300000a 0000e914 0 [end]
+inet atellar @svc4
+element 00000001 0a00600a 00000006 00005000  : goto -> svc0 0 [end]
+element 00000001 0a00600a 00000011 00003500  : goto -> svc2 0 [end]
+element 00000005 0b00600a 00000011 00003500  : drop 0 [end]
+inet atellar @svc_addr4
+element 00000001 0a00600a  : 0 [end]
+element 00000005 0b00600a  : 0 [end]
+inet atellar @hairpin4
+element 0300000a 0300000a  : 0 [end]
+element 0400000a 0400000a  : 0 [end]
+inet atellar @__map2
+element 00000000  : 000010fd 00000000 00000000 03000000 0000901f 0 [end]
+element 00000001  : 000010fd 00000000 00000000 04000000 0000901f 0 [end]
+inet atellar @svc6
+element 00000001 000096fd 00000000 00000000 10000000 00000006 00005000  : goto -> svc1 0 [end]
+element 00000005 000096fd 00000000 00000000 11000000 00000006 0000bb01  : drop 0 [end]
+inet atellar @svc_addr6
+element 00000001 000096fd 00000000 00000000 10000000  : 0 [end]
+element 00000005 000096fd 00000000 00000000 11000000  : 0 [end]
+inet atellar @hairpin6
+element 000010fd 00000000 00000000 03000000 000010fd 00000000 00000000 03000000  : 0 [end]
+element 000010fd 00000000 00000000 04000000 000010fd 00000000 00000000 04000000  : 0 [end]
+inet atellar @egress4_allow0
+element 0400010a 0000010a  - 0400010a ff00010a  : 0 [end]
+inet atellar @egress4_allow1
+element 0300010a 00000000 00000011  - 0300010a ffffffff 00000011  : 0 [end]
+inet atellar @egress4_allow2
+element 0300010a 0000020a 00000006 0000bb01  - 0300010a ffff030a 00000006 0000bb01  : 0 [end]
+inet atellar @egress4_restricted
+element 0300010a  : 0 [end]
+element 0400010a  : 0 [end]
+inet atellar @egress6_allow0
+element 000011fd 00000000 00000000 04000000 000011fd 00000000 00000000 00000000  - 000011fd 00000000 00000000 04000000 000011fd 00000000 ffffffff ffffffff  : 0 [end]
+inet atellar @egress6_allow1
+inet atellar @egress6_allow2
+inet atellar @egress6_restricted
+element 000011fd 00000000 00000000 03000000  : 0 [end]
+element 000011fd 00000000 00000000 04000000  : 0 [end]
+inet atellar @ingress4_allow0
+inet atellar @ingress4_allow1
+inet atellar @ingress4_allow2
+element 0000030a 0300010a 00000006 00005000  - ffff030a 0300010a 00000006 00005000  : 0 [end]
+element 0200010a 0300010a 00000011 00000700  - 0200010a 0300010a 00000011 00000700  : 0 [end]
+inet atellar @ingress4_restricted
+element 0300010a  : 0 [end]
+inet atellar @ingress6_allow0
+inet atellar @ingress6_allow1
+element 000012fd 00000000 00000000 00000000 000011fd 00000000 00000000 03000000 00000006  - 000012fd ffff0000 ffffffff ffffffff 000011fd 00000000 00000000 03000000 00000006  : 0 [end]
+inet atellar @ingress6_allow2
+element 000011fd 00000000 00000000 02000000 000011fd 00000000 00000000 03000000 00000011 00000700  - 000011fd 00000000 00000000 02000000 000011fd 00000000 00000000 03000000 00000011 00000700  : 0 [end]
+inet atellar @ingress6_restricted
+element 000011fd 00000000 00000000 03000000  : 0 [end]
+inet atellar @backbone
+element 2d6c7461 00006777 00000000 00000000  : 0 [end]
+element 31687465 00000000 00000000 00000000  : 0 [end]
+inet atellar raw_pre
+[ meta load mark => reg 1 ]
+[ bitwise reg 1 = ( reg 1 & 0x0000ffff ) ^ 0x00000000 ]
+[ cmp eq reg 1 0x00000000 ]
+[ immediate reg 0 return ]
+inet atellar raw_pre
+[ meta load nfproto => reg 1 ]
+[ cmp eq reg 1 0x00000002 ]
+[ meta load mark => reg 1 ]
+[ bitwise reg 1 = ( reg 1 & 0x0000ffff ) ^ 0x00000000 ]
+[ payload load 4b @ network header + 16 => reg 9 ]
+[ lookup reg 1 set svc_addr4 0x0 ]
+[ ct set zone with reg 1 ]
+[ immediate reg 0 accept ]
+inet atellar raw_pre
+[ meta load nfproto => reg 1 ]
+[ cmp eq reg 1 0x0000000a ]
+[ meta load mark => reg 1 ]
+[ bitwise reg 1 = ( reg 1 & 0x0000ffff ) ^ 0x00000000 ]
+[ payload load 16b @ network header + 24 => reg 9 ]
+[ lookup reg 1 set svc_addr6 0x0 ]
+[ ct set zone with reg 1 ]
+[ immediate reg 0 accept ]
+inet atellar raw_pre
+[ meta load mark => reg 1 ]
+[ bitwise reg 1 = ( reg 1 & 0x0000ffff ) ^ 0x00000000 ]
+[ lookup reg 1 set egress 0x0 ]
+[ fib daddr . mark oifname => reg 2 ]
+[ cmp neq reg 2 0x006c7461 ]
+[ cmp neq reg 2 0x00000000 ]
+[ ct set zone with reg 1 , dir original ]
+[ immediate reg 0 accept ]
+inet atellar raw_pre
+[ meta load mark => reg 1 ]
+[ bitwise reg 1 = ( reg 1 & 0x0000ffff ) ^ 0x00000000 ]
+[ ct set zone with reg 1 ]
+inet atellar raw_out
+[ meta load oifname => reg 1 ]
+[ lookup reg 1 set vrf_zone dreg 1 0x0 ]
+[ ct set zone with reg 1 ]
+inet atellar mangle_pre
+[ ct load direction => reg 1 ]
+[ cmp eq reg 1 0x00000001 ]
+[ ct load mark => reg 1 ]
+[ cmp neq reg 1 0x00000000 ]
+[ meta set mark with reg 1 ]
+inet atellar nat_pre
+[ meta load nfproto => reg 1 ]
+[ cmp eq reg 1 0x00000002 ]
+[ meta load mark => reg 1 ]
+[ bitwise reg 1 = ( reg 1 & 0x0000ffff ) ^ 0x00000000 ]
+[ payload load 4b @ network header + 16 => reg 9 ]
+[ meta load l4proto => reg 10 ]
+[ payload load 2b @ transport header + 2 => reg 11 ]
+[ lookup reg 1 set svc4 dreg 0 0x0 ]
+inet atellar nat_pre
+[ meta load nfproto => reg 1 ]
+[ cmp eq reg 1 0x0000000a ]
+[ meta load mark => reg 1 ]
+[ bitwise reg 1 = ( reg 1 & 0x0000ffff ) ^ 0x00000000 ]
+[ payload load 16b @ network header + 24 => reg 9 ]
+[ meta load l4proto => reg 13 ]
+[ payload load 2b @ transport header + 2 => reg 14 ]
+[ lookup reg 1 set svc6 dreg 0 0x0 ]
+inet atellar nat_post
+[ meta load nfproto => reg 1 ]
+[ cmp eq reg 1 0x00000002 ]
+[ ct load status => reg 1 ]
+[ bitwise reg 1 = ( reg 1 & 0x00000020 ) ^ 0x00000000 ]
+[ cmp neq reg 1 0x00000000 ]
+[ payload load 4b @ network header + 12 => reg 1 ]
+[ payload load 4b @ network header + 16 => reg 9 ]
+[ lookup reg 1 set hairpin4 0x0 ]
+[ immediate reg 1 0x0201fea9 ]
+[ nat snat ip addr_min reg 1 addr_max reg 1 flags 0x1 ]
+inet atellar nat_post
+[ meta load nfproto => reg 1 ]
+[ cmp eq reg 1 0x0000000a ]
+[ ct load status => reg 1 ]
+[ bitwise reg 1 = ( reg 1 & 0x00000020 ) ^ 0x00000000 ]
+[ cmp neq reg 1 0x00000000 ]
+[ payload load 16b @ network header + 8 => reg 1 ]
+[ payload load 16b @ network header + 24 => reg 2 ]
+[ lookup reg 1 set hairpin6 0x0 ]
+[ immediate reg 1 0xe1a700fd 0x00000000 0x00000000 0x02000000 ]
+[ nat snat ip6 addr_min reg 1 addr_max reg 1 flags 0x1 ]
+inet atellar nat_post
+[ meta load mark => reg 1 ]
+[ bitwise reg 1 = ( reg 1 & 0x0000ffff ) ^ 0x00000000 ]
+[ lookup reg 1 set egress 0x0 ]
+[ meta load oifname => reg 2 ]
+[ cmp neq reg 2 0x006c7461 ]
+[ ct set mark with reg 1 ]
+[ masq ]
+inet atellar forward
+[ meta load mark => reg 1 ]
+[ bitwise reg 1 = ( reg 1 & 0x0000ffff ) ^ 0x00000000 ]
+[ cmp neq reg 1 0x00000001 ]
+[ immediate reg 0 accept ]
+inet atellar forward
+[ ct load state => reg 1 ]
+[ bitwise reg 1 = ( reg 1 & 0x00000006 ) ^ 0x00000000 ]
+[ cmp neq reg 1 0x00000000 ]
+[ immediate reg 0 accept ]
+inet atellar forward
+[ meta load sdifname => reg 1 ]
+[ cmp eq reg 1 0x2d6c7461 0x00007874 ]
+[ immediate reg 0 accept ]
+inet atellar forward
+[ meta load nfproto => reg 1 ]
+[ cmp eq reg 1 0x00000002 ]
+[ payload load 4b @ network header + 12 => reg 1 ]
+[ lookup reg 1 set egress4_restricted 0x0 ]
+[ immediate reg 0 jump -> egress4 ]
+inet atellar forward
+[ meta load nfproto => reg 1 ]
+[ cmp eq reg 1 0x0000000a ]
+[ payload load 16b @ network header + 8 => reg 1 ]
+[ lookup reg 1 set egress6_restricted 0x0 ]
+[ immediate reg 0 jump -> egress6 ]
+inet atellar forward
+[ meta load nfproto => reg 1 ]
+[ cmp eq reg 1 0x00000002 ]
+[ payload load 4b @ network header + 16 => reg 1 ]
+[ lookup reg 1 set ingress4_restricted 0x0 ]
+[ immediate reg 0 jump -> ingress4 ]
+inet atellar forward
+[ meta load nfproto => reg 1 ]
+[ cmp eq reg 1 0x0000000a ]
+[ payload load 16b @ network header + 24 => reg 1 ]
+[ lookup reg 1 set ingress6_restricted 0x0 ]
+[ immediate reg 0 jump -> ingress6 ]
+inet atellar input
+[ meta load l4proto => reg 1 ]
+[ cmp eq reg 1 0x00000011 ]
+[ payload load 2b @ transport header + 2 => reg 1 ]
+[ cmp eq reg 1 0x0000301d ]
+[ meta load iifname => reg 1 ]
+[ lookup reg 1 set backbone 0x1 ]
+[ immediate reg 0 drop ]
+inet atellar svc0
+[ numgen reg 1 = random mod 2 ]
+[ lookup reg 1 set __map0 dreg 2 0x0 ]
+[ nat dnat ip addr_min reg 2 addr_max reg 2 proto_min reg 13 proto_max reg 13 flags 0x3 ]
+inet atellar svc2
+[ numgen reg 1 = random mod 1 ]
+[ lookup reg 1 set __map1 dreg 2 0x0 ]
+[ nat dnat ip addr_min reg 2 addr_max reg 2 proto_min reg 13 proto_max reg 13 flags 0x3 ]
+inet atellar svc1
+[ numgen reg 1 = random mod 2 ]
+[ lookup reg 1 set __map2 dreg 2 0x0 ]
+[ nat dnat ip6 addr_min reg 2 addr_max reg 2 proto_min reg 3 proto_max reg 3 flags 0x3 ]
+inet atellar egress4
+[ payload load 4b @ network header + 12 => reg 1 ]
+[ payload load 4b @ network header + 16 => reg 9 ]
+[ lookup reg 1 set egress4_allow0 0x0 ]
+[ immediate reg 0 return ]
+inet atellar egress4
+[ payload load 4b @ network header + 12 => reg 1 ]
+[ payload load 4b @ network header + 16 => reg 9 ]
+[ meta load l4proto => reg 10 ]
+[ lookup reg 1 set egress4_allow1 0x0 ]
+[ immediate reg 0 return ]
+inet atellar egress4
+[ payload load 4b @ network header + 12 => reg 1 ]
+[ payload load 4b @ network header + 16 => reg 9 ]
+[ meta load l4proto => reg 10 ]
+[ payload load 2b @ transport header + 2 => reg 11 ]
+[ lookup reg 1 set egress4_allow2 0x0 ]
+[ immediate reg 0 return ]
+inet atellar egress4
+[ immediate reg 0 drop ]
+inet atellar egress6
+[ payload load 16b @ network header + 8 => reg 1 ]
+[ payload load 16b @ network header + 24 => reg 2 ]
+[ lookup reg 1 set egress6_allow0 0x0 ]
+[ immediate reg 0 return ]
+inet atellar egress6
+[ payload load 16b @ network header + 8 => reg 1 ]
+[ payload load 16b @ network header + 24 => reg 2 ]
+[ meta load l4proto => reg 3 ]
+[ lookup reg 1 set egress6_allow1 0x0 ]
+[ immediate reg 0 return ]
+inet atellar egress6
+[ payload load 16b @ network header + 8 => reg 1 ]
+[ payload load 16b @ network header + 24 => reg 2 ]
+[ meta load l4proto => reg 3 ]
+[ payload load 2b @ transport header + 2 => reg 17 ]
+[ lookup reg 1 set egress6_allow2 0x0 ]
+[ immediate reg 0 return ]
+inet atellar egress6
+[ immediate reg 0 drop ]
+inet atellar ingress4
+[ payload load 4b @ network header + 12 => reg 1 ]
+[ payload load 4b @ network header + 16 => reg 9 ]
+[ lookup reg 1 set ingress4_allow0 0x0 ]
+[ immediate reg 0 return ]
+inet atellar ingress4
+[ payload load 4b @ network header + 12 => reg 1 ]
+[ payload load 4b @ network header + 16 => reg 9 ]
+[ meta load l4proto => reg 10 ]
+[ lookup reg 1 set ingress4_allow1 0x0 ]
+[ immediate reg 0 return ]
+inet atellar ingress4
+[ payload load 4b @ network header + 12 => reg 1 ]
+[ payload load 4b @ network header + 16 => reg 9 ]
+[ meta load l4proto => reg 10 ]
+[ payload load 2b @ transport header + 2 => reg 11 ]
+[ lookup reg 1 set ingress4_allow2 0x0 ]
+[ immediate reg 0 return ]
+inet atellar ingress4
+[ immediate reg 0 drop ]
+inet atellar ingress6
+[ payload load 16b @ network header + 8 => reg 1 ]
+[ payload load 16b @ network header + 24 => reg 2 ]
+[ lookup reg 1 set ingress6_allow0 0x0 ]
+[ immediate reg 0 return ]
+inet atellar ingress6
+[ payload load 16b @ network header + 8 => reg 1 ]
+[ payload load 16b @ network header + 24 => reg 2 ]
+[ meta load l4proto => reg 3 ]
+[ lookup reg 1 set ingress6_allow1 0x0 ]
+[ immediate reg 0 return ]
+inet atellar ingress6
+[ payload load 16b @ network header + 8 => reg 1 ]
+[ payload load 16b @ network header + 24 => reg 2 ]
+[ meta load l4proto => reg 3 ]
+[ payload load 2b @ transport header + 2 => reg 17 ]
+[ lookup reg 1 set ingress6_allow2 0x0 ]
+[ immediate reg 0 return ]
+inet atellar ingress6
+[ immediate reg 0 drop ]

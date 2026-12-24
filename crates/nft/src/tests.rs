@@ -1,0 +1,505 @@
+//! The tests build a node with the endpoint crate and check behavior end to
+//! end. The node runs with strict reverse path filtering to show the design
+//! works with it.
+
+use std::{
+    collections::{BTreeSet, HashMap},
+    fs,
+    io::Write,
+    net::Ipv4Addr,
+    path::PathBuf,
+    process::{Command, Stdio},
+};
+
+use atellar_endpoint::{
+    Domain,
+    testing::{Node, ask, ask_vrf, dial_tcp, echo, in_netns, serve_tcp},
+    vrf_name,
+};
+use netlink_sys::{Socket, protocols::NETLINK_NETFILTER};
+use nix::libc::{self, IPPROTO_TCP, IPPROTO_UDP};
+
+use super::*;
+
+const TCP: u8 = IPPROTO_TCP as u8;
+const UDP: u8 = IPPROTO_UDP as u8;
+
+/// Runs a command with `input` in the namespace of the calling thread.
+fn run(command: &str, input: &str) -> String {
+    let mut words = command.split_whitespace();
+    let mut child = Command::new(words.next().unwrap())
+        .args(words)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{command}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap()
+}
+
+struct TestNode {
+    node: Node,
+    ns: HashMap<&'static str, PathBuf>,
+}
+
+impl TestNode {
+    async fn new(domains: &[Domain]) -> Self {
+        let node = Node::new().await;
+        for f in ["all", "default"] {
+            fs::write(format!("/proc/sys/net/ipv4/conf/{f}/rp_filter"), "1").unwrap();
+        }
+        for d in domains {
+            node.endpoints.ensure_domain(*d).await.unwrap();
+        }
+        Self { node, ns: HashMap::new() }
+    }
+
+    /// Adds containers that answer on UDP port 7. A mark on the packets of
+    /// their host veth stands in for from_container.
+    async fn containers(&mut self, list: &[(&'static str, Domain, &str, &str)]) {
+        let mut rules = String::new();
+        for (name, domain, v4, v6) in list {
+            let (netns, _) = self.node.container(name, domain.id, v4, v6).await;
+            echo(&netns, name, "[::]:7").await;
+            self.ns.insert(name, netns);
+            rules += &format!("iifname {name} meta mark set {};", domain.zone);
+        }
+        run(
+            "nft -f -",
+            &format!(
+                "table inet atltest {{ chain marks {{ type filter hook prerouting priority -350; {rules} }}; }}\n"
+            ),
+        );
+    }
+
+    /// Connects the node through uplink up0 (192.0.2.1, 2001:db8::1) to a
+    /// namespace answering on 198.51.100.1 and 2001:db8:5::1.
+    async fn internet(&mut self) {
+        let inet = self.node.netns("inet").await;
+        run(&format!("ip link add up0 type veth peer name eth0 netns {}", inet.display()), "");
+        run(
+            "ip -batch -",
+            "addr add 192.0.2.1/24 dev up0
+             addr add 2001:db8::1/64 dev up0 nodad
+             link set up0 up",
+        );
+        in_netns(&inet, || {
+            run(
+                "ip -batch -",
+                "addr add 192.0.2.254/24 dev eth0
+                 addr add 2001:db8::fe/64 dev eth0 nodad
+                 link set eth0 up
+                 addr add 198.51.100.1/32 dev lo
+                 addr add 2001:db8:5::1/128 dev lo nodad
+                 link set lo up",
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
+        run("ip route add default via 192.0.2.254", "");
+        run("ip -6 route add default via 2001:db8::fe", "");
+        // Unconnected sockets answer from the primary address: one per address.
+        echo(&inet, "inet", "198.51.100.1:7").await;
+        echo(&inet, "inet", "[2001:db8:5::1]:7").await;
+        self.ns.insert("inet", inet);
+    }
+
+    /// The answer of `to` to a datagram from `from`, empty without one.
+    async fn ask_from(&self, from: &str, port: u16, to: &str) -> String {
+        ask(&self.ns[from], port, to).await.map(|(answer, _)| answer).unwrap_or_default()
+    }
+
+    /// Checks that the answer starts with `want`; an empty `want` expects no
+    /// answer.
+    async fn check(&self, from: &str, to: &str, want: &str) {
+        let answer = self.ask_from(from, 0, to).await;
+        assert!(
+            answer.starts_with(want) && want.is_empty() == answer.is_empty(),
+            "{from} -> {to}: answer {answer:?}, want {want:?}"
+        );
+    }
+}
+
+/// Source, destination and zone of the IPv4 conntrack entries, over netlink:
+/// not every kernel has them in /proc.
+fn conntrack() -> Vec<(Ipv4Addr, Ipv4Addr, u16)> {
+    const CTNETLINK_GET: u16 = 1 << 8 | 1;
+    // CTA_* attributes
+    const TUPLE_ORIG: u16 = 1;
+    const TUPLE_IP: u16 = 1;
+    const IP_SRC: u16 = 1;
+    const IP_DST: u16 = 2;
+    const ZONE: u16 = 18;
+    fn attr(mut attrs: &[u8], kind: u16) -> Option<&[u8]> {
+        while attrs.len() >= 4 {
+            let len = u16::from_ne_bytes([attrs[0], attrs[1]]) as usize;
+            if u16::from_ne_bytes([attrs[2], attrs[3]]) & !(libc::NLA_F_NESTED as u16) == kind {
+                return Some(&attrs[4..len]);
+            }
+            attrs = attrs.get(len.next_multiple_of(4)..).unwrap_or_default();
+        }
+        None
+    }
+
+    let socket = Socket::new(NETLINK_NETFILTER).unwrap();
+    let mut request = [0; 20];
+    request[0] = 20;
+    request[4..6].copy_from_slice(&CTNETLINK_GET.to_ne_bytes());
+    request[6..8].copy_from_slice(&((libc::NLM_F_REQUEST | libc::NLM_F_DUMP) as u16).to_ne_bytes());
+    request[16] = libc::AF_INET as u8;
+    socket.send(&request, 0).unwrap();
+    let mut flows = Vec::new();
+    loop {
+        let (reply, _) = socket.recv_from_full().unwrap();
+        let mut rest = &reply[..];
+        while !rest.is_empty() {
+            let len = u32::from_ne_bytes(rest[..4].try_into().unwrap()) as usize;
+            let kind = u16::from_ne_bytes([rest[4], rest[5]]);
+            assert_ne!(kind, libc::NLMSG_ERROR as u16, "conntrack dump failed");
+            if kind == libc::NLMSG_DONE as u16 {
+                return flows;
+            }
+            let entry = &rest[20..len];
+            let ip = attr(entry, TUPLE_ORIG).and_then(|tuple| attr(tuple, TUPLE_IP)).unwrap();
+            let addr = |kind| Ipv4Addr::from(<[u8; 4]>::try_from(attr(ip, kind).unwrap()).unwrap());
+            let zone = attr(entry, ZONE).map_or(0, |z| u16::from_be_bytes([z[0], z[1]]));
+            flows.push((addr(IP_SRC), addr(IP_DST), zone));
+            rest = rest.get(len.next_multiple_of(4)..).unwrap_or_default();
+        }
+    }
+}
+
+fn domain(id: u32, zone: u16, egress: bool) -> Domain {
+    Domain { id, zone, egress }
+}
+
+fn zone(d: Domain) -> Zone {
+    Zone { zone: d.zone, vrf: vrf_name(d.id), egress: d.egress }
+}
+
+fn service(zone: u16, proto: u8, addr: &str, backends: &[&str]) -> Service {
+    Service {
+        zone,
+        proto,
+        addr: addr.parse().unwrap(),
+        backends: backends.iter().map(|b| b.parse().unwrap()).collect(),
+    }
+}
+
+fn entry(src: &str, dst: &str, proto: Option<u8>, port: i32) -> v1::PolicyEntry {
+    let protocol = match proto {
+        None => v1::Protocol::Unspecified,
+        Some(TCP) => v1::Protocol::Tcp,
+        Some(_) => v1::Protocol::Udp,
+    };
+    v1::PolicyEntry { src: src.into(), dst: dst.into(), protocol: protocol.into(), port, ..Default::default() }
+}
+
+fn strings(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| s.to_string()).collect()
+}
+
+/// `nft --debug=netlink list ruleset` without what differs between runs:
+/// handles and the order of hash set elements.
+fn bytecode() -> String {
+    let listing = run("nft -n --debug=netlink list ruleset", "");
+    let (bytecode, _) = listing.split_once("table inet").unwrap();
+    let mut out = Vec::new();
+    let mut elements = BTreeSet::new();
+    for line in bytecode.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if line.starts_with("element ") {
+            elements.insert(line.to_owned());
+            continue;
+        }
+        out.extend(std::mem::take(&mut elements));
+        let words = if line.starts_with("inet ") { 3 } else { usize::MAX };
+        out.push(line.split(' ').take(words).collect::<Vec<_>>().join(" "));
+    }
+    out.extend(elements);
+    out.join("\n") + "\n"
+}
+
+/// testdata/ruleset.txt is the listing of the Go agent's table for this state.
+#[tokio::test]
+#[ignore = "needs root"]
+async fn matches_the_go_ruleset() {
+    let _node = Node::new().await;
+    let policy = v1::PolicySet {
+        egress_restricted: strings(&["10.1.0.3", "10.1.0.4", "fd11::3", "fd11::4"]),
+        egress_allow: vec![
+            entry("10.1.0.4", "10.1.0.0/24", None, 0),
+            entry("fd11::4", "fd11::/64", None, 0),
+            entry("10.1.0.3", "0.0.0.0/0", Some(UDP), 0),
+            entry("10.1.0.3", "10.2.0.0/15", Some(TCP), 443),
+        ],
+        ingress_restricted: strings(&["10.1.0.3", "fd11::3"]),
+        ingress_allow: vec![
+            entry("10.1.0.2", "10.1.0.3", Some(UDP), 7),
+            entry("fd11::2", "fd11::3", Some(UDP), 7),
+            entry("10.3.0.0/16", "10.1.0.3", Some(TCP), 80),
+            entry("fd12::/48", "fd11::3", Some(TCP), 0),
+        ],
+        ..Default::default()
+    };
+    let state = State {
+        zones: vec![zone(domain(1, 1, true)), zone(domain(100, 5, true)), zone(domain(200, 6, false))],
+        services: vec![
+            service(1, TCP, "10.96.0.10:80", &["10.0.0.3:8080", "10.0.0.4:8080"]),
+            service(1, TCP, "[fd96::10]:80", &["[fd10::3]:8080", "[fd10::4]:8080"]),
+            service(1, UDP, "10.96.0.10:53", &["10.0.0.3:5353"]),
+            service(5, UDP, "10.96.0.11:53", &[]),
+            service(5, TCP, "[fd96::11]:443", &[]),
+        ],
+        default_zone: Some(1),
+        policy: Some(&policy),
+        backbone: strings(&["atl-wg", "eth1"]),
+    };
+    apply(&state).unwrap();
+    let got = bytecode();
+    let want = include_str!("../testdata/ruleset.txt");
+    for (i, (got, want)) in got.lines().zip(want.lines()).enumerate() {
+        assert_eq!(got, want, "line {}", i + 1);
+    }
+    assert_eq!(got.lines().count(), want.lines().count());
+    // nft shows values in their byte order.
+    let listing = run("nft list table inet atellar", "");
+    for want in ["\"atl-vrf100\" : 0x00000005", "elements = { \"eth1\"", "1 : 10.0.0.4 . 8080"] {
+        assert!(listing.contains(want), "listing lacks {want}: {listing}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs root"]
+async fn egress() {
+    let (p, mut q) = (domain(100, 5, true), domain(200, 6, true));
+    let mut t = TestNode::new(&[p, q]).await;
+    // Domains created before the uplink copy no default route: create both
+    // again once it exists, as the agent does when the host routes change.
+    t.internet().await;
+    for d in [p, q] {
+        t.node.endpoints.ensure_domain(d).await.unwrap();
+    }
+    t.containers(&[("atlp1", p, "10.0.0.2", "fd10::2"), ("atlq1", q, "10.0.0.2", "fd10::2")]).await;
+    apply(&State { zones: vec![zone(p), zone(q)], ..Default::default() }).unwrap();
+
+    // Same address and port in two domains: masquerade keeps them apart.
+    for (to, via) in [("198.51.100.1:7", "inet 192.0.2.1:"), ("[2001:db8:5::1]:7", "inet [2001:db8::1]:")] {
+        let (a, b) = (t.ask_from("atlp1", 40000, to).await, t.ask_from("atlq1", 40000, to).await);
+        assert!(a.starts_with(via) && b.starts_with(via) && a != b, "-> {to}: {a:?} and {b:?}, want distinct {via}");
+    }
+
+    q.egress = false;
+    t.node.endpoints.ensure_domain(q).await.unwrap();
+    apply(&State { zones: vec![zone(p), zone(q)], ..Default::default() }).unwrap();
+    t.check("atlq1", "198.51.100.1:7", "").await;
+    t.check("atlp1", "198.51.100.1:7", "inet 192.0.2.1:").await;
+}
+
+#[tokio::test]
+#[ignore = "needs root"]
+async fn zones() {
+    let (p, q) = (domain(100, 5, false), domain(200, 6, false));
+    let mut t = TestNode::new(&[p, q]).await;
+    t.containers(&[
+        ("atlp1", p, "10.0.0.2", "fd10::2"),
+        ("atlp2", p, "10.0.0.3", "fd10::3"),
+        ("atlq1", q, "10.0.0.2", "fd10::2"),
+        ("atlq2", q, "10.0.0.3", "fd10::3"),
+    ])
+    .await;
+    apply(&State { zones: vec![zone(p), zone(q)], ..Default::default() }).unwrap();
+
+    for (from, to) in [("atlp1", "atlp2"), ("atlq1", "atlq2")] {
+        assert_eq!(t.ask_from(from, 40001, "10.0.0.3:7").await, format!("{to} 10.0.0.2:40001"), "{from}");
+    }
+    let answer = ask_vrf("atl-vrf200", "10.0.0.3:7").await.unwrap_or_default();
+    assert!(answer.starts_with("atlq2 169.254.1.53:"), "host socket in atl-vrf200: {answer:?}");
+
+    let flows = conntrack();
+    for (src, zone) in [("10.0.0.2", 5), ("10.0.0.2", 6), ("169.254.1.53", 6)] {
+        let flow = (src.parse().unwrap(), "10.0.0.3".parse().unwrap(), zone);
+        assert!(flows.contains(&flow), "no flow {flow:?}: {flows:?}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs root"]
+async fn services() {
+    let d = domain(100, 5, true);
+    let mut t = TestNode::new(&[d]).await;
+    t.containers(&[("atlp1", d, "10.0.0.2", "fd10::2"), ("atlp2", d, "10.0.0.3", "fd10::3")]).await;
+    echo(&t.ns["atlp2"], "second", "[::]:8").await;
+    apply(&State {
+        zones: vec![zone(d)],
+        services: vec![
+            service(5, UDP, "10.96.0.10:80", &["10.0.0.3:7"]),
+            service(5, UDP, "[fd96::10]:80", &["[fd10::3]:7"]),
+            service(5, UDP, "10.96.0.11:80", &[]),
+            service(5, UDP, "10.96.0.12:80", &["10.0.0.3:7", "10.0.0.3:8"]),
+        ],
+        ..Default::default()
+    })
+    .unwrap();
+
+    for (from, to, want) in [
+        ("atlp1", "10.96.0.10:80", "atlp2 10.0.0.2:"),
+        ("atlp1", "[fd96::10]:80", "atlp2 [fd10::2]:"),
+        ("atlp2", "10.96.0.10:80", "atlp2 169.254.1.2:"),    // hairpin
+        ("atlp2", "[fd96::10]:80", "atlp2 [fd00:a7e1::2]:"), // hairpin
+    ] {
+        let (answer, source) = ask(&t.ns[from], 0, to).await.unwrap_or_else(|| panic!("{from} -> {to}: no answer"));
+        assert!(answer.starts_with(want), "{from} -> {to}: {answer:?}, want {want:?}");
+        assert_eq!(source.to_string(), to, "source of the answer to {from}");
+    }
+    t.check("atlp1", "10.96.0.11:80", "").await; // no backends
+    t.check("atlp1", "10.96.0.10:81", "").await; // other port
+    let mut seen = BTreeSet::new();
+    for _ in 0..20 {
+        seen.extend(t.ask_from("atlp1", 0, "10.96.0.12:80").await.split(' ').next().map(str::to_owned));
+    }
+    assert!(seen.contains("atlp2") && seen.contains("second"), "backends answering 10.96.0.12: {seen:?}");
+}
+
+#[tokio::test]
+#[ignore = "needs root"]
+async fn policy() {
+    let d = domain(1, 1, false);
+    let mut t = TestNode::new(&[d]).await;
+    t.containers(&[
+        ("atld1", d, "10.1.0.2", "fd11::2"),
+        ("atld2", d, "10.1.0.3", "fd11::3"),
+        ("atld3", d, "10.1.0.4", "fd11::4"),
+    ])
+    .await;
+    for (name, netns) in &t.ns {
+        echo(netns, name, "[::]:8").await;
+    }
+    serve_tcp(&t.node.path, 5353).await;
+    let policy = v1::PolicySet {
+        // d2 and d3 have restricted egress, d3 may reach its /24 (/64).
+        egress_restricted: strings(&["10.1.0.3", "10.1.0.4", "fd11::3", "fd11::4"]),
+        egress_allow: vec![entry("10.1.0.4", "10.1.0.0/24", None, 0), entry("fd11::4", "fd11::/64", None, 0)],
+        // d2 accepts only d1 on UDP 7.
+        ingress_restricted: strings(&["10.1.0.3", "fd11::3"]),
+        ingress_allow: vec![
+            entry("10.1.0.2", "10.1.0.3", Some(UDP), 7),
+            entry("fd11::2", "fd11::3", Some(UDP), 7),
+            // A single source inside a source range must not break the set.
+            entry("10.9.0.0/16", "10.1.0.3", Some(UDP), 9),
+            entry("10.9.1.1", "10.1.0.3", Some(UDP), 9),
+        ],
+        ..Default::default()
+    };
+    let mut state = State { zones: vec![zone(d)], default_zone: Some(1), policy: Some(&policy), ..Default::default() };
+    apply(&state).unwrap();
+    apply(&state).unwrap();
+
+    for (from, to, want) in [
+        ("atld1", "10.1.0.3:7", "atld2"), // allowed; the reply passes although d2's egress is restricted
+        ("atld1", "[fd11::3]:7", "atld2"),
+        ("atld1", "10.1.0.3:8", ""), // other port
+        ("atld1", "[fd11::3]:8", ""),
+        ("atld3", "10.1.0.3:7", ""), // d2 does not accept d3
+        ("atld3", "10.1.0.2:7", "atld1"),
+        ("atld3", "[fd11::2]:7", "atld1"),
+        ("atld2", "10.1.0.2:7", ""), // d2 may not start connections
+        ("atld2", "[fd11::2]:7", ""),
+        ("atld1", "10.1.0.4:8", "atld3"),
+    ] {
+        t.check(from, to, want).await;
+    }
+    // The node stays reachable for restricted containers.
+    for to in ["169.254.1.53:5353", "[fd00:a7e1::53]:5353"] {
+        assert!(dial_tcp(&t.ns["atld2"], to).await, "atld2 cannot reach the node at {to}");
+    }
+    // A host socket in the Default VRF is never filtered.
+    let answer = ask_vrf("atl-vrf1", "10.1.0.3:8").await.unwrap_or_default();
+    assert!(answer.starts_with("atld2 "), "host socket -> d2: {answer:?}");
+
+    // The next apply replaces the policy.
+    state.policy = None;
+    apply(&state).unwrap();
+    t.check("atld2", "10.1.0.2:7", "atld1").await;
+    t.check("atld3", "10.1.0.3:8", "atld2").await;
+}
+
+#[tokio::test]
+#[ignore = "needs root"]
+async fn backbone() {
+    let mut t = TestNode::new(&[]).await;
+    t.internet().await;
+    echo(&t.node.path, "encap", "[::]:7472").await;
+    echo(&t.node.path, "probe", "[::]:7474").await;
+
+    apply(&State::default()).unwrap();
+    t.check("inet", "192.0.2.1:7472", "").await;
+    t.check("inet", "192.0.2.1:7474", "probe").await;
+    t.check("inet", "[2001:db8::1]:7472", "").await;
+
+    apply(&State { backbone: strings(&["atl-wg", "up0"]), ..Default::default() }).unwrap();
+    t.check("inet", "192.0.2.1:7472", "encap").await;
+    t.check("inet", "[2001:db8::1]:7472", "encap").await;
+}
+
+/// Thousands of elements fit one transaction.
+#[tokio::test]
+#[ignore = "needs root"]
+async fn applies_large_states() {
+    let _node = Node::new().await;
+    let addr = |net: &str, i: usize| format!("{net}.{}.{}", i / 250, i % 250 + 1);
+    let policy = v1::PolicySet {
+        ingress_restricted: (0..5000).map(|i| addr("10.1", i)).collect(),
+        ingress_allow: (0..5000).map(|i| entry(&addr("10.2", i), &addr("10.1", i), Some(TCP), 80)).collect(),
+        ..Default::default()
+    };
+    let state = State {
+        zones: (1..=500).map(|i| zone(domain(i, i as u16, true))).collect(),
+        services: (0..1000)
+            .map(|i| service(1, TCP, &format!("{}:80", addr("10.96", i)), &[&format!("{}:80", addr("10.1", i))]))
+            .collect(),
+        default_zone: Some(1),
+        policy: Some(&policy),
+        ..Default::default()
+    };
+    apply(&state).unwrap();
+    // Replacing a table of this size, too.
+    apply(&state).unwrap();
+    for (set, want) in
+        [("ingress4_restricted", 5000), ("ingress4_allow2", 5000), ("svc4", 1000), ("svc_addr4", 1000), ("egress", 500)]
+    {
+        let kind = if set == "svc4" { "map" } else { "set" };
+        let listing = run(&format!("nft -n list {kind} inet atellar {set}"), "");
+        let (_, elements) = listing.split_once("elements = {").unwrap();
+        assert_eq!(elements.matches(',').count() + 1, want, "elements of {set}");
+    }
+}
+
+/// A rejected transaction says what the kernel refused and changes nothing.
+#[tokio::test]
+#[ignore = "needs root"]
+async fn rejected_transactions_change_nothing() {
+    let _node = Node::new().await;
+    apply(&State { zones: vec![zone(domain(1, 1, true))], ..Default::default() }).unwrap();
+    let before = run("nft list ruleset", "");
+    // The same VRF in two zones.
+    let zones = vec![zone(domain(1, 1, true)), zone(domain(1, 2, true))];
+    let error = apply(&State { zones, ..Default::default() }).unwrap_err();
+    assert_eq!(format!("{error:#}"), "nftables: set vrf_zone, elements 1 to 2: EEXIST: File exists");
+    assert_eq!(run("nft list ruleset", ""), before);
+}
+
+#[tokio::test]
+#[ignore = "needs root"]
+async fn deletes() {
+    let _node = Node::new().await;
+    delete().unwrap();
+    apply(&State::default()).unwrap();
+    assert_eq!(run("nft list tables", ""), "table inet atellar\n");
+    delete().unwrap();
+    delete().unwrap();
+    assert_eq!(run("nft list tables", ""), "");
+}
