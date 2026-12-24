@@ -11,13 +11,19 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 atellar-api.workspace = true
-atellar-datapath-abi.workspace = true
+atellar-datapath-abi = { workspace = true, features = ["aya"] }
 aya.workspace = true
+aya-obj = "0.6"
 ipnet.workspace = true
 nix.workspace = true
-rtnetlink.workspace = true
 tokio.workspace = true
-tracing.workspace = true
+
+[build-dependencies]
+anyhow.workspace = true
+aya-build.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

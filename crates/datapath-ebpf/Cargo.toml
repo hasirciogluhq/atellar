@@ -1,0 +1,34 @@
+cargo-features = ["profile-rustflags"]
+
+[package]
+name = "atellar-datapath-ebpf"
+description = "The eBPF programs of the Atellar data plane"
+version = "2.0.0"
+edition = "2024"
+license-file = "../../LICENSE"
+repository = "https://github.com/hasirciogluhq/atellar"
+publish = false
+
+[dependencies]
+atellar-datapath-abi = { path = "../datapath-abi" }
+aya-ebpf = "0.3"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+codegen-units = 1
+debug = 2
+lto = true
+panic = "abort"
+
+# Per package, because a profile also applies to build scripts and macros.
+[profile.release.package.atellar-datapath-ebpf]
+rustflags = [
+    # ALU32 and 32-bit jumps, which every kernel from 5.3 on has.
+    "-Ctarget-cpu=v3",
+    # Inline small memset and memcpy as word stores instead of calling byte loops.
+    "-Clink-arg=--disable-expand-memcpy-in-order",
+]
+
+[workspace]

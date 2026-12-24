@@ -1,0 +1,8 @@
+# The toolchain of the eBPF programs, read by crates/datapath/build.rs too.
+# Install it with `rustup toolchain install` in this directory and add the
+# linker with `cargo install bpf-linker --version 0.13.0 --locked`. Update both
+# together: bpf-linker must support the LLVM version of the nightly.
+[toolchain]
+channel = "nightly-2026-12-24"
+components = ["rust-src", "rustfmt", "clippy"]
+profile = "minimal"
