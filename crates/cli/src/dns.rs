@@ -1,7 +1,9 @@
-use anyhow::{Result, bail};
+use anyhow::Result;
+use atellar_dns::Config;
+use atellar_stream::Workload;
 use clap::Subcommand;
 
-use crate::init_logging;
+use crate::run_role;
 
 #[derive(Subcommand)]
 pub enum Command {
@@ -21,12 +23,7 @@ ATELLAR_BACKBONE_IP environment of the system DaemonSet's containers.")]
 impl Command {
     pub async fn run(self) -> Result<()> {
         let Command::Run { domain } = self;
-        init_logging();
-        run(domain).await
+        let config = Config { domain, pin_dir: atellar_datapath::PIN_DIR.into(), workload: Workload::from_env()? };
+        run_role(|shutdown| atellar_dns::run(config, shutdown)).await
     }
-}
-
-/// The call into the DNS crate, which is still empty.
-async fn run(_domain: String) -> Result<()> {
-    bail!("this build does not contain the DNS server yet")
 }

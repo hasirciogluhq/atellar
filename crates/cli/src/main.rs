@@ -42,6 +42,7 @@ use atellar_client::Client;
 use clap::error::ErrorKind;
 use clap::{ArgAction, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use tokio::signal::unix::{SignalKind, signal};
+use tokio_util::sync::CancellationToken;
 
 use atellar_host::Host;
 
@@ -210,12 +211,33 @@ async fn main() -> ExitCode {
 
 /// Runs a command that follows a stream; SIGINT and SIGTERM end it cleanly.
 async fn until_stopped(command: impl Future<Output = Result<()>>) -> Result<()> {
-    let (mut int, mut term) = (signal(SignalKind::interrupt())?, signal(SignalKind::terminate())?);
     tokio::select! {
         r = command => r,
-        _ = int.recv() => Ok(()),
-        _ = term.recv() => Ok(()),
+        r = stopped() => r,
     }
+}
+
+/// Runs a role, which shuts down at SIGINT or SIGTERM through its token.
+async fn run_role<F: Future<Output = Result<()>>>(role: impl FnOnce(CancellationToken) -> F) -> Result<()> {
+    init_logging();
+    let shutdown = CancellationToken::new();
+    let mut role = std::pin::pin!(role(shutdown.clone()));
+    tokio::select! {
+        r = &mut role => return r,
+        r = stopped() => r?,
+    }
+    shutdown.cancel();
+    role.await
+}
+
+/// Waits for SIGINT or SIGTERM.
+async fn stopped() -> Result<()> {
+    let (mut int, mut term) = (signal(SignalKind::interrupt())?, signal(SignalKind::terminate())?);
+    tokio::select! {
+        _ = int.recv() => {}
+        _ = term.recv() => {}
+    }
+    Ok(())
 }
 
 /// Logs of the role commands go to stderr, at `RUST_LOG` or info.
