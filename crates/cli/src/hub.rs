@@ -1,11 +1,11 @@
-use anyhow::{Result, anyhow, bail, ensure};
+use anyhow::{Result, anyhow, ensure};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use clap::{Args, Subcommand};
 use ipnet::{Ipv4Net, Ipv6Net};
 
 use crate::install::{Install, local_postgres};
-use crate::{Env, init_logging};
+use crate::{Env, run_role};
 
 macro_rules! keys_help {
     () => {
@@ -42,7 +42,6 @@ type Pem = Vec<u8>;
 
 /// The flags of hub run and hub install.
 #[derive(Args)]
-#[expect(dead_code, reason = "read by the Hub, which `run` does not start yet")]
 pub struct Flags {
     /// listen address
     #[arg(long, env = "ATELLAR_LISTEN", default_value = ":7440")]
@@ -98,6 +97,26 @@ impl Flags {
         ensure!(!self.database_url.is_empty(), "--database-url is required");
         Ok(())
     }
+
+    fn config(self) -> atellar_hub::Config {
+        atellar_hub::Config {
+            listen: self.listen,
+            advertise: self.advertise,
+            database_url: self.database_url,
+            admin_token: self.admin_token,
+            secret_keys: self.secret_key,
+            sans: self.san,
+            system_image: self.system_image,
+            acme_directory: self.acme_directory,
+            acme_email: self.acme_email,
+            acme_ca: self.acme_ca,
+            default_pool_v4: self.default_pool_v4,
+            default_pool_v6: self.default_pool_v6,
+            service_pool_v4: self.service_pool_v4,
+            service_pool_v6: self.service_pool_v6,
+            backbone_pool: self.backbone_pool,
+        }
+    }
 }
 
 fn secret_keys(s: &str) -> Result<SecretKeys> {
@@ -122,8 +141,7 @@ impl Command {
         match self {
             Command::Run(flags) => {
                 flags.check()?;
-                init_logging();
-                run(*flags).await
+                run_role(|shutdown| atellar_hub::run(flags.config(), shutdown)).await
             }
             Command::Install(install) => {
                 install.flags.check()?;
@@ -138,9 +156,4 @@ impl Command {
             }
         }
     }
-}
-
-/// The call into the Hub crate, which is still empty.
-async fn run(_: Flags) -> Result<()> {
-    bail!("this build does not contain the Hub yet")
 }

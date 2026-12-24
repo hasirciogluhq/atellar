@@ -1,0 +1,67 @@
+use atellar_api::{MessageField, enum_name, v1};
+use atellar_auth::new_secret;
+use atellar_store::{Kind, ListOptions};
+use connectrpc::ConnectError;
+
+use crate::api::{Api, api};
+use crate::{Hub, claim};
+
+impl Api for v1::Cluster {
+    async fn prepare(&mut self, hub: &Hub) -> Result<(), ConnectError> {
+        self.status = MessageField::none();
+        hub.cluster_key(&self.meta.name).await?;
+        Ok(())
+    }
+
+    async fn update(&mut self, old: &Self, _: &Hub) -> Result<(), ConnectError> {
+        self.status.clone_from(&old.status);
+        Ok(())
+    }
+
+    async fn remove(&self, hub: &Hub) -> Result<(), ConnectError> {
+        let name = &self.meta.name;
+        let nodes = hub.store.list(Kind::Nodes, &ListOptions::field("cluster", name)).await?.len();
+        if nodes > 0 {
+            return Err(ConnectError::failed_precondition(format!("cluster still has {nodes} nodes")));
+        }
+        hub.revoke_keys(v1::SubjectType::Manager, name).await?;
+        hub.forget_daemon_set_status(|key| key.rsplit('/').next() == Some(name)).await?;
+        Ok(())
+    }
+}
+
+impl Hub {
+    /// The key that signs a cluster's node and workload tokens, created on
+    /// first use.
+    pub(crate) async fn cluster_key(&self, cluster: &str) -> Result<Vec<u8>, ConnectError> {
+        let name = format!("clusterkey/{cluster}");
+        loop {
+            if let Some(sealed) = self.store.list_keys(&name).await?.get(&name) {
+                return self.crypt.open(sealed).map_err(|e| ConnectError::internal(format!("cluster key: {e:#}")));
+            }
+            if claim(&*self.store, &name).await? {
+                let key = new_secret().into_bytes();
+                self.store.set_key(&name, &self.crypt.seal(&key), None).await?;
+                return Ok(key);
+            }
+        }
+    }
+
+    /// Deletes every API key of a subject.
+    pub(crate) async fn revoke_keys(&self, ty: v1::SubjectType, subject: &str) -> Result<(), ConnectError> {
+        let of_subject = ListOptions::field("subject_type", enum_name(ty.into())).and_field("subject", subject);
+        for key in self.store.list(Kind::ApiKeys, &of_subject).await? {
+            self.discard(Kind::ApiKeys, "", &key.meta().name).await?;
+        }
+        Ok(())
+    }
+}
+
+api! { ClusterService for Cluster {
+    list: list_clusters -> ListClustersResponse,
+    get: get_cluster,
+    watch: watch_clusters -> ClusterEvent,
+    create: create_cluster(CreateClusterRequest.cluster),
+    update: update_cluster,
+    delete: delete_cluster,
+} }
