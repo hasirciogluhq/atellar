@@ -111,8 +111,9 @@ atellar roles create ns-admin --scope namespaces:write --scope workloads:write
 ```
 
 Built-in roles: `admin` (everything), `viewer` (read everything except Secrets and API keys),
-`deployer` (read, plus write workloads, network objects, Configs and Secrets). A scope is `admin`,
+`deployer` (read, plus write workloads, network objects, Configs, Secrets and custom objects). A scope is `admin`,
 `read`, `<kind>:read` or `<kind>:write` (kinds as table names: `namespaces`, `daemon_sets`,
-`network_policies`, ...), `workloads:read|write` or `network:read|write`; a binding without
+`network_policies`, ...), `workloads:read|write`, `network:read|write`, or for custom objects
+`objects:read|write` and `objects/<kind>:read|write`; a binding without
 `--scope-namespace` covers every namespace. `atellar whoami` shows the current identity and
 `atellar audit` the recent writes.

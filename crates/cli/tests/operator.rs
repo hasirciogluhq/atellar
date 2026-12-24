@@ -355,12 +355,6 @@ async fn usage_errors_and_help() {
     }
 }
 
-const POSTGRES: &str = r#"
-- deployment:
-    template:
-      spec: { image: "postgres:{{ version }}" }
-"#;
-
 /// From an empty Hub to a cluster with workloads, with the commands of the
 /// documentation.
 #[tokio::test]
@@ -427,12 +421,8 @@ async fn operates_a_cluster() {
 
     let env_file = operator.dir.path().join(".env");
     std::fs::write(&env_file, "# local\nexport USER='app'\nPASSWORD=\"p$1\"\n").unwrap();
-    let template = operator.dir.path().join("postgres.yaml");
-    std::fs::write(&template, POSTGRES).unwrap();
-    let kind = format!(
-        "kinds create postgres --field version=string --field replicas=int:1 --template {}",
-        template.display()
-    );
+    let template = concat!(env!("CARGO_MANIFEST_DIR"), "/../operator/examples/postgres.yaml");
+    let kind = format!("kinds create postgres --field version=string --field replicas=int:1 --template {}", template);
     let secret = format!("secrets set db -n web PASSWORD=old --from-env-file {}", env_file.display());
     for (command, want) in [
         ("configs set app -n web mode=dev level=debug", Ok("app   2     2")),
@@ -457,10 +447,11 @@ async fn operates_a_cluster() {
         ("list postgres", Ok("postgres  mydb")),
         ("get postgres mydb -n web", Ok("\"version\": \"17\"")),
         ("deployments list -n web", Ok("postgres:17")),
-        (
-            "kinds update postgres --field tls=bool:false --remove-field replicas",
-            Ok("version=string,tls=bool:false  yes"),
-        ),
+        ("services list -n web", Ok("5432/tcp")),
+        ("kinds update postgres --remove-field replicas", Err("there is no field \"replicas\"")),
+        ("kinds update postgres --field tls=bool:false", Ok("replicas=int:1,tls=bool:false  yes")),
+        ("kinds update postgres --field tls=int:0", Ok("replicas=int:1,tls=int:0  yes")),
+        ("kinds update postgres --remove-field tls", Ok("replicas=int:1  yes")),
         ("kinds delete postgres", Err("there are still 1 objects")),
         ("delete postgres mydb -n web", Ok("mydb deleted")),
         ("kinds delete postgres", Ok("postgres deleted")),

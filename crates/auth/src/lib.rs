@@ -5,7 +5,9 @@
 //! tokens (HMAC with their cluster key): the Hub records node token hashes in
 //! `api_keys` for listing and revocation, while the Manager verifies both kinds
 //! with the cluster key alone, so a Manager restarted while the Hub is down
-//! still admits its agents and workloads.
+//! still admits its agents and workloads. The containers of a workload with a
+//! role get such a signed token, too, which the Hub accepts for the scopes of
+//! the role in the namespace of the workload.
 
 mod action;
 mod bearer;

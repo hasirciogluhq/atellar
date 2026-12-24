@@ -44,7 +44,8 @@ Every noun has `list`, `get NAME`, `watch` and `delete NAME...` unless noted. Na
 | `services` | yes | `create` |
 | `ingresses` | yes | `create` |
 | `network-policies` | yes | `create` |
-| `configs`, `secrets` | yes | `create` (`--from-literal KEY=VALUE`, `--from-file [KEY=]PATH`) |
+| `configs`, `secrets` | yes | `set`, `unset`, `history`, `rollback`, see [below](#configs-and-secrets) |
+| `kinds` | | `create`, `update` (`--field NAME=TYPE[:DEFAULT]`, `--template FILE`), see [operators.md](operators.md) |
 | `users` | | `create` |
 | `api-keys` | | `create` (`--user` or `--automation`) |
 | `roles` | | `create` (`--scope`) |
@@ -53,7 +54,32 @@ Every noun has `list`, `get NAME`, `watch` and `delete NAME...` unless noted. Na
 | `paths` | | `override NAME`; no `delete` |
 | `events` | yes | only `list` and `watch` |
 
-Commands without a noun: `flows`, `audit`, `whoami`, `login`, `contexts`, `version`.
+Commands without a noun: `flows`, `audit`, `whoami`, `login`, `contexts`, `version`, and for the
+objects of your own kinds `create|list|get|update|delete|watch KIND`, see [operators.md](operators.md).
+
+## Configs and Secrets
+
+```bash
+atellar configs set app -n shop LOG=debug REGION=eu     # creates it, or changes these keys only
+atellar secrets set db -n shop --from-env-file .env     # KEY=VALUE lines
+atellar secrets set tls -n shop --from-file tls.key --from-file cert=server.crt
+atellar configs unset app -n shop REGION
+atellar configs history app -n shop
+atellar configs rollback app -n shop                    # or --to VERSION
+atellar secrets get db -n shop --show-values
+```
+
+- Values of Secrets are printed as `<hidden>` everywhere except by `get --show-values`. Values that
+  are no text are printed in base64 after `base64:`. Prefer the file flags for passwords: arguments
+  stay in the history of your shell.
+- In an env file, empty lines and lines that start with `#` are skipped, `export` and quotes around a
+  value are removed, and nothing is expanded. A key that is given twice has its last value;
+  arguments win over `--from-file`, and that over `--from-env-file`.
+- The last 10 versions are kept. A rollback makes the old data the newest version.
+- `--env-from config/app` gives a workload every key as a variable, `--env-secret DB=db/password`
+  a single one. When a value that a Deployment uses this way changes, its containers are replaced one
+  after the other, like for a new image. Containers of other workloads see it when they are next created.
+- Files of `--mount-config` and `--mount-secret` change in place in running containers, without a restart.
 
 ## Workload flags
 
@@ -65,6 +91,7 @@ Commands without a noun: `flows`, `audit`, `whoami`, `login`, `contexts`, `versi
 | `--command`, `--args` | entrypoint and arguments, comma-separated |
 | `--env NAME=VALUE` | repeatable |
 | `--env-config`, `--env-secret` | `NAME=OBJ/KEY`, or `NAME=OBJ` for every key, prefixed with `NAME` |
+| `--env-from config/NAME\|secret/NAME` | every key as a variable |
 | `--mount-config`, `--mount-secret` | `PATH=OBJ` (a directory) or `PATH=OBJ/KEY` (a file) |
 | `--cpu`, `--memory` | requests for scheduling (`500m`, `2`; `256Mi`, `1Gi`) |
 | `--cpu-limit`, `--memory-limit`, `--pids-limit`, `--bandwidth` | limits; bandwidth is egress in bits per second (`100M`) |
@@ -72,6 +99,7 @@ Commands without a noun: `flows`, `audit`, `whoami`, `login`, `contexts`, `versi
 | `--restart` | `always`, `on-failure` or `no` |
 | `--label k=v` | labels of the containers (Service and policy selectors match them) |
 | `--cluster-selector k=v`, `--node-selector k=v` | where it may run |
+| `--role ROLE` | the containers may use the Hub API with this role in their namespace, see [operators.md](operators.md#identity-of-containers) |
 | `--host-network`, `--privileged`, `--mount-host PATH=HOSTPATH[:ro]` | `atellar-system` only |
 
 Kind-specific: `containers --failure-policy reschedule|stay`; `deployments --replicas`,
@@ -99,7 +127,7 @@ Kind-specific: `containers --failure-policy reschedule|stay`; `deployments --rep
 ## Examples
 
 ```bash
-atellar secrets create db -n shop --from-literal password=s3cret
+atellar secrets set db -n shop password=s3cret
 atellar deployments create api -n shop --image ghcr.io/acme/api:1.4 --replicas 3 --label app=api \
   --env-secret DB_PASSWORD=db/password --readiness-probe http:8000/healthz --cluster-selector region=eu
 atellar deployments set-image api -n shop ghcr.io/acme/api:1.5

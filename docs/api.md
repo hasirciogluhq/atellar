@@ -16,7 +16,8 @@ One service per kind: `NamespaceService`, `ClusterService`, `NodeService`, `Cont
 `DeploymentService`, `DaemonSetService`, `JobService`, `CronJobService`, `ServiceService`,
 `IngressService`, `NetworkPolicyService`, `ConfigService`, `SecretService`, `UserService`,
 `ApiKeyService`, `RoleService`, `RoleBindingService`, `JoinTokenService`, `SegmentService`,
-`PathService`, `EventService`, `FlowService`, `AuditService`.
+`PathService`, `EventService`, `FlowService`, `AuditService`, `KindService`, and `ObjectService` for
+the objects of all custom kinds ([operators.md](operators.md)).
 
 Each kind has `List<Kinds>`, `Get<Kind>`, `Watch<Kinds>`, `Create<Kind>`, `Update<Kind>` and
 `Delete<Kind>` where they make sense, plus its own methods (for example `RollbackDeployment`,
@@ -29,8 +30,12 @@ Each kind has `List<Kinds>`, `Get<Kind>`, `Watch<Kinds>`, `Create<Kind>`, `Updat
   result instead of creating a duplicate.
 - `List` and `Watch` take `namespace` (empty: every namespace the caller may read) and
   `label_selector` (`k=v,k2=v2`).
+- `Update` keeps the last 10 versions of the data of a Config or Secret in `history`;
+  `RollbackConfig` and `RollbackSecret` return to one. Older values of Secrets are not in answers.
+- `meta.owner` (`<kind>/<name>` of a custom object) is set at creation; the object is deleted with its
+  owner.
 - A `Watch` is a server stream: one `ADDED` event per existing object, one `SYNCED`, then `ADDED`,
-  `MODIFIED` and `DELETED` as things change. Watches work over all three protocols.
+  `MODIFIED` and `DELETED` as things change; it ends when the credential of the caller expires. Watches work over all three protocols.
 - An `Ingress` with one route sets `path` or `port` with `service` and `service_port`; one with several
   sets `rules` instead, and `hosts` instead of `host`. Options that contradict each other fail with
   `INVALID_ARGUMENT` and a message that names them. To run your own ingress controller, give Ingresses a
@@ -41,7 +46,8 @@ Each kind has `List<Kinds>`, `Get<Kind>`, `Watch<Kinds>`, `Create<Kind>`, `Updat
 Every call sends `Authorization: Bearer <token>`: the Hub admin token or an API key of a user or an
 automation (`atellar api-keys create`). Keys are stored only as hashes and expire after 30 days;
 `RenewApiKey` issues a new key for the calling one. The CLI renews the key of a saved context
-after 10 days of use.
+after 10 days of use. Containers of a workload with a role get a credential of their own, see
+[operators.md](operators.md#identity-of-containers).
 What a key may do comes from its role bindings, see
 [operations.md](operations.md#users-and-access). Unauthenticated calls fail with
 `UNAUTHENTICATED`, forbidden ones with `PERMISSION_DENIED`.

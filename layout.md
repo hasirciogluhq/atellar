@@ -12,6 +12,7 @@ atellar/
 ├── crates/
 │   ├── cli/                      the `atellar` binary: clap tree, one file per noun, CLI contexts
 │   ├── client/                   client of the API for the CLI, tests and tools
+│   ├── operator/                 SDK for operators: programs that keep custom objects running
 │   ├── hub/                      Hub process: handlers (one file per kind), placement, namespace and IP block
 │   │                             allocation, Manager streams, audit log
 │   ├── manager/                  Manager process: controllers (one file each), agent and workload streams,
@@ -66,7 +67,7 @@ cli ─► hub, manager, agent, dns, ingress          (roles: only cli depends o
 ```
 
 - Pure crates (ipam, cron, scheduler, topology, policy) do no I/O and take the time as an argument.
-- `client` depends on api, auth and pki only.
+- `client` depends on api, auth and pki only, `operator` on client, events and stream.
 - A role reaches another role only over the API.
 
 ## Where new code goes

@@ -1,0 +1,15 @@
+# atellar kinds create postgres --field version=string --field replicas=int:1 --template postgres.yaml
+- secret:
+    data: { password: "{{ random.password }}" }
+- deployment:
+    replicas: "{{ replicas }}"
+    template:
+      labels: { postgres: "{{ name }}" }
+      spec:
+        image: "postgres:{{ version }}"
+        env:
+          - { name: POSTGRES_PASSWORD, secret: { name: "{{ name }}", key: password } }
+        readiness_probe: { tcp: { port: 5432 } }
+- service:
+    selector: { postgres: "{{ name }}" }
+    ports: [{ port: 5432 }]
