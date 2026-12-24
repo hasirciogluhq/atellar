@@ -19,7 +19,6 @@ use std::{
 };
 
 use anyhow::{Context as _, bail};
-use atellar_api::v1;
 pub use atellar_datapath_abi::{ENCAP_PORT, FlowKind, HOST_MAC, Path as NodePath, Reason};
 use atellar_datapath_abi::{
     Endpoint as EndpointValue, Node as NodeValue, RemoteKey, Route as RouteValue, SvcKey, SvcValue, Vrf,
@@ -38,19 +37,9 @@ pub use crate::{
 /// The programs, built by build.rs.
 static OBJECT: &[u8] = aya::include_bytes_aligned!(concat!(env!("OUT_DIR"), "/atellar-datapath-ebpf"));
 
-/// The routing domain shared by all Default namespaces.
-pub const DEFAULT_DOMAIN: u32 = 1;
-
 /// Where a node pins the datapath maps and links; the agent owns them, DNS
 /// reads `endpoints_local` from there.
 pub const PIN_DIR: &str = "/sys/fs/bpf/atellar";
-
-/// The routing domain of a namespace: [`DEFAULT_DOMAIN`] for every Default
-/// namespace, the namespace ID for a Private one (never equal to
-/// [`DEFAULT_DOMAIN`], which is the system namespace's own ID).
-pub fn domain_id(ns: &v1::Namespace) -> u32 {
-    if ns.network_type == v1::NetworkType::Private { ns.namespace_id } else { DEFAULT_DOMAIN }
-}
 
 /// The loaded data plane of a node. Dropping it leaves the pinned maps and the
 /// attached programs in place.

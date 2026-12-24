@@ -10,7 +10,6 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-atellar-api.workspace = true
 atellar-datapath-abi = { workspace = true, features = ["aya"] }
 aya.workspace = true
 aya-obj = "0.6"

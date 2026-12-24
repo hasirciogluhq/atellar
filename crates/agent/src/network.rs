@@ -14,9 +14,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
-use atellar_api::v1;
+use atellar_api::{DEFAULT_DOMAIN, domain_id, v1};
 use atellar_backbone::{Backbone, PrivateKey};
-use atellar_datapath::{DEFAULT_DOMAIN, Datapath, Flows, domain_id};
+use atellar_datapath::{Datapath, Flows};
 use atellar_endpoint::{Endpoints, Links, delete_netns, mac, new_netns, vrf_name};
 use atellar_origin::{Route, Server, Target};
 use ipnet::IpNet;
@@ -456,7 +456,13 @@ fn service_addresses(entry: &v1::ServiceEntry) -> Vec<(atellar_datapath::Service
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read, Write};
+
+    use atellar_endpoint::testing::{Node, dial_tcp, in_netns, serve_tcp};
+    use nix::net::if_::if_nameindex;
+
     use super::*;
+    use crate::tests::{assignment, container};
 
     #[test]
     fn services_by_family_and_port() {
@@ -496,6 +502,100 @@ mod tests {
         );
         let headless = v1::ServiceEntry { ipv4: String::new(), ipv6: String::new(), ..entry };
         assert!(service_addresses(&headless).is_empty());
+    }
+
+    /// An agent that restarts finds everything as the last one left it, and
+    /// connections go on.
+    #[tokio::test]
+    #[ignore = "needs root"]
+    async fn a_restart_cuts_nothing() {
+        let node = Node::new().await;
+        let pin_dir = PathBuf::from(format!("/sys/fs/bpf/atltest-{}", std::process::id()));
+        let key = PrivateKey::generate();
+        let open = |namespaces| NodeNetwork::open(&pin_dir, "100.64.0.1".parse().unwrap(), &key, namespaces);
+        let assignment = |name: &str, host: u8, namespace_id, network_type: v1::NetworkType| {
+            let mut a = assignment(container(name));
+            let status = a.container.status.get_or_insert_default();
+            (status.ipv4, status.ipv6) = (format!("10.128.0.{host}"), format!("fd00::{host}"));
+            (a.namespace.namespace_id, a.namespace.network_type) = (namespace_id, network_type.into());
+            a
+        };
+        let client = assignment("client", 5, 7, v1::NetworkType::Default);
+        let server = assignment("server", 6, 7, v1::NetworkType::Default);
+        let private = assignment("private", 7, 9, v1::NetworkType::Private);
+        let all = [&client, &server, &private];
+        let port = v1::ServicePort { port: 80, target_port: 8080, ..Default::default() };
+        let backend = v1::Backend { ipv4: "10.128.0.6".into(), local: true, ..Default::default() };
+        let service = v1::ServiceEntry {
+            domain_id: DEFAULT_DOMAIN,
+            ipv4: "10.96.0.1".into(),
+            ports: vec![port],
+            backends: vec![backend],
+            ..Default::default()
+        };
+        let mut wanted = desired::Network { services: vec![service], ..Default::default() };
+        for a in all {
+            wanted.include(&a.id(), Some(a));
+        }
+
+        let network = open(Vec::new()).await.unwrap();
+        let mut namespaces = Vec::new();
+        for a in all {
+            namespaces.push(network.attach(a).await.unwrap().netns);
+        }
+        network.apply(&wanted).await.unwrap();
+        let [from, to, other] = &namespaces[..] else { unreachable!() };
+        serve_tcp(to, 8080).await;
+        serve_tcp(other, 8080).await;
+        let reachable = async || {
+            let targets = ["10.128.0.6:8080", "[fd00::6]:8080", "10.96.0.1:80", "10.128.0.7:8080"];
+            futures::future::join_all(targets.map(|to| dial_tcp(from, to))).await
+        };
+        assert_eq!(reachable().await, [true, true, true, false]);
+
+        let listener = in_netns(to, || Ok(std::net::TcpListener::bind("10.128.0.6:9000")?)).await.unwrap();
+        let mut stream = in_netns(from, || Ok(std::net::TcpStream::connect("10.128.0.6:9000")?)).await.unwrap();
+        let (mut accepted, _) = listener.accept().unwrap();
+        accepted.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut passes = |text: &[u8]| {
+            let mut buf = vec![0; text.len()];
+            stream.write_all(text).unwrap();
+            accepted.read_exact(&mut buf).unwrap();
+            assert_eq!(buf, text);
+        };
+        passes(b"before");
+        let links = || {
+            let mut links: Vec<_> = if_nameindex().unwrap().iter().map(|i| (i.index(), i.name().to_owned())).collect();
+            links.sort();
+            links
+        };
+        let before = links();
+
+        drop(network);
+        passes(b"without an agent");
+        assert_eq!(reachable().await, [true, true, true, false]);
+        let network = open(all.map(|a| a.namespace.clone()).to_vec()).await.unwrap();
+        passes(b"opened");
+        for (a, netns) in all.iter().zip(&namespaces) {
+            assert_eq!(network.attach(a).await.unwrap().netns, *netns);
+        }
+        network.apply(&wanted).await.unwrap();
+        passes(b"applied");
+        assert_eq!((links(), reachable().await), (before, vec![true, true, true, false]));
+
+        // What is not wanted any more goes, with the domain it was the last in.
+        network.detach(&client.id()).await.unwrap();
+        let mut wanted = desired::Network::default();
+        wanted.include(&server.id(), Some(&server));
+        network.apply(&wanted).await.unwrap();
+        let inventory = node.endpoints.list().await.unwrap();
+        assert_eq!(inventory.veths, [veth_name(&server.id())]);
+        assert_eq!(inventory.zones.into_keys().collect::<Vec<_>>(), [DEFAULT_DOMAIN]);
+
+        for a in all {
+            network.detach(&a.id()).await.unwrap();
+        }
+        std::fs::remove_dir_all(pin_dir).unwrap();
     }
 
     #[test]
