@@ -17,11 +17,15 @@ connectrpc.workspace = true
 hex.workspace = true
 http.workspace = true
 rand.workspace = true
+ring = "0.17"
+serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+bytes.workspace = true
+http-body-util.workspace = true
 tokio.workspace = true
-tracing.workspace = true
 
 [lints]
 workspace = true
