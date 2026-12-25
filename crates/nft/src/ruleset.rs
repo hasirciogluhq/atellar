@@ -1,7 +1,7 @@
 //! The content of the table: from [`State`] to sets, chains and rules.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
 };
 
@@ -11,12 +11,12 @@ use atellar_datapath_abi::ENCAP_PORT;
 use nix::libc;
 
 use crate::{
-    Service, State,
+    Grant, Service, State,
     netlink::Batch,
     policy::{ALLOW_FIELDS, addresses, compile_allow, port_key, proto_key},
     table::{
         ADDR4, ADDR6, ANONYMOUS, Element,
-        Field::{self, Dst, Port, Proto, Src},
+        Field::{self, CtMark, Dst, Port, Proto, Src},
         IFNAME, INTEGER, INTERVAL, MARK, NFT_META_SDIFNAME, PORT, Rule, Set, Table, VERDICT, Value, Verdict, key_type,
         octets, reg,
     },
@@ -24,8 +24,15 @@ use crate::{
 
 const HAIRPIN4: IpAddr = IpAddr::V4(Ipv4Addr::new(169, 254, 1, 2));
 const HAIRPIN6: IpAddr = IpAddr::V6(Ipv6Addr::new(0xfd00, 0xa7e1, 0, 0, 0, 0, 0, 2));
+/// Source of granted connections inside the target domain. Replies to it are
+/// looked up in zone 0, where SNAT keeps equal targets of two domains apart.
+const GRANT4: IpAddr = IpAddr::V4(Ipv4Addr::new(169, 254, 1, 4));
+const GRANT6: IpAddr = IpAddr::V6(Ipv6Addr::new(0xfd00, 0xa7e1, 0, 0, 0, 0, 0, 4));
+/// Set in the ct mark of granted connections, next to the target zone.
+const GRANTED: u32 = 0x1_0000;
 /// Name prefix of every interface of a routing domain.
 const DOMAIN_LINKS: &[u8] = b"atl";
+const VRF_LINKS: &[u8] = b"atl-vrf";
 const IPS_DST_NAT: u32 = 0x20;
 const CT_STATE_ESTABLISHED_RELATED: u32 = 0x2 | 0x4;
 const IP_CT_DIR_REPLY: u8 = 1;
@@ -51,15 +58,15 @@ pub fn build(state: &State) -> Result<Batch> {
     t.base_chain("forward", "filter", libc::NF_INET_FORWARD, libc::NF_IP_PRI_FILTER);
     t.base_chain("input", "filter", libc::NF_INET_LOCAL_IN, libc::NF_IP_PRI_FILTER);
 
-    let service_addrs = FAMILIES.map(|v6| services(&mut t, v6, &state.services));
-
     // Zones: unmarked packets keep zone 0; Service addresses and everything
     // routed inside the domain (oif atl*, or local/no route: no oif) get a
     // zone in both directions; what leaves to the uplink of an egress domain
     // gets it on the original direction only.
     t.rule("raw_pre", zone().eq(reg(0), &zone_key(0)).verdict(Verdict::Return));
-    for (v6, addrs) in FAMILIES.into_iter().zip(&service_addrs) {
-        let rule = Rule::new().family(v6).load(v6, &[Field::Zone, Dst]).in_set(addrs, reg(0));
+    grants(&mut t, state.default_zone, &state.grants);
+    for v6 in FAMILIES {
+        let addrs = services(&mut t, v6, &state.services);
+        let rule = Rule::new().family(v6).load(v6, &[Field::Zone, Dst]).in_set(&addrs, reg(0));
         t.rule("raw_pre", rule.set_ct(libc::NFT_CT_ZONE, reg(0)).verdict(Verdict::Accept));
     }
     t.rule(
@@ -122,36 +129,104 @@ pub fn build(state: &State) -> Result<Batch> {
     Ok(t.finish())
 }
 
+/// Connects the Default domain to granted addresses of other domains. A granted
+/// connection has [`GRANTED`] and its target zone in the ct mark, and every
+/// packet of it, in both directions, is checked against the grants, so removing
+/// one cuts its connections:
+///
+/// ```text
+/// raw     zone of the Default domain on the original direction only
+/// mangle  drop unless original src . dst . proto . dport is granted, then
+///         original: ct mark and skb mark = target domain, where routing goes on
+///         reply:    from the target domain only; skb mark = Default domain
+/// nat     DNAT to the target, SNAT to the grant address
+/// ```
+///
+/// The rules do not depend on grants being there: connections of the previous
+/// table may still exist.
+fn grants(t: &mut Table, default_zone: Option<u16>, grants: &[Grant]) {
+    let mark = |g: &Grant| GRANTED | u32::from(g.service.zone);
+    let default_zone = zone_key(default_zone.unwrap_or_default());
+    let tenants: BTreeSet<Vec<u8>> =
+        grants.iter().map(|g| [mark(g).to_ne_bytes(), zone_key(g.service.zone)].concat()).collect();
+    let tenants = t.set("grant_zones", &key_type(false, &[CtMark, Field::Zone]), &[], 0, &elements(tenants));
+
+    // A VRF hands its packets to prerouting again, after they were rewritten.
+    t.rule(
+        "mangle_pre",
+        Rule::new().meta(libc::NFT_META_IIFNAME, reg(0)).eq(reg(0), VRF_LINKS).verdict(Verdict::Accept),
+    );
+    for v6 in FAMILIES {
+        let fam = suffix(v6);
+        let (mut addrs, mut allowed, mut targets) = (BTreeMap::new(), BTreeSet::new(), Vec::new());
+        for g in grants.iter().filter(|g| g.service.is_ipv6() == v6) {
+            let addr = octets(g.service.addr.ip().to_canonical());
+            addrs.insert([&default_zone[..], &addr].concat(), mark(g).to_ne_bytes());
+            let port = [proto_key(g.service.proto), port_key(g.service.addr.port())].concat();
+            for source in g.sources.iter().map(IpAddr::to_canonical).filter(|s| s.is_ipv6() == v6) {
+                allowed.insert([&octets(source)[..], &addr, &port].concat());
+            }
+            targets.push((mark(g), &g.service));
+        }
+        let addrs: Vec<Element> =
+            addrs.into_iter().map(|(k, mark)| Element { value: Value::Data(mark.into()), ..k.into() }).collect();
+        let addrs = t.set(&format!("grant_addr{fam}"), &key_type(v6, &[Field::Zone, Dst]), &[MARK], 0, &addrs);
+        let allowed =
+            t.set(&format!("grant{fam}"), &key_type(v6, &[Src, Dst, Proto, Port]), &[], 0, &elements(allowed));
+        let snat = if v6 { GRANT6 } else { GRANT4 };
+        let to_snat = || Rule::new().family(v6).load(v6, &[Dst]).eq(reg(0), &octets(snat));
+        // 5.10 has no plain membership test on a map: load the value.
+        let to_grant = || Rule::new().family(v6).load(v6, &[Field::Zone, Dst]).map(&addrs, reg(0), reg(8));
+
+        t.rule("raw_pre", to_snat().verdict(Verdict::Accept));
+        t.rule("raw_pre", to_grant().set_ct_original_zone(reg(0)).verdict(Verdict::Accept));
+
+        let (check, pass) = (format!("grant_check{fam}"), format!("grant_pass{fam}"));
+        t.chain(&pass);
+        t.rule(
+            &pass,
+            to_grant()
+                .set_ct(libc::NFT_CT_MARK, reg(8))
+                .and(reg(8), 0xffff)
+                .set_meta(libc::NFT_META_MARK, reg(8))
+                .verdict(Verdict::Accept),
+        );
+        t.rule(
+            &pass,
+            Rule::new()
+                .ct(libc::NFT_CT_DIRECTION, reg(0))
+                .eq(reg(0), &[IP_CT_DIR_REPLY])
+                .load(false, &[CtMark, Field::Zone])
+                .in_set(&tenants, reg(0))
+                .immediate(reg(0), &default_zone)
+                .set_meta(libc::NFT_META_MARK, reg(0))
+                .verdict(Verdict::Accept),
+        );
+        t.rule(&pass, Rule::new().verdict(Verdict::Drop));
+        t.chain(&check);
+        t.rule(&check, Rule::new().load_original(v6).in_set(&allowed, reg(0)).verdict(Verdict::Goto(pass)));
+        t.rule(&check, Rule::new().verdict(Verdict::Drop));
+
+        t.rule("mangle_pre", to_grant().verdict(Verdict::Goto(check.clone())));
+        t.rule("mangle_pre", Rule::new().family(v6).granted().verdict(Verdict::Goto(check)));
+        t.rule("mangle_pre", to_snat().verdict(Verdict::Drop));
+
+        balance(t, v6, "grant_svc", CtMark, targets);
+        t.rule("nat_post", Rule::new().family(v6).granted().snat(snat));
+    }
+}
+
 /// Adds the DNAT fallback and hairpin SNAT of one family and returns the set
 /// of zone . Service address.
 fn services(t: &mut Table, v6: bool, services: &[Service]) -> Set {
-    let (mut targets, mut addrs, mut hairpins) = (Vec::new(), BTreeSet::new(), BTreeSet::new());
-    for (n, svc) in services.iter().enumerate() {
-        let addr = svc.addr.ip().to_canonical();
-        if addr.is_ipv6() != v6 {
-            continue;
-        }
-        let zone_addr = [&zone_key(svc.zone)[..], &octets(addr)].concat();
-        let mut verdict = Verdict::Drop;
-        if !svc.backends.is_empty() {
-            let chain = format!("svc{n}");
-            t.chain(&chain);
-            dnat(t, &chain, v6, &svc.backends);
-            verdict = Verdict::Goto(chain);
-            hairpins.extend(svc.backends.iter().map(|b| octets(b.ip().to_canonical()).repeat(2)));
-        }
-        let key = [&zone_addr[..], &proto_key(svc.proto), &port_key(svc.addr.port())].concat();
-        targets.push(Element { value: Value::Verdict(verdict), ..key.into() });
-        addrs.insert(zone_addr);
-    }
-    let elements = |keys: BTreeSet<Vec<u8>>| keys.into_iter().map(Element::from).collect::<Vec<_>>();
+    let services = || services.iter().filter(|s| s.is_ipv6() == v6);
+    let addrs = services().map(|s| [&zone_key(s.zone)[..], &octets(s.addr.ip().to_canonical())].concat()).collect();
+    let hairpins = services().flat_map(|s| &s.backends).map(|b| octets(b.ip().to_canonical()).repeat(2)).collect();
     let fam = suffix(v6);
-    let fields = [Field::Zone, Dst, Proto, Port];
-    let targets = t.set(&format!("svc{fam}"), &key_type(v6, &fields), &[VERDICT], 0, &targets);
-    let addrs = t.set(&format!("svc_addr{fam}"), &key_type(v6, &fields[..2]), &[], 0, &elements(addrs));
+    let addrs = t.set(&format!("svc_addr{fam}"), &key_type(v6, &[Field::Zone, Dst]), &[], 0, &elements(addrs));
     let hairpins = t.set(&format!("hairpin{fam}"), &key_type(v6, &[Src, Dst]), &[], 0, &elements(hairpins));
 
-    t.rule("nat_pre", Rule::new().family(v6).load(v6, &fields).map(&targets, reg(0), libc::NFT_REG_VERDICT));
+    balance(t, v6, "svc", Field::Zone, services().map(|s| (s.zone.into(), s)));
     // A container reaching itself through its Service: the reply must come
     // back through the host, so the source becomes the hairpin address.
     t.rule(
@@ -166,6 +241,39 @@ fn services(t: &mut Table, v6: bool, services: &[Service]) -> Set {
             .snat(if v6 { HAIRPIN6 } else { HAIRPIN4 }),
     );
     addrs
+}
+
+/// Sends new connections to a Service to one of its backends. `key` is the
+/// field that tells Services with equal addresses apart, with its value in
+/// front of each Service.
+fn balance<'a>(
+    t: &mut Table,
+    v6: bool,
+    name: &str,
+    key: Field,
+    services: impl IntoIterator<Item = (u32, &'a Service)>,
+) {
+    let name = format!("{name}{}", suffix(v6));
+    let mut targets = Vec::new();
+    for (n, (id, svc)) in services.into_iter().enumerate() {
+        let mut verdict = Verdict::Drop;
+        if !svc.backends.is_empty() {
+            let chain = format!("{name}_{n}");
+            t.chain(&chain);
+            dnat(t, &chain, v6, &svc.backends);
+            verdict = Verdict::Goto(chain);
+        }
+        let addr = octets(svc.addr.ip().to_canonical());
+        let key = [&id.to_ne_bytes()[..], &addr, &proto_key(svc.proto), &port_key(svc.addr.port())].concat();
+        targets.push(Element { value: Value::Verdict(verdict), ..key.into() });
+    }
+    let fields = [key, Dst, Proto, Port];
+    let targets = t.set(&name, &key_type(v6, &fields), &[VERDICT], 0, &targets);
+    t.rule("nat_pre", Rule::new().family(v6).load(v6, &fields).map(&targets, reg(0), libc::NFT_REG_VERDICT));
+}
+
+fn elements(keys: BTreeSet<Vec<u8>>) -> Vec<Element> {
+    keys.into_iter().map(Element::from).collect()
 }
 
 /// Fills a Service chain: a random backend.
@@ -228,6 +336,13 @@ fn enforce(t: &mut Table, default_zone: u16, policy: &v1::PolicySet) -> Result<(
         }
     }
     Ok(())
+}
+
+impl Rule {
+    /// Goes on for packets of a granted connection.
+    fn granted(self) -> Self {
+        self.ct(libc::NFT_CT_MARK, reg(0)).and(reg(0), GRANTED).ne(reg(0), &[0; 4])
+    }
 }
 
 /// Starts a rule with the packet's zone in `reg(0)`.

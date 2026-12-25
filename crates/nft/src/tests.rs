@@ -5,10 +5,11 @@
 use std::{
     collections::{BTreeSet, HashMap},
     fs,
-    io::Write,
+    io::{Read, Write},
     net::Ipv4Addr,
     path::PathBuf,
     process::{Command, Stdio},
+    time::Duration,
 };
 
 use atellar_endpoint::{
@@ -190,6 +191,13 @@ fn service(zone: u16, proto: u8, addr: &str, backends: &[&str]) -> Service {
     }
 }
 
+fn grant(zone: u16, proto: u8, addr: &str, backend: &str, sources: &[&str]) -> Grant {
+    Grant {
+        service: service(zone, proto, addr, &[backend]),
+        sources: sources.iter().map(|s| s.parse().unwrap()).collect(),
+    }
+}
+
 fn entry(src: &str, dst: &str, proto: Option<u8>, port: i32) -> v1::PolicyEntry {
     let protocol = match proto {
         None => v1::Protocol::Unspecified,
@@ -253,6 +261,10 @@ async fn matches_the_listing() {
             service(1, UDP, "10.96.0.10:53", &["10.0.0.3:5353"]),
             service(5, UDP, "10.96.0.11:53", &[]),
             service(5, TCP, "[fd96::11]:443", &[]),
+        ],
+        grants: vec![
+            grant(6, TCP, "10.1.9.7:80", "10.0.0.2:8080", &["10.1.0.2"]),
+            grant(6, TCP, "[fd11::907]:80", "[fd10::2]:8080", &["fd11::2"]),
         ],
         default_zone: Some(1),
         policy: Some(&policy),
@@ -425,6 +437,149 @@ async fn policy() {
     apply(&state).unwrap();
     t.check("atld2", "10.1.0.2:7", "atld1").await;
     t.check("atld3", "10.1.0.3:8", "atld2").await;
+}
+
+/// Two domains with equal addresses, granted to one container of the Default
+/// domain.
+#[tokio::test]
+#[ignore = "needs root"]
+async fn grants() {
+    let (d, p, q) = (domain(1, 1, true), domain(100, 5, true), domain(200, 6, false));
+    let mut t = TestNode::new(&[d, p, q]).await;
+    t.containers(&[
+        ("atld1", d, "10.1.0.2", "fd11::2"),
+        ("atld2", d, "10.1.0.3", "fd11::3"),
+        ("atlp1", p, "10.7.0.2", "fd17::2"),
+        ("atlq1", q, "10.7.0.2", "fd17::2"),
+        // Equal to a granted address: a domain may use any private range.
+        ("atlq2", q, "10.1.9.7", "fd11::907"),
+    ])
+    .await;
+    for name in ["atlp1", "atlq1"] {
+        echo(&t.ns[name], name, "[::]:8").await;
+        serve_tcp(&t.ns[name], 80).await;
+    }
+    serve_tcp(&t.ns["atld1"], 80).await;
+    let mut state = State {
+        zones: vec![zone(d), zone(p), zone(q)],
+        default_zone: Some(1),
+        policy: Some(&v1::PolicySet::default()),
+        ..Default::default()
+    };
+    let (v4, v6) = ("10.1.0.2", "fd11::2");
+    let granted = vec![
+        grant(5, UDP, "10.1.9.7:7", "10.7.0.2:7", &[v4, v6]),
+        grant(5, TCP, "10.1.9.7:80", "10.7.0.2:80", &[v4]),
+        grant(6, UDP, "10.1.9.8:7", "10.7.0.2:7", &[v4]),
+        grant(6, TCP, "10.1.9.8:80", "10.7.0.2:80", &[v4]),
+        grant(5, UDP, "[fd11::907]:7", "[fd17::2]:7", &[v4, v6]),
+        grant(5, TCP, "[fd11::907]:80", "[fd17::2]:80", &[v6]),
+        grant(6, UDP, "[fd11::908]:7", "[fd17::2]:7", &[v6]),
+        // A Service address, whose port differs from the container's.
+        grant(6, UDP, "10.96.0.10:53", "10.7.0.2:7", &[v4]),
+        // Granted to nobody.
+        grant(5, UDP, "10.1.9.7:9", "10.7.0.2:7", &[]),
+    ];
+    state.grants = granted.clone();
+    apply(&state).unwrap();
+
+    for (from, to, want) in [
+        ("atld1", "10.1.9.7:7", "atlp1 169.254.1.4:"),
+        ("atld1", "10.1.9.8:7", "atlq1 169.254.1.4:"),
+        ("atld1", "[fd11::907]:7", "atlp1 [fd00:a7e1::4]:"),
+        ("atld1", "[fd11::908]:7", "atlq1 [fd00:a7e1::4]:"),
+        ("atld1", "10.96.0.10:53", "atlq1 169.254.1.4:"),
+        ("atld1", "10.1.9.7:8", ""), // other port
+        ("atld1", "10.1.9.7:9", ""),
+        ("atld1", "[fd11::907]:8", ""),
+        ("atld1", "10.7.0.2:7", ""), // the target's own address
+        ("atld1", "[fd17::2]:7", ""),
+        ("atld2", "10.1.9.7:7", ""), // not granted
+        ("atld2", "[fd11::907]:7", ""),
+        ("atld2", "10.96.0.10:53", ""),
+        ("atlp1", "10.1.0.2:7", ""), // reverse direction
+        ("atlp1", "[fd11::2]:7", ""),
+        ("atlp1", "169.254.1.4:7", ""),
+        ("atlp1", "[fd00:a7e1::4]:7", ""),
+        ("atlq1", "169.254.1.4:7", ""),
+        ("atlp1", "10.1.9.8:7", ""),                // from one domain to the other
+        ("atlq1", "10.1.9.7:7", "atlq2 10.7.0.2:"), // its own container
+        ("atlq1", "[fd11::907]:7", "atlq2 [fd17::2]:"),
+    ] {
+        t.check(from, to, want).await;
+    }
+    // The same source port to equal targets of two domains.
+    for (to, want) in [("10.1.9.7:7", "atlp1"), ("10.1.9.8:7", "atlq1")] {
+        assert!(t.ask_from("atld1", 40000, to).await.starts_with(want), "-> {to}");
+    }
+    for (from, to, want) in [
+        ("atld1", "10.1.9.7:80", true),
+        ("atld1", "10.1.9.8:80", true),
+        ("atld1", "[fd11::907]:80", true),
+        ("atld2", "10.1.9.7:80", false),
+        ("atlp1", "169.254.1.4:80", false),
+    ] {
+        assert_eq!(dial_tcp(&t.ns[from], to).await, want, "{from} -> {to}");
+    }
+
+    // A connection of p answers only packets from p: q has a container with
+    // the same address.
+    let socket = |ns: &str, addr: &'static str| {
+        in_netns(&t.ns[ns], move || {
+            let socket = std::net::UdpSocket::bind(addr)?;
+            socket.set_read_timeout(Some(Duration::from_millis(500)))?;
+            Ok(socket)
+        })
+    };
+    let client = socket("atld1", "10.1.0.2:0").await.unwrap();
+    let (server, impostor) =
+        (socket("atlp1", "10.7.0.2:9").await.unwrap(), socket("atlq1", "10.7.0.2:9").await.unwrap());
+    state.grants.push(grant(5, UDP, "10.1.9.7:99", "10.7.0.2:9", &[v4]));
+    apply(&state).unwrap();
+    let mut buf = [0; 8];
+    client.send_to(b"open", "10.1.9.7:99").unwrap();
+    let (_, peer) = server.recv_from(&mut buf).unwrap();
+    impostor.send_to(b"forged", peer).unwrap();
+    assert!(client.recv_from(&mut buf).is_err(), "a datagram of another domain arrived: {buf:?}");
+    server.send_to(b"real", peer).unwrap();
+    assert_eq!(client.recv_from(&mut buf).unwrap(), (4, "10.1.9.7:99".parse().unwrap()));
+
+    // Without the grant both directions of an open connection are cut.
+    let listener = in_netns(&t.ns["atlp1"], || Ok(std::net::TcpListener::bind("[::]:81")?)).await.unwrap();
+    for (addr, source, alias) in [("10.7.0.2:81", v4, "10.1.9.7:81"), ("[fd17::2]:81", v6, "[fd11::907]:81")] {
+        state.grants.push(grant(5, TCP, alias, addr, &[source]));
+        apply(&state).unwrap();
+        let mut near = in_netns(&t.ns["atld1"], move || Ok(std::net::TcpStream::connect(alias)?)).await.unwrap();
+        let (mut far, _) = listener.accept().unwrap();
+        for stream in [&near, &far] {
+            stream.set_read_timeout(Some(Duration::from_millis(700))).unwrap();
+        }
+        near.write_all(b"1").unwrap();
+        assert_eq!(far.read(&mut buf).unwrap(), 1);
+        // A change elsewhere keeps the connection.
+        apply(&state).unwrap();
+        far.write_all(b"2").unwrap();
+        assert_eq!(near.read(&mut buf).unwrap(), 1);
+        state.grants.pop();
+        apply(&state).unwrap();
+        near.write_all(b"3").unwrap();
+        far.write_all(b"4").unwrap();
+        assert!(far.read(&mut buf).is_err(), "{alias}: sent after the grant was removed");
+        assert!(near.read(&mut buf).is_err(), "{alias}: answered after the grant was removed");
+    }
+    // Without any grant, too.
+    client.send_to(b"open", "10.1.9.7:99").unwrap();
+    server.recv_from(&mut buf).unwrap();
+    state.grants.clear();
+    apply(&state).unwrap();
+    client.send_to(b"more", "10.1.9.7:99").unwrap();
+    server.send_to(b"push", peer).unwrap();
+    assert!(server.recv_from(&mut buf).is_err() && client.recv_from(&mut buf).is_err(), "a flow outlived its grant");
+    t.check("atld1", "10.1.9.7:7", "").await;
+    t.check("atlp1", "169.254.1.4:7", "").await;
+    state.grants = granted;
+    apply(&state).unwrap();
+    t.check("atld1", "10.1.9.7:7", "atlp1").await;
 }
 
 #[tokio::test]

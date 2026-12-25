@@ -355,6 +355,7 @@ impl State {
                 .map(|(&id, d)| atellar_nft::Zone { zone: d.zone, vrf: vrf_name(id), egress: self.egress(id) })
                 .collect(),
             services,
+            grants: Vec::new(),
             default_zone,
             policy,
             backbone,

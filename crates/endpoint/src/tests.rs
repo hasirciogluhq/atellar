@@ -89,7 +89,7 @@ async fn domain() {
     }
     for family in FAMILIES {
         let mark = [RuleAttribute::FwMark(3), RuleAttribute::FwMask(0xffff)];
-        assert!(has_rule(&node, family, 1003, 1001, &mark).await, "{family:?} mark rule");
+        assert!(has_rule(&node, family, 1003, 999, &mark).await, "{family:?} mark rule");
         assert!(has_rule(&node, family, TABLE_LOCAL, 1002, &[]).await, "{family:?} local rule at 1002");
         assert!(!has_rule(&node, family, TABLE_LOCAL, 0, &[]).await, "{family:?} local rule at 0");
     }
@@ -138,7 +138,7 @@ async fn domain() {
     assert!(e.host.link("atl-tx7").await.unwrap().is_none(), "atl-tx7 left");
     assert_eq!(table_routes(&node, 1004).await, Vec::<String>::new());
     for family in FAMILIES {
-        assert!(!has_rule(&node, family, 1004, 1001, &[]).await, "{family:?} rule left");
+        assert!(!has_rule(&node, family, 1004, 999, &[]).await, "{family:?} rule left");
     }
 }
 

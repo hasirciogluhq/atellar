@@ -19,6 +19,11 @@
 //! replies get it back as skb mark, which selects the domain's table through
 //! the fwmark rule of the endpoint crate.
 //!
+//! Grants (AccessGrant) are the only way from one domain into another. Their
+//! connections use directional zones, too: the Default domain on the original
+//! direction, zone 0 on the reply, where SNAT to the grant address keeps equal
+//! targets of two domains apart. See `ruleset::grants`.
+//!
 //! NetworkPolicy is enforced in the forward hook for new connections of the
 //! Default domain that come from a local container; decapsulated packets were
 //! checked at their source node. Traffic to the node (DNS) and from it
@@ -33,7 +38,7 @@ mod table;
 #[cfg(test)]
 mod tests;
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use anyhow::Result;
 use atellar_api::v1;
@@ -61,11 +66,28 @@ pub struct Service {
     pub backends: Vec<SocketAddr>,
 }
 
+impl Service {
+    fn is_ipv6(&self) -> bool {
+        self.addr.ip().to_canonical().is_ipv6()
+    }
+}
+
+/// Lets addresses of the Default domain reach a Service of another domain on
+/// this node.
+#[derive(Clone, Debug)]
+pub struct Grant {
+    /// `addr` belongs to the Default domain, `zone` and `backends` to the target
+    /// domain. An address leads to one domain only.
+    pub service: Service,
+    pub sources: Vec<IpAddr>,
+}
+
 /// The whole content of the table.
 #[derive(Clone, Debug, Default)]
 pub struct State<'a> {
     pub zones: Vec<Zone>,
     pub services: Vec<Service>,
+    pub grants: Vec<Grant>,
     /// Zone of the Default domain; `None` when it is not on this node.
     pub default_zone: Option<u16>,
     /// NetworkPolicy of the Default domain; `None` allows everything.

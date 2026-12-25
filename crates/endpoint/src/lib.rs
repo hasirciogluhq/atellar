@@ -69,10 +69,11 @@ const TABLE_BASE: u32 = 1000;
 const TABLE_MAIN: u32 = libc::RT_TABLE_MAIN as u32;
 const TABLE_LOCAL: u32 = libc::RT_TABLE_LOCAL as u32;
 /// The kernel adds the l3mdev rule at 1000 with the first VRF. The zone fwmark
-/// rules (replies of internet egress) follow it, then the local table, moved
-/// from 0 so that host addresses never capture traffic of a domain whose
-/// addresses overlap them.
-const MARK_RULE_PRIORITY: u32 = 1001;
+/// rules come before it: a granted connection continues in the domain of its
+/// mark, not in that of its interface (replies of internet egress have no
+/// domain interface at all). The local table follows, moved from 0 so that host
+/// addresses never capture traffic of a domain whose addresses overlap them.
+const MARK_RULE_PRIORITY: u32 = 999;
 const LOCAL_RULE_PRIORITY: u32 = 1002;
 /// The lowest route priority.
 const UNREACHABLE_METRIC: u32 = 4278198272;

@@ -138,6 +138,8 @@ fn concat(types: &[Type]) -> (c_int, c_int) {
 pub enum Field {
     /// meta mark & 0xffff
     Zone,
+    /// ct mark
+    CtMark,
     Src,
     Dst,
     /// meta l4proto
@@ -149,7 +151,7 @@ pub enum Field {
 impl Field {
     fn data_type(self, v6: bool) -> Type {
         match self {
-            Self::Zone => MARK,
+            Self::Zone | Self::CtMark => MARK,
             Self::Src | Self::Dst if v6 => ADDR6,
             Self::Src | Self::Dst => ADDR4,
             Self::Proto => PROTO,
@@ -504,11 +506,32 @@ impl Rule {
             let src = if v6 { 8 } else { 12 };
             match f {
                 Field::Zone => rule.meta(libc::NFT_META_MARK, dreg).and(dreg, 0xffff),
+                Field::CtMark => rule.ct(libc::NFT_CT_MARK, dreg),
                 Field::Src => rule.payload(libc::NFT_PAYLOAD_NETWORK_HEADER, src, len, dreg),
                 Field::Dst => rule.payload(libc::NFT_PAYLOAD_NETWORK_HEADER, src + len, len, dreg),
                 Field::Proto => rule.meta(libc::NFT_META_L4PROTO, dreg),
                 Field::Port => rule.payload(libc::NFT_PAYLOAD_TRANSPORT_HEADER, 2, len, dreg),
             }
+        })
+    }
+
+    /// Loads src . dst . l4proto . dport of the first packet of the connection
+    /// from `reg(0)`, whatever the direction of this one.
+    pub fn load_original(self, v6: bool) -> Self {
+        let (src, dst, words) = if v6 {
+            (libc::NFT_CT_SRC_IP6, libc::NFT_CT_DST_IP6, 4)
+        } else {
+            (libc::NFT_CT_SRC_IP, libc::NFT_CT_DST_IP, 1)
+        };
+        self.ct_original(src, reg(0))
+            .ct_original(dst, reg(words))
+            .ct(libc::NFT_CT_PROTOCOL, reg(2 * words))
+            .ct_original(libc::NFT_CT_PROTO_DST, reg(2 * words + 1))
+    }
+
+    fn ct_original(self, key: c_int, dreg: c_int) -> Self {
+        self.expr("ct", |a| {
+            a.int(NFTA_CT_KEY, key).int(NFTA_CT_DREG, dreg).bytes(NFTA_CT_DIRECTION, &[IP_CT_DIR_ORIGINAL]);
         })
     }
 
