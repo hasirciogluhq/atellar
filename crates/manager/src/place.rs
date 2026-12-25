@@ -1,6 +1,6 @@
 //! Gives pending containers a node and addresses.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -8,11 +8,12 @@ use std::time::SystemTime;
 use atellar_api::v1::{self, ContainerPhase, NodeState};
 use atellar_auth::SYSTEM_NAMESPACE;
 use atellar_ipam::{Allocator, Error};
-use atellar_scheduler::{Node, Request, pick};
+use atellar_scheduler::{NoNode, Node, Request, Taken, pick};
 use ipnet::IpNet;
 
 use crate::cluster::{addresses, aliases};
 use crate::controller::finished;
+use crate::paths::{INGRESS_LABEL, labeled};
 use crate::view::Hub;
 
 /// Whether a container still has no node or not all its addresses.
@@ -20,73 +21,178 @@ pub fn pending(c: &v1::Container) -> bool {
     c.status.node.is_empty() || (!c.spec.host_network && c.status.ipv4.is_empty())
 }
 
-/// Namespace and name of a container.
-fn id(c: &v1::Container) -> String {
-    format!("{}/{}", c.meta.namespace, c.meta.name)
+/// The nodes of the cluster with what is free on them.
+pub struct Nodes<'a> {
+    hub: &'a Hub<'a>,
+    /// The first `schedulable` ones take new containers.
+    nodes: Vec<Node<'a>>,
+    schedulable: usize,
+    index: HashMap<&'a str, usize>,
+    /// Containers per node, by namespace and owner.
+    siblings: HashMap<(String, String), HashMap<String, usize>>,
 }
 
-/// Picks nodes for the containers of `pending` without one, spreading those of
-/// one owner. `containers` are all others.
-pub fn schedule<'a>(
-    hub: &Hub<'_>,
-    nodes: &'a [Arc<v1::Node>],
-    containers: &'a [Arc<v1::Container>],
-    pending: &mut [v1::Container],
-) {
-    let schedulable = nodes.iter().filter(|n| n.status.state == NodeState::Ready && !n.unschedulable);
-    let mut nodes: Vec<Node<'_>> = schedulable
-        .map(|n| Node {
+impl<'a> Nodes<'a> {
+    pub fn new<'c>(
+        hub: &'a Hub<'a>,
+        nodes: &'a [Arc<v1::Node>],
+        containers: impl IntoIterator<Item = &'c v1::Container>,
+    ) -> Self {
+        let (mut ordered, others): (Vec<_>, Vec<_>) =
+            nodes.iter().partition(|n| n.status.state == NodeState::Ready && !n.unschedulable);
+        let schedulable = ordered.len();
+        ordered.extend(others);
+        let node = |n: &'a Arc<v1::Node>| Node {
             name: &n.meta.name,
             labels: &n.meta.labels,
             free_cpu_millis: n.status.capacity.cpu_millis,
             free_memory_bytes: n.status.capacity.memory_bytes,
             runtime_classes: &n.status.runtime_classes,
-        })
-        .collect();
-    let index: HashMap<&str, usize> = nodes.iter().enumerate().map(|(i, n)| (n.name, i)).collect();
-    // By namespace and owner, then node.
-    let mut siblings: HashMap<(String, String), HashMap<String, usize>> = HashMap::new();
-    let occupy = |nodes: &mut [Node<'_>], siblings: &mut HashMap<_, HashMap<_, _>>, c: &v1::Container| {
+            public: n.has_public_label(),
+            public_address: !n.status.public_ip.is_empty(),
+            taken: if labeled(n, INGRESS_LABEL) { ingress_ports(hub) } else { Vec::new() },
+        };
+        let nodes: Vec<_> = ordered.into_iter().map(node).collect();
+        let index = nodes.iter().enumerate().map(|(i, n)| (n.name, i)).collect();
+        let mut nodes = Self { hub, nodes, schedulable, index, siblings: HashMap::new() };
+        containers.into_iter().for_each(|c| nodes.occupy(c));
+        nodes
+    }
+
+    /// Counts a container on its node.
+    fn occupy(&mut self, c: &v1::Container) {
+        if c.status.node.is_empty() {
+            return;
+        }
         if !c.owner.is_empty() {
             let owner = (c.meta.namespace.clone(), c.owner.clone());
-            *siblings.entry(owner).or_default().entry(c.status.node.clone()).or_default() += 1;
+            *self.siblings.entry(owner).or_default().entry(c.status.node.clone()).or_default() += 1;
         }
-        if let Some(i) = index.get(c.status.node.as_str()).filter(|_| !finished(c)) {
-            nodes[*i].free_cpu_millis -= c.spec.resources.cpu_request_millis;
-            nodes[*i].free_memory_bytes -= c.spec.resources.memory_request_bytes;
+        if let Some(i) = self.index.get(c.status.node.as_str()).filter(|_| !finished(c)) {
+            let (node, spec) = (&mut self.nodes[*i], &c.spec);
+            node.free_cpu_millis -= spec.resources.cpu_request_millis;
+            node.free_memory_bytes -= spec.resources.memory_request_bytes;
+            node.taken.extend(spec.public_ports.iter().map(|port| Taken { port: port.clone(), by: id(c) }));
         }
-    };
-    let placed = containers.iter().map(|c| &**c).chain(pending.iter());
-    for c in placed.filter(|c| !c.status.node.is_empty()) {
-        occupy(&mut nodes, &mut siblings, c);
     }
-    let alone = HashMap::new();
-    for c in pending.iter_mut().filter(|c| c.status.node.is_empty()) {
-        let Some(ns) = hub.namespaces.get(c.meta.namespace.as_str()) else { continue };
-        let picked = pick(
-            &nodes,
-            &Request {
-                cpu_millis: c.spec.resources.cpu_request_millis,
-                memory_bytes: c.spec.resources.memory_request_bytes,
-                node_selector: &c.placement.node_selector,
-                runtime_class: ns.runtime_class,
-                siblings: siblings.get(&(c.meta.namespace.clone(), c.owner.clone())).unwrap_or(&alone),
-            },
-        );
-        let status = c.status.get_or_insert_default();
+
+    /// The index of the best of `nodes` for a container; `None` while its
+    /// namespace is not known.
+    fn pick(&self, nodes: &[Node<'_>], c: &v1::Container) -> Option<Result<usize, NoNode>> {
+        let ns = self.hub.namespaces.get(c.meta.namespace.as_str())?;
+        let alone = HashMap::new();
+        let request = Request {
+            cpu_millis: c.spec.resources.cpu_request_millis,
+            memory_bytes: c.spec.resources.memory_request_bytes,
+            node_selector: &c.placement.node_selector,
+            runtime_class: ns.runtime_class,
+            siblings: self.siblings.get(&(c.meta.namespace.clone(), c.owner.clone())).unwrap_or(&alone),
+            public_ports: &c.spec.public_ports,
+        };
+        Some(pick(nodes, &request))
+    }
+
+    /// Whether a container without a node would get one if `old` were gone, and
+    /// only then.
+    pub fn blocked_by(&self, c: &v1::Container, old: &v1::Container) -> bool {
+        let nodes = &self.nodes[..self.schedulable];
+        let Some(node) = nodes.iter().find(|n| n.name == old.status.node) else { return false };
+        let mut node = node.clone();
+        node.free_cpu_millis += old.spec.resources.cpu_request_millis;
+        node.free_memory_bytes += old.spec.resources.memory_request_bytes;
+        node.taken.retain(|t| t.by != id(old));
+        matches!(self.pick(nodes, c), Some(Err(NoNode::Taken { .. }))) && matches!(self.pick(&[node], c), Some(Ok(_)))
+    }
+}
+
+/// Namespace and name of a container.
+pub fn id(c: &v1::Container) -> String {
+    format!("{}/{}", c.meta.namespace, c.meta.name)
+}
+
+/// The public ports of the built-in ingress.
+fn ingress_ports(hub: &Hub<'_>) -> Vec<Taken> {
+    let taken = |port, by| {
+        let port = v1::PublicPort { port, protocol: v1::Protocol::Tcp.into(), ..Default::default() };
+        Taken { port, by }
+    };
+    let http = [80, 443].map(|port| taken(port, "the built-in ingress".to_owned()));
+    let tcp = hub.ingresses.iter().filter(|i| i.is_built_in() && i.protocol == v1::IngressProtocol::Tcp);
+    let tcp = tcp.flat_map(|i| {
+        let by = format!("ingress {}/{}", i.meta.namespace, i.meta.name);
+        i.all_rules().iter().map(|r| taken(r.port, by.clone())).collect::<Vec<_>>()
+    });
+    http.into_iter().chain(tcp).collect()
+}
+
+/// Who has a port, without the names in other namespaces.
+fn visible(by: &str, c: &v1::Container) -> String {
+    match by.split_once('/') {
+        Some((owner, _)) if owner.rsplit(' ').next() != Some(&c.meta.namespace) => "another namespace".to_owned(),
+        _ => by.to_owned(),
+    }
+}
+
+/// Why the namespace of a container keeps it from its public ports.
+fn refused(hub: &Hub<'_>, c: &v1::Container) -> Option<String> {
+    let ns = hub.namespaces.get(c.meta.namespace.as_str())?;
+    let port = c.spec.public_ports.iter().find(|p| !ns.may_open(p))?;
+    Some(format!("namespace {} may not open public port {port}", c.meta.namespace))
+}
+
+/// Where the public ports of a container are reached.
+pub fn public_addresses(hub: &Hub<'_>, nodes: &[Arc<v1::Node>], c: &v1::Container) -> Vec<String> {
+    if c.spec.public_ports.is_empty() || refused(hub, c).is_some() {
+        return Vec::new();
+    }
+    let node = nodes.iter().find(|n| n.meta.name == c.status.node);
+    node.map(|n| n.public_addresses()).unwrap_or_default()
+}
+
+/// Picks nodes for the containers of `pending` without one, spreading those of
+/// one owner. `containers` are all others. Returns the names of those that
+/// must not get addresses yet: their namespace may not open their public ports,
+/// or the node their DaemonSet chose has none free.
+pub fn schedule(
+    hub: &Hub<'_>,
+    nodes: &[Arc<v1::Node>],
+    containers: &[Arc<v1::Container>],
+    pending: &mut [v1::Container],
+) -> HashSet<String> {
+    let mut nodes = Nodes::new(hub, nodes, containers.iter().map(|c| &**c));
+    let mut waiting = HashSet::new();
+    for c in pending.iter_mut() {
+        let node = nodes.index.get(c.status.node.as_str()).map(|i| &nodes.nodes[*i]);
+        let taken = node.and_then(|n| n.conflict(&c.spec.public_ports));
+        let taken = taken.map(|t| format!("public port {} is taken by {}", t.port, visible(&t.by, c)));
+        if let Some(message) = refused(hub, c).or(taken) {
+            waiting.insert(id(c));
+            c.status.get_or_insert_default().message = message;
+        } else {
+            nodes.occupy(c);
+        }
+    }
+    for c in pending.iter_mut().filter(|c| c.status.node.is_empty() && !waiting.contains(&id(c))) {
+        let Some(picked) = nodes.pick(&nodes.nodes[..nodes.schedulable], c) else { continue };
         match picked {
             Ok(i) => {
-                status.node = nodes[i].name.to_owned();
+                let status = c.status.get_or_insert_default();
+                status.node = nodes.nodes[i].name.to_owned();
                 status.phase = ContainerPhase::Creating.into();
                 status.message.clear();
-                occupy(&mut nodes, &mut siblings, c);
+                nodes.occupy(c);
             }
-            Err(e) => {
+            Err(mut e) => {
+                if let NoNode::Taken { by, .. } = &mut e {
+                    *by = visible(by, c);
+                }
+                let status = c.status.get_or_insert_default();
                 status.phase = ContainerPhase::Pending.into();
                 status.message = e.to_string();
             }
         }
     }
+    waiting
 }
 
 /// The address pools of one pass, made on demand from the cluster's blocks, the
@@ -326,6 +432,87 @@ mod tests {
                 assert!(c.status.phase == want.0 && c.status.message == want.1, "{name}: {c:?}");
             }
         }
+    }
+
+    #[test]
+    fn public_ports() {
+        let port = |s: &str| {
+            let (port, protocol) = s.split_once('/').unwrap();
+            let protocol = if protocol == "tcp" { v1::Protocol::Tcp } else { v1::Protocol::Udp };
+            v1::PublicPort { port: port.parse().unwrap(), protocol: protocol.into(), ..Default::default() }
+        };
+        let mut resources: Vec<_> = namespaces().iter().map(|r| v1::Resource::clone(r)).collect();
+        for r in &mut resources {
+            if let Some(v1::__buffa::oneof::resource::Kind::Namespace(ns)) = &mut r.kind {
+                ns.public_ports = vec![v1::PublicPort { end_port: 9000, ..port("1/tcp") }];
+            }
+        }
+        let resources: Vec<_> = resources.into_iter().map(Arc::new).collect();
+        let hub = Hub::new(&resources);
+        let node = |name: &str, public_ip: &str, labels: &[&str]| {
+            let labels = labels.iter().map(|l| ((*l).to_owned(), "true".to_owned())).collect();
+            let status =
+                v1::NodeStatus { state: NodeState::Ready.into(), public_ip: public_ip.into(), ..Default::default() };
+            Arc::new(v1::Node {
+                meta: v1::Meta { name: name.into(), labels, ..Default::default() }.into(),
+                status: status.into(),
+                ..Default::default()
+            })
+        };
+        let public = v1::Node::PUBLIC_LABEL;
+        let nodes = [
+            node("a", "192.0.2.1", &[public]),
+            node("b", "192.0.2.2", &[public, INGRESS_LABEL]),
+            node("natted", "", &[public]),
+            node("private", "192.0.2.4", &[]),
+        ];
+        let open = |namespace: &str, name: &str, node: &str, ports: &[&str]| {
+            let mut c = container(namespace, name, node);
+            c.spec.get_or_insert_default().public_ports = ports.iter().map(|p| port(p)).collect();
+            c
+        };
+        let used = [open("other", "x", "a", &["80/tcp", "81/tcp"]), open("web", "old", "a", &["82/tcp"])];
+        let used = used.map(Arc::new);
+        for (name, c, node, message) in [
+            ("free", open("web", "c", "", &["8080/tcp"]), "b", ""),
+            (
+                "taken on both",
+                open("web", "c", "", &["80/tcp"]),
+                "",
+                "public port 80/tcp is taken by another namespace on a, and no other public node is free",
+            ),
+            ("no permission", open("web", "c", "", &["80/udp"]), "", "namespace web may not open public port 80/udp"),
+            ("DaemonSet", open("web", "c", "a", &["82/tcp"]), "a", "public port 82/tcp is taken by web/old"),
+            ("ingress", open("web", "c", "b", &["80/tcp"]), "b", "public port 80/tcp is taken by the built-in ingress"),
+        ] {
+            let mut pending = [c];
+            let waiting = schedule(&hub, &nodes, &used, &mut pending);
+            let [c] = pending;
+            assert_eq!((c.status.node.as_str(), c.status.message.as_str()), (node, message), "{name}");
+            assert_eq!(waiting.contains("web/c"), !message.is_empty() && !message.contains(" on "), "{name}");
+        }
+
+        // Only the container that has the port blocks another one.
+        let occupied = Nodes::new(&hub, &nodes, used.iter().map(|c| &**c));
+        for (want, wanted, old) in [(true, "82/tcp", 1), (false, "80/tcp", 1), (false, "8080/tcp", 1)] {
+            let mut new = open("web", "new", "", &[wanted, "443/tcp"]);
+            new.owner = "deployment/api".into();
+            assert_eq!(occupied.blocked_by(&new, &used[old]), want, "{wanted}");
+        }
+        for (by, want) in [
+            ("web/x", "web/x"),
+            ("ingress web/x", "ingress web/x"),
+            ("my-web/x", "another namespace"),
+            ("the built-in ingress", "the built-in ingress"),
+        ] {
+            assert_eq!(visible(by, &used[1]), want);
+        }
+        let addresses = |c: &v1::Container| public_addresses(&hub, &nodes, c);
+        assert_eq!(addresses(&used[1]), ["192.0.2.1"]);
+        assert!(
+            addresses(&open("web", "c", "a", &["80/udp"])).is_empty()
+                && addresses(&open("web", "c", "a", &[])).is_empty()
+        );
     }
 
     #[tokio::test]

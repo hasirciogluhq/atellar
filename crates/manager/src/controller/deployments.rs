@@ -1,14 +1,17 @@
 use atellar_api::v1;
 
-use super::{Changes, from_template, owner, sort_victims};
+use super::{Changes, from_template, owner, public_addresses, sort_victims};
 
 /// Keeps `replicas` containers of the current revision and replaces old ones as
 /// a rolling update: at most `replicas + max_surge` containers exist and at
-/// least `replicas - max_unavailable` stay ready.
+/// least `replicas - max_unavailable` stay ready. `blocked_by` says whether a
+/// container without a node waits for the public ports of an old one: then the
+/// old one goes first, one at a time.
 pub fn deployment<'a>(
     d: &v1::Deployment,
     revision: &str,
     owned: &[&'a v1::Container],
+    blocked_by: impl Fn(&v1::Container, &v1::Container) -> bool,
 ) -> (Changes<'a>, v1::DeploymentStatus) {
     let replicas = d.replicas.max(0) as usize;
     let unavailable = d.max_unavailable.max(0) as usize;
@@ -31,19 +34,26 @@ pub fn deployment<'a>(
     // Old containers go when they are not ready anyway, or when enough others
     // stay ready.
     let mut spare = (ready + unavailable).saturating_sub(replicas);
+    let mut kept = Vec::new();
     for c in old {
         if c.status.ready {
             if spare == 0 {
-                break;
+                kept.push(c);
+                continue;
             }
             spare -= 1;
         }
         changes.delete.push(c);
     }
+    if unavailable == 0 && ready >= replicas && changes.delete.is_empty() {
+        let mut waiting = current.iter().filter(|c| c.status.node.is_empty());
+        changes.delete.extend(waiting.find_map(|new| kept.iter().find(|old| blocked_by(new, old))));
+    }
     let status = v1::DeploymentStatus {
         replicas: owned.len() as i32,
         ready_replicas: ready as i32,
         updated_replicas: current.len() as i32,
+        public_addresses: public_addresses(owned),
         ..Default::default()
     };
     (changes, status)
@@ -102,7 +112,7 @@ mod tests {
             ("unready old goes at once", web(2, 1, 0), vec![c("x", "a", false), c("y", "a", true)], 1, &["x"]),
         ] {
             let owned: Vec<_> = owned.iter().collect();
-            let (changes, status) = deployment(&d, "b", &owned);
+            let (changes, status) = deployment(&d, "b", &owned, |_, _| false);
             assert_eq!(
                 (changes.create.len(), names(&changes.delete).as_slice()),
                 (create, delete.iter().map(|s| s.to_string()).collect::<Vec<_>>().as_slice()),
@@ -113,6 +123,46 @@ mod tests {
                 assert_eq!(got, ("b", "deployment/web", "ns", "img:b"), "{name}");
             }
             assert_eq!(status.replicas as usize, owned.len(), "{name}");
+        }
+    }
+
+    /// With fixed public ports and no free node the old container goes first,
+    /// but never a second one before the first replacement is ready.
+    #[test]
+    fn public_ports_replace_old_before_new() {
+        let placed = |name, revision, ready, node: &str| {
+            let mut c = container(name, revision, ready, RUNNING);
+            let status = c.status.get_or_insert_default();
+            node.clone_into(&mut status.node);
+            status.public_addresses = if node.is_empty() { vec![] } else { vec![format!("192.0.2.{node}")] };
+            c
+        };
+        let (x, y) = (placed("x", "a", true, "1"), placed("y", "a", true, "2"));
+        let waiting = placed("n", "b", false, "");
+        for (name, d, owned, blocked, delete) in [
+            ("one node", web(1, 1, 0), vec![x.clone(), waiting.clone()], true, &["x"][..]),
+            ("waits for something else", web(1, 1, 0), vec![x.clone(), waiting.clone()], false, &[]),
+            ("one of two", web(2, 1, 0), vec![x.clone(), y.clone(), waiting.clone()], true, &["y"]),
+            (
+                "the replacement is not ready yet",
+                web(2, 1, 0),
+                vec![x.clone(), placed("n1", "b", false, "2"), waiting.clone()],
+                true,
+                &[],
+            ),
+            (
+                "the replacement is ready",
+                web(2, 1, 0),
+                vec![x.clone(), placed("n1", "b", true, "2"), waiting.clone()],
+                true,
+                &["x"],
+            ),
+        ] {
+            let owned: Vec<_> = owned.iter().collect();
+            let (changes, status) = deployment(&d, "b", &owned, |_, _| blocked);
+            assert_eq!(names(&changes.delete), delete, "{name}");
+            let addresses = if owned.len() == 3 { &["192.0.2.1", "192.0.2.2"][..] } else { &["192.0.2.1"] };
+            assert_eq!(status.public_addresses, addresses, "{name}");
         }
     }
 }

@@ -4,9 +4,10 @@ use std::sync::Arc;
 use atellar_api::v1::{self, NodeState};
 use atellar_store::matches;
 
-use super::{Changes, from_template, owner, sort_victims};
+use super::{Changes, from_template, owner, public_addresses, sort_victims};
 
-/// Keeps one container on every node matching the node selector. Containers on
+/// Keeps one container on every node matching the node selector, with public
+/// ports only on those that others can reach at them. Containers on
 /// lost nodes are kept (they never move) and outdated containers are replaced
 /// one node at a time.
 pub fn daemon_set<'a>(
@@ -19,9 +20,12 @@ pub fn daemon_set<'a>(
         by_node.entry(&c.status.node).or_default().push(c);
     }
     let mut changes = Changes::default();
-    let mut status = v1::DaemonSetStatus::default();
+    let mut status = v1::DaemonSetStatus { public_addresses: public_addresses(owned), ..Default::default() };
+    let private = ds.template.spec.public_ports.is_empty();
+    let selected =
+        |n: &&Arc<v1::Node>| matches(&ds.placement.node_selector, &n.meta.labels) && (private || n.is_public());
     let mut outdated = Vec::new();
-    for n in nodes.iter().filter(|n| matches(&ds.placement.node_selector, &n.meta.labels)) {
+    for n in nodes.iter().filter(selected) {
         let mut containers = by_node.remove(n.meta.name.as_str()).unwrap_or_default();
         if n.status.state == NodeState::Lost {
             continue;
@@ -144,6 +148,28 @@ mod tests {
             );
             assert_eq!(status.desired, desired, "{name}");
             assert!(changes.create.iter().all(|c| !super::super::movable(c)), "{name}");
+        }
+    }
+
+    #[test]
+    fn public_ports_need_a_public_node() {
+        let node = |name: &str, label: &str, public_ip: &str| {
+            let labels = [(v1::Node::PUBLIC_LABEL.to_owned(), label.to_owned())].into_iter().collect();
+            Arc::new(v1::Node {
+                meta: v1::Meta { name: name.into(), labels, ..Default::default() }.into(),
+                status: v1::NodeStatus { public_ip: public_ip.into(), ..Default::default() }.into(),
+                ..Default::default()
+            })
+        };
+        let nodes = [node("a", "true", "192.0.2.1"), node("b", "false", "192.0.2.2"), node("natted", "true", "")];
+        for (ports, want) in [(0, &["a", "b", "natted"][..]), (1, &["a"])] {
+            let port = v1::PublicPort { port: 80, ..Default::default() };
+            let spec = v1::ContainerSpec { public_ports: vec![port; ports], ..Default::default() };
+            let template = v1::Template { spec: spec.into(), ..Default::default() };
+            let (changes, status) =
+                daemon_set(&v1::DaemonSet { template: template.into(), ..Default::default() }, &nodes, &[]);
+            let on: Vec<_> = changes.create.iter().map(|c| c.status.node.as_str()).collect();
+            assert_eq!((on.as_slice(), status.desired as usize), (want, want.len()));
         }
     }
 }

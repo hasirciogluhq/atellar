@@ -11,6 +11,7 @@ mod jobs;
 mod nodes;
 
 use std::cmp::Reverse;
+use std::collections::BTreeSet;
 
 use atellar_api::v1::{self, ContainerPhase};
 
@@ -53,6 +54,13 @@ fn from_template(namespace: &str, owner: String, t: &v1::Template, p: &v1::Place
         owner,
         ..Default::default()
     }
+}
+
+/// Where the public ports of running containers are reached.
+fn public_addresses(containers: &[&v1::Container]) -> Vec<String> {
+    let running = containers.iter().filter(|c| c.status.phase == ContainerPhase::Running);
+    let addresses: BTreeSet<_> = running.flat_map(|c| &c.status.public_addresses).cloned().collect();
+    addresses.into_iter().collect()
 }
 
 /// Orders containers for deletion: not ready first, then by descending name.

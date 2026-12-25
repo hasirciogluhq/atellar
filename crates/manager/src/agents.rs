@@ -290,6 +290,7 @@ impl Manager {
                 cluster: old.status.cluster.clone(),
                 node: old.status.node.clone(),
                 ipv4: old.status.ipv4.clone(),
+                public_addresses: old.status.public_addresses.clone(),
                 ipv6: old.status.ipv6.clone(),
                 alias_ipv4: old.status.alias_ipv4.clone(),
                 alias_ipv6: old.status.alias_ipv6.clone(),

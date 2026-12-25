@@ -25,7 +25,7 @@ use crate::grants::Granted;
 use crate::hub::allocate_block;
 use crate::manager::Manager;
 use crate::paths::plan_input;
-use crate::place::{Pools, pending, schedule};
+use crate::place::{Pools, id, pending, public_addresses, schedule};
 use crate::view::{Hub, View, named};
 
 /// Passes also run without changes: CronJobs and hole punching depend on time.
@@ -364,15 +364,16 @@ async fn place(
 ) -> Result<()> {
     let (waiting, placed): (Vec<_>, Vec<_>) = containers.iter().cloned().partition(|c| pending(c));
     let mut next: Vec<_> = waiting.iter().map(|c| v1::Container::clone(c)).chain(created).collect();
-    schedule(hub, nodes, &placed, &mut next);
+    let blocked = schedule(hub, nodes, &placed, &mut next);
+    let free = |c: &v1::Container| !blocked.contains(&id(c));
     let exposed = Granted::new(hub);
     let mut without_alias: Vec<_> =
         placed.iter().filter(|c| exposed.needs_alias(c)).map(|c| v1::Container::clone(c)).collect();
-    if !without_alias.is_empty() || next.iter().any(|c| !c.status.node.is_empty() && pending(c)) {
+    if !without_alias.is_empty() || next.iter().any(|c| !c.status.node.is_empty() && pending(c) && free(c)) {
         let cooling = manager.cluster.cooling().await?;
         let mut pools = Pools::new(&manager.name, hub, granted, &placed, cooling);
         let grow = |namespace, family| allocate_block(manager, namespace, family);
-        for c in &mut next {
+        for c in next.iter_mut().filter(|c| free(c)) {
             pools.assign(c, now, grow).await;
         }
         for c in without_alias.iter_mut().chain(next.iter_mut().filter(|c| exposed.needs_alias(c))) {
@@ -387,6 +388,20 @@ async fn place(
             !c.status.alias_ipv4.is_empty()
         };
         manager.cluster.mutate(&c.meta.namespace, &c.meta.name, set).await?;
+    }
+    for c in &mut next {
+        let addresses = public_addresses(hub, nodes, c);
+        c.status.get_or_insert_default().public_addresses = addresses;
+    }
+    for c in &placed {
+        let addresses = public_addresses(hub, nodes, c);
+        if c.status.public_addresses != addresses {
+            let set = |c: &mut v1::Container| {
+                c.status.get_or_insert_default().public_addresses.clone_from(&addresses);
+                true
+            };
+            manager.cluster.mutate(&c.meta.namespace, &c.meta.name, set).await?;
+        }
     }
     // What changed or was taken meanwhile is left to the next pass.
     let writes = next.into_iter().enumerate().map(|(i, c)| {

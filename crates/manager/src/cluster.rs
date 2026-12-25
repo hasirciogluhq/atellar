@@ -107,7 +107,7 @@ fn change(old: Option<&AnyObject>, new: &AnyObject) -> Change {
         (Some(AnyObject::Containers(old)), AnyObject::Containers(new)) => {
             let seen_by_others = |s: &v1::ContainerStatus| {
                 let addresses = [&s.node, &s.ipv4, &s.ipv6, &s.alias_ipv4, &s.alias_ipv6].map(String::clone);
-                (addresses, s.ready)
+                (addresses, s.ready, s.public_addresses.clone())
             };
             if seen_by_others(&old.status) == seen_by_others(&new.status)
                 && old.spec == new.spec

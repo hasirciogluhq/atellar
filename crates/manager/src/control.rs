@@ -13,6 +13,7 @@ use atellar_stream::{Items, object_key};
 
 use crate::controller::{cron_job, daemon_set, deployment, job, owner, split_owner};
 use crate::feeds::identity;
+use crate::place::Nodes;
 use crate::view::{Hub, named};
 
 const NAME_CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
@@ -112,6 +113,11 @@ pub fn control<'a>(
         };
         match standalone.remove(&named(&want.meta)) {
             None => wanted.create.push(new),
+            // Other public ports may need another node.
+            Some(old) if old.spec.public_ports != new.spec.public_ports => {
+                wanted.delete.push(old);
+                wanted.create.push(new);
+            }
             Some(old) => {
                 let new = v1::Container {
                     meta: v1::Meta { labels: new.meta.labels.clone(), ..v1::Meta::clone(&old.meta) }.into(),
@@ -124,12 +130,14 @@ pub fn control<'a>(
             }
         }
     }
+    let occupied = Nodes::new(hub, nodes, containers.iter().map(|c| &**c));
     let mut named_after_owner = Vec::new();
     for d in &hub.deployments {
         // Until the Hub recorded a revision, the containers stay as they are.
         let owned = take("deployment", &d.meta);
         let Some(recorded) = d.history.last() else { continue };
-        let (changes, status) = deployment(d, &revision(&recorded.hash, d, hub, key), &owned);
+        let (changes, status) =
+            deployment(d, &revision(&recorded.hash, d, hub, key), &owned, |new, old| occupied.blocked_by(new, old));
         named_after_owner.extend(changes.create);
         wanted.delete.extend(changes.delete);
         put_status(&mut wanted.statuses, "deployments", &d.meta, |meta| v1::Deployment {

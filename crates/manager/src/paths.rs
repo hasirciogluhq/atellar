@@ -14,7 +14,7 @@ use crate::view::View;
 
 // Node labels with a meaning.
 const RELAY_LABEL: &str = "atellar.io/relay";
-const INGRESS_LABEL: &str = "atellar.io/ingress";
+pub const INGRESS_LABEL: &str = "atellar.io/ingress";
 
 /// What the agents and the public probe found out about nodes.
 #[derive(Clone, Default)]
@@ -172,7 +172,7 @@ fn cross_pairs(view: &View<'_>) -> Vec<(String, String)> {
     pairs
 }
 
-fn labeled(n: &v1::Node, label: &str) -> bool {
+pub fn labeled(n: &v1::Node, label: &str) -> bool {
     n.meta.labels.get(label).is_some_and(|v| v == "true")
 }
 

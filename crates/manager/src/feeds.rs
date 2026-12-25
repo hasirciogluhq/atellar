@@ -15,6 +15,7 @@ use ipnet::IpNet;
 
 use crate::controller::{owner, split_owner};
 use crate::grants::{self, Open};
+use crate::place::pending;
 use crate::view::{Backend, View, named};
 
 /// What workloads need to dial their Manager or the Hub.
@@ -129,7 +130,8 @@ impl<'a> Feeds<'a> {
         out.insert(key("cluster_config", self.view.cluster), resource(config).into());
 
         let mut domains = HashSet::new();
-        for (c, r) in self.view.containers.iter().zip(self.containers).filter(|(c, _)| c.status.node == node) {
+        let placed = |c: &v1::Container| c.status.node == node && !pending(c);
+        for (c, r) in self.view.containers.iter().zip(self.containers).filter(|(c, _)| placed(c)) {
             let Some(ns) = hub.namespaces.get(c.meta.namespace.as_str()) else { continue };
             out.insert(object_key("namespaces", &ns.meta), ns.resource.clone());
             if !c.spec.host_network {
@@ -630,7 +632,11 @@ mod tests {
         .to_vec();
         let mount = mount::Source::Config(reference("settings").into());
         api.spec.get_or_insert_default().mounts = vec![v1::Mount { source: Some(mount), ..Default::default() }];
-        let dns = v1::Container { owner: "daemonset/dns".into(), ..container(SYSTEM_NAMESPACE, "dns-1", "n2", "") };
+        let dns = v1::Container {
+            owner: "daemonset/dns".into(),
+            spec: v1::ContainerSpec { host_network: true, ..Default::default() }.into(),
+            ..container(SYSTEM_NAMESPACE, "dns-1", "n2", "")
+        };
         let containers =
             [api, container("web", "api-2", "n2", "10.1.0.2"), container("vault", "db", "n2", "10.9.0.1"), dns]
                 .map(Arc::new);
