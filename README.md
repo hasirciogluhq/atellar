@@ -24,8 +24,8 @@ networks, public IPs and NAT. One `atellar` binary covers every role and the CLI
 - **Ingress**: HTTPS by host and path with automatic ACME (Let's Encrypt) certificates, and TCP
   ports with optional PROXY protocol, served from any ingress node in any cluster.
 - **Resilience**: a Manager restarts without losing its cluster, even on the memory store; traffic
-  and containers keep running while the Manager or Hub is down; lost nodes are fenced and their
-  containers rescheduled.
+  and containers keep running while the Manager or Hub is down; a silent node gets no traffic
+  after 3 seconds and its containers move after 60; a failed rollout returns by itself.
 - **Security**: TLS everywhere with a pinned CA, 30-day keys that Managers, nodes and the CLI renew on
   their own, roles and role bindings per namespace, an audit log, Secrets encrypted at rest.
 - **Integrations**: gRPC, Connect (JSON over HTTP) and gRPC-Web on one port, server-streaming

@@ -105,9 +105,12 @@ SOC: Hub decides *which cluster*, Manager decides *which node* and everything in
 | Down | Keeps working | Pauses |
 |------|---------------|--------|
 | Manager | All traffic, DNS (last known records), ingress, local path failover, running containers | Scheduling, new containers, route/endpoint propagation |
+| PostgreSQL | As for the role that uses it; everything reconnects by itself | Writes |
 | Hub | Everything inside each cluster, Manager restarts | New namespaces, new IP blocks, cross-cluster changes, API/WebUI, joins |
 
 Target: Manager restart + full cluster resync < 30s. The data plane has no timeout.
+
+The agent restores its node's network (nftables table, veths, routes, rules, filters, WireGuard peers) when the kernel reports that somebody else changed it, at once and then at a growing pace (1s to 30s) while the other one keeps on, and completely every 30s.
 
 ## Transport
 
@@ -170,8 +173,8 @@ Placement: workload rows carry a cluster selector (labels such as `region=eu`, `
 
 There are no pods: the unit is the container.
 
-- **Container**: one container, restarted per `restart_policy` (`always`, `on-failure`, `no`) with exponential backoff.
-- **Deployment**: desired replica count; scaling changes `replicas`, never creates loose containers. Rolling update (`maxSurge`, `maxUnavailable`), gated by readiness. Keeps the last 10 revisions; `atellar deployments rollback` rolls back. Replica names: `<deployment>-<5 random chars>`.
+- **Container**: one container, restarted per `restart_policy` (`always`, `on-failure`, `no`): at once after the first crash, then with exponential backoff (1s to 5m, forgotten after 10m without a crash). A container that waits for a Config, a Secret or an image starts when it arrives.
+- **Deployment**: desired replica count; scaling changes `replicas`, never creates loose containers. Rolling update (`maxSurge`, `maxUnavailable`), gated by readiness. Keeps the last 10 revisions; `atellar deployments rollback` rolls back. A rollout whose new containers crash three times or are not ready within the progress deadline (default 5m) stops, keeps the old containers, and returns to the last revision that worked, unless the Deployment turns that off, the current revision worked before (a changed Secret or Config broke it), or the same template failed before and was set again on purpose. Replica names: `<deployment>-<5 random chars>`.
 - **DaemonSet**: one container per node matching its cluster and node selectors. Never rescheduled elsewhere.
 - **Job**: runs to completion, `backoffLimit` retries, `parallelism`. **CronJob**: creates Jobs on a cron schedule, `concurrencyPolicy` (`Allow`, `Forbid`, `Replace`). Run by the Manager leader.
 - **Health checks** (all workload kinds): `startup`, `liveness`, `readiness` probes of type `exec`, `http`, `tcp`, with `initialDelay`, `period`, `timeout`, `failureThreshold`. The agent runs exec probes in the container and network probes from the host through the container's VRF (`SO_BINDTODEVICE` + `SO_MARK`), so overlapping IPs never matter and NetworkPolicy never blocks them. Liveness failure restarts; readiness gates Service backends and rollouts.
@@ -179,13 +182,30 @@ There are no pods: the unit is the container.
 
 ## Node failure
 
-The goal: a lost node's work moves elsewhere, and the same replica never runs twice.
+The goal: traffic leaves a silent node within seconds, a lost node's work moves elsewhere after a minute, and the same replica never runs twice, even if that means that it does not run at all for a while.
 
-1. A node without heartbeats is `NotReady` after 30s. Nothing moves yet.
-2. Before declaring it lost, the Manager asks the node's peers whether they still reach it over the backbone. A node that peers still reach is only cut off from the Manager and stays `NotReady`.
-3. A node unreachable by the Manager **and** its peers for `nodeLostAfter` (default 5m) becomes `Lost`. Deployment replicas, Job containers and Containers with `failurePolicy: Reschedule` (the default) are recreated elsewhere with new names and IPs. DaemonSet containers and Containers with `failurePolicy: Stay` are never moved.
-4. **Self-fencing** on the node side: an agent that reaches neither its Manager nor a majority of its peers for `fenceAfter` (default 4m, always < `nodeLostAfter`) stops its reschedulable containers. A Manager outage alone never stops anything (peers are still reachable), and a single-node cluster never fences.
-5. When a lost node returns it reports its containers; those that were replaced are deleted, the rest go on, and the node becomes `Ready`. A Manager that lost its state gets its nodes from the Hub and waits up to 30 seconds for their containers. It takes over only those that a workload in the Hub makes exactly like this, with addresses of their namespace: a node cannot invent containers to get their Secrets. Their old IPs are only reused after the 10 minute cooldown.
+1. An agent pings its Manager every second, and the Manager answers. A node that is silent for 3s is `NotReady` and leaves Service backends, DNS and ingress at once, unless its peers still reach it over the backbone: then only its way to the Manager is cut and its containers keep their traffic. When less than half of the nodes are heard, or in the first 15s after a Manager started, the Manager doubts itself and waits 15s.
+2. **Lease**: with each answer the Manager grants the node a lease of `nodeLostAfter` (per cluster, default 60s, at least 40s). It replaces nothing earlier than that after it **got** the ping. The node counts from when it **sent** the ping and stops its reschedulable containers a margin earlier (**self-fencing**): a third of the lease, at least 20s, so after 40s by default. No clocks are compared. The Manager grants only to a node that got its previous answer, because a one-way link must not keep a lease alive on one side only.
+3. A node without the Manager asks its peers over the backbone. Two things renew its lease:
+   - **A peer speaks for it**: the peer hears the node, is heard by it, and names it in its own pings to the Manager, which grants them. The lease then counts from when the peer sent that ping, and the Manager does not replace a node that somebody spoke for within the lease.
+   - **More than half of the cluster's nodes, itself included, have had no contact with the Manager for 15s.** The Manager declares nodes lost only while it hears from at least half of them, and stops counting a node 10s after its last contact, so both cannot be true at once: this Manager replaces nothing. The lease counts from 3s ago, the age that an answer may have. A cluster of one node never fences.
+4. A node that nobody spoke for during its whole lease is `Lost`, if the Manager counted at least half of the nodes during all of that time. A Manager that just started, or took over as leader, waits a whole lease first, as it does not know what was granted before; a leader that cannot renew its own lease in the store for 12s (of 15s) steps down. Deployment replicas, Job containers and Containers with `failurePolicy: Reschedule` (the default) are recreated elsewhere with new names and IPs. DaemonSet containers and Containers with `failurePolicy: Stay` are never moved and never fenced.
+5. A fenced node starts its containers again only when the Manager grants a lease **after** it sent the current desired state; peers cannot unfence it.
+
+| Situation | Nodes | Manager |
+|---|---|---|
+| Manager down, for any time | keep running: more than half have no contact | replaces nothing |
+| One node isolated | fences itself after 40s | replaces after 60s |
+| A node cut off from the Manager only | keeps running: a peer speaks for it | `NotReady`, replaces nothing |
+| Partition in halves | the side with the Manager goes on; the other one fences itself, unless it has more than half of the nodes | replaces the other side, unless it hears less than half |
+| One-way loss | as cut off, whichever direction is lost | as cut off |
+| Leader changes | keep running | the new leader waits a whole lease |
+
+The price of safety: when more than half of the nodes die at once, nothing is replaced until they return or the operator confirms their end with `atellar nodes delete`. The rule covers nodes that run: an agent that is stopped for longer than the lease while its containers go on, or a paused VM, cannot fence.
+
+When `nodeLostAfter` changes, a longer lease is stored before it is granted, and a shorter one counts only once the node confirmed it, so the two sides never disagree in the dangerous direction.
+
+6. When a lost node returns it reports its containers; those that were replaced are deleted, the rest go on, and the node becomes `Ready`. A Manager that lost its state gets its nodes from the Hub and waits up to 30 seconds for their containers. It takes over only those that a workload in the Hub makes exactly like this, with addresses of their namespace: a node cannot invent containers to get their Secrets. Their old IPs are only reused after the 10 minute cooldown.
 
 # Networking
 

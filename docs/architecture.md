@@ -72,10 +72,11 @@ an optional per-container egress bandwidth limit. Configs and Secrets can be mou
 passed as environment variables. A namespace's runtime class is `runc` (default) or `gvisor`; gVisor
 needs `runsc` and `containerd-shim-runsc-v1` on the node.
 
-Node failure: a node without heartbeats is `NotReady` after 30s. When neither the Manager nor its
-peers reach it for 5 minutes it is `Lost`, and its containers are recreated elsewhere unless they
-belong to a DaemonSet or use `--failure-policy stay`. A node that reaches neither its Manager nor a
-majority of its peers for 4 minutes stops those containers itself, so a replica never runs twice.
+Node failure: a node that is silent for 3 seconds is `NotReady` and gets no traffic. When neither the
+Manager nor its peers hear it for 60 seconds it is `Lost`, and its containers are recreated elsewhere
+unless they belong to a DaemonSet or use `--failure-policy stay`. The node itself stops those
+containers after 40 seconds, so a replica never runs twice. A Manager outage alone stops nothing. What
+happens at every failure, and how fast, is in [operations.md](operations.md#failures).
 
 ## Networking
 

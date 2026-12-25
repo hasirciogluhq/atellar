@@ -33,7 +33,7 @@ Every noun has `list`, `get NAME`, `watch` and `delete NAME...` unless noted. Na
 | Noun | Namespaced | Own verbs |
 |------|------------|-----------|
 | `namespaces` | | `create` (`--type default\|private`, `--cidr`, `--service-cidr`, `--egress`, `--runtime-class runc\|gvisor`, `--public-port`), `allow-ports NAME [PORT...]` ([public ports](networking.md#public-ports) its containers may open; administrators only); deleting one deletes everything in it |
-| `clusters` | | `create`, `label` |
+| `clusters` | | `create`, `label`, `set-node-lost-after` |
 | `nodes` | | `label`, `cordon`, `uncordon` |
 | `join-tokens` | | `create` (`--kind node\|manager`, `--cluster`, `--ttl`, `--max-uses`) |
 | `containers` | yes | `create`, `logs [-f] [--tail N]` |
@@ -105,7 +105,8 @@ atellar secrets get db -n shop --show-values
 | `--host-network`, `--privileged`, `--mount-host PATH=HOSTPATH[:ro]` | `atellar-system` only |
 
 Kind-specific: `containers --failure-policy reschedule|stay`; `deployments --replicas`,
-`--max-surge`, `--max-unavailable`; `jobs` and `cronjobs --completions`, `--parallelism`,
+`--max-surge`, `--max-unavailable`, `--progress-deadline SECONDS`, `--disable-auto-rollback`
+(see [operations.md](operations.md#rollouts)); `jobs` and `cronjobs --completions`, `--parallelism`,
 `--backoff-limit`; `cronjobs --schedule "*/5 * * * *"`, `--concurrency allow|forbid|replace`.
 
 ## Ingress flags

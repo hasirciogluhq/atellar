@@ -17,7 +17,8 @@ atellar/
 │   │                             allocation, Manager streams, audit log
 │   ├── manager/                  Manager process: controllers (one file each), agent and workload streams,
 │   │                             leader lease, path pushes
-│   ├── agent/                    Agent process: Manager stream, reconcile, container lifecycle, probes, logs, fencing
+│   ├── agent/                    Agent process: Manager stream, reconcile, container lifecycle, probes, logs, the lease
+│   │                             that fences the node, network watcher
 │   ├── dns/                      namespace-aware DNS server
 │   ├── ingress/                  edge proxy, ACME, L4 listeners
 │   ├── store/                    storage trait, memory and PostgreSQL implementations, conformance suite

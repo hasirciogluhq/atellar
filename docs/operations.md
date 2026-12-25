@@ -78,7 +78,7 @@ What the agent keeps on the node:
 | Path | Contents |
 |------|----------|
 | containerd namespace `atellar` | the node's containers and images |
-| `/var/log/atellar/containers/<namespace>/<name>.log` | container output, Docker json-file lines, rotated at 10 MB, 5 files |
+| `/var/log/atellar/containers/<namespace>/<name>.log` | container output, Docker json-file lines, rotated at 10 MB, 5 files; removed an hour after the last line of a deleted container |
 | `/var/lib/atellar` | specs of the node's containers and its relay sessions, for agent restarts |
 | `/run/atellar` | Config and Secret files, `resolv.conf` of containers (tmpfs) |
 | `/run/netns/<namespace>_<name>` | container network namespaces |
@@ -97,8 +97,55 @@ agent adopts them. Log shippers can read `/var/log/atellar/containers` through a
 | `atellar nodes cordon NODE` / `uncordon NODE` | stop or resume placing new containers on it |
 | `atellar nodes delete NODE` | remove it and revoke its credentials |
 
-Node states and how containers move off lost nodes are described in
-[architecture.md](architecture.md#workloads).
+## Failures
+
+Nothing below needs an operator, except where it says so.
+
+| What happens | What Atellar does | How fast |
+|---|---|---|
+| A container ends or its liveness probe fails | Starts it again, as `--restart` says; a second crash in a row waits 1s, then twice as long each time, up to 5 minutes. 10 minutes without a crash forget the earlier ones | at once |
+| A container is out of memory | Ends all of its processes and starts it again like after a crash (gVisor decides by itself) | at once |
+| A Config, Secret or image is missing | The container waits; its status says for what | starts as soon as it arrives; pulls that fail are tried again every 5s |
+| A node is silent | `NotReady`: its containers leave Services, DNS and ingress. If its peers still reach it, they stay | 3s; 15s when most nodes are silent or the Manager just started |
+| A node is gone | `Lost`: its containers are created on other nodes | 60s, set per cluster |
+| A node is cut off but runs | It stops those containers itself before others run; they start again, or go if they were replaced, when it is back | 40s (two thirds of the time above, at least 20s earlier) |
+| A Manager stops | Containers, traffic, DNS and ingress go on; nothing new is scheduled. With PostgreSQL another replica takes over | 15s |
+| The Hub stops | Clusters go on by themselves; the API is away. Managers connect again when it is back | within 5s of its return |
+| PostgreSQL stops | Writes fail, all that runs goes on. The leading Manager steps down after 12s and its service starts it again until the database is back | within seconds of its return |
+| containerd stops | Containers go on. The agent starts and stops containers again when it is back, and notices those that ended meanwhile | within 5s of its return |
+| The agent stops | Containers and their network go on, without probes. Longer than the time after which a node is gone, the node counts as gone | its service starts it again |
+| Somebody deletes the nftables table, a veth, a route, a rule, a filter or a WireGuard peer | The agent sets the node's network right. If something keeps changing it, the pause between two repairs grows from 1 to 30 seconds | within a second; other changes (sysctls, neighbor entries) every 30s |
+| The disk for logs is full | New log lines are dropped; containers go on and start | |
+| Deleted containers left logs and images | Logs go an hour after the last line. When a disk is 90% full, logs of deleted containers go at once, and so do unused images older than an hour | looked at every 10 minutes |
+| A rollout fails | It stops, the old containers go on, and the Deployment returns to the last revision that worked | see [Rollouts](#rollouts) |
+
+- Set the time after which containers of a silent node move with `atellar clusters create NAME
+  --node-lost-after SECONDS` or `atellar clusters set-node-lost-after NAME SECONDS` (at least 40, default 60).
+  Nodes always stop theirs earlier, whatever it is.
+- When more than half of a cluster's nodes are gone at once, its Manager cannot know whether they are
+  dead or it is cut off itself, so nothing is replaced. If they are dead, confirm it with
+  `atellar nodes delete NODE`. In a cluster of two nodes, one of them can be lost.
+- Do not stop the agent of a node for longer than that time while its containers run, and do not pause
+  VMs of nodes: a node that is not running cannot stop its containers, and they run elsewhere, too.
+- After a power failure of a whole cluster, containers start when the Manager has the state of the Hub.
+- `--failure-policy stay` keeps a container on its node: it is neither moved nor stopped.
+- Upgrade the Managers of a cluster before its agents.
+
+### Rollouts
+
+A new container of a Deployment counts when it is ready and stays so for 5 seconds (at once with a
+readiness probe, 30 seconds after a restart). A rollout fails when a new container crashed three times
+or is not ready within `--progress-deadline` seconds (default 300). It then stops with the old containers
+in place, and the Deployment returns to its last revision that worked: `atellar deployments list` shows it
+in the column ROLLOUT, `atellar events list -n NAMESPACE` has `RolledBack` or `RolloutFailed` with the reason.
+
+It stays with the failed revision, and the old containers, when
+
+- `--disable-auto-rollback` is set or no revision worked yet;
+- that revision worked before: then a Secret or Config that it uses broke it, which no rollback repairs;
+- the same template failed before and was set again: you meant it.
+
+`atellar deployments rollback` returns by hand, without `--revision` to the last revision that worked.
 
 ## Users and access
 
