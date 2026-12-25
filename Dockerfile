@@ -36,14 +36,21 @@ RUN --mount=type=cache,target=/root/.cargo/registry --mount=type=cache,target=/s
 FROM scratch AS binary
 COPY --from=build /out/atellar /atellar
 
-# A test node of the local e2e topology: containerd, runc and the agent in one privileged
+# A test node of the local e2e topology: containerd, runc, gVisor and the agent in one privileged
 # container. The topology's NATs and its stand-in for the internet run it too. curl and conntrack
 # are for the tests; iproute2, nftables and wireguard-tools for debugging only: the agent uses
 # netlink.
 FROM ubuntu:24.04 AS node
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     busybox-static ca-certificates conntrack containerd curl dnsmasq-base iproute2 iptables nftables \
-    runc wireguard-tools && rm -rf /var/lib/apt/lists/*
+    runc wireguard-tools zstd && rm -rf /var/lib/apt/lists/*
+RUN case $(uname -m) in \
+    x86_64) sum=d210c3ad2b3f05310d884e153e9a6fedd96b4a243e7756d8f5ae40137f380633a7b0c5189e62ec09fe0f9ac7f4453abd043e727abb185903e2837459851f3c59 ;; \
+    aarch64) sum=6e93280ae22421526288dee45e6b034d5c31a807759392f781e6de932c14cd857563506e1b3d70fe1777bce9720763048f14459619e4f6fe8c96522fe907c5cb ;; \
+    esac && \
+    curl -fsSo /tmp/gvisor "https://storage.googleapis.com/gvisor/releases/release/20261225.0/$(uname -m)/gvisor.tar.zstd" && \
+    echo "$sum  /tmp/gvisor" | sha512sum -c - && \
+    tar -xf /tmp/gvisor --zstd -C /usr/local/bin && rm /tmp/gvisor
 COPY scripts/node-entrypoint.sh /usr/local/bin/node-entrypoint
 COPY --from=binary --chmod=755 /atellar /usr/local/bin/atellar
 ENTRYPOINT ["/usr/local/bin/node-entrypoint"]

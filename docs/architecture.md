@@ -70,7 +70,8 @@ Containers, Deployments (rolling updates, `rollback`), DaemonSets, Jobs and Cron
 liveness and readiness probes (`exec`, `http`, `tcp`); CPU, memory and pids limits through cgroup v2;
 an optional per-container egress bandwidth limit. Configs and Secrets can be mounted as files or
 passed as environment variables. A namespace's runtime class is `runc` (default) or `gvisor`; gVisor
-needs `runsc` and `containerd-shim-runsc-v1` on the node.
+needs the files of a [gVisor release](https://gvisor.dev/docs/user_guide/install/) (`runsc`,
+`containerd-shim-runsc-v1` and `gvisor-bin`) in one directory of the agent's `PATH` on the node.
 
 Node failure: a node that is silent for 3 seconds is `NotReady` and gets no traffic. When neither the
 Manager nor its peers hear it for 60 seconds it is `Lost`, and its containers are recreated elsewhere

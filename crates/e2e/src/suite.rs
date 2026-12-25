@@ -28,6 +28,8 @@ const NS: &str = "e2e";
 const PRIVATE: &str = "e2e-private";
 /// A Default namespace that no AccessGrant names.
 const OTHER: &str = "e2e-other";
+/// Its containers run in gVisor.
+const SANDBOXED: &str = "e2e-gvisor";
 
 /// An ingress of a user: it fetches the page of the Service that the path of a
 /// request or a UDP packet names, and answers with the address of the client
@@ -79,6 +81,7 @@ pub async fn run(access: &impl Access, timeouts: Timeouts, only: &str) -> Result
         "an HTTP Ingress serves HTTPS with an ACME certificate on every ingress node" => http_ingress,
         "a TCP Ingress forwards a public port" => tcp_ingress,
         "a proxy of a user serves its public ports" => own_proxy,
+        "containers in gVisor use the same network" => gvisor,
         "a pair behind two cone NATs hole punches" => hole_punch,
         "a symmetric NAT falls back to a relay" => relay,
         "changes reach the nodes at once" => changes_are_fast,
@@ -241,8 +244,13 @@ impl<'a, A: Access> Suite<'a, A> {
         Ok(())
     }
 
+    /// The Service of a namespace's test servers.
+    async fn create_service(&self, namespace: &str) -> Result<()> {
+        self.create(&["services", "create", "web", "-n", namespace, "--selector", "app=web", "--port", "80:8080"]).await
+    }
+
     async fn service_balances(&self) -> Result<()> {
-        self.create(&["services", "create", "web", "-n", NS, "--selector", "app=web", "--port", "80:8080"]).await?;
+        self.create_service(NS).await?;
         let mut seen = BTreeSet::new();
         self.timeouts
             .until("answers of two backends", 120, async || {
@@ -257,6 +265,51 @@ impl<'a, A: Access> Suite<'a, A> {
     async fn container_names(&self) -> Result<()> {
         let r = self.fetch(NS, "c1-w2", &format!("http://{}:8080/", web("c2-w1"))).await?;
         ensure!(r.out == web("c2-w1"), "{}{}", r.out, r.err);
+        Ok(())
+    }
+
+    /// Socket hooks do not see gVisor's sockets, so its way to a Service is DNAT.
+    async fn gvisor(&self) -> Result<()> {
+        self.create(&["namespaces", "create", SANDBOXED, "--runtime-class", "gvisor"]).await?;
+        let (here, there) = ("c1-w1", "c2-w1");
+        for node in [here, there] {
+            self.run_web(SANDBOXED, TOPOLOGY.node(node)?).await?;
+        }
+        let ip = self.running(SANDBOXED, &web(there), 180).await?;
+        self.running(SANDBOXED, &web(here), 180).await?;
+        let kernel = self.in_web(SANDBOXED, here, "", "cat /proc/version").await?;
+        ensure!(kernel.ok() && kernel.out.contains("gvisor"), "not in gVisor: {}{}", kernel.out, kernel.err);
+
+        // One of them has to work after a crash, too.
+        let crash = format!("ctr -n atellar tasks kill -s KILL {SANDBOXED}_{}", web(there));
+        self.access.must(there, &crash).await?;
+        self.timeouts
+            .until("the restart of the crashed container", 60, async || {
+                let containers = self.access.objects(&["containers", "get", &web(there), "-n", SANDBOXED]).await?;
+                let status = &containers.first().context("no container")?["status"];
+                let again = status["restarts"].as_i64() > Some(0) && status["phase"] == "CONTAINER_PHASE_RUNNING";
+                Ok(again.then_some(()))
+            })
+            .await?;
+
+        for namespace in [NS, SANDBOXED] {
+            self.create_service(namespace).await?;
+        }
+        for (namespace, url) in [
+            (SANDBOXED, format!("http://{ip}:8080/")),
+            (SANDBOXED, format!("http://{}:8080/", web(there))),
+            (SANDBOXED, "http://web/".to_owned()),
+            (SANDBOXED, format!("http://web.{NS}/")),
+            (NS, format!("http://web.{SANDBOXED}/")),
+        ] {
+            self.timeouts
+                .until(&format!("{namespace} -> {url}"), 30, async || {
+                    let r = self.fetch(namespace, here, &url).await?;
+                    ensure!(from_web(&r), "{}{}", r.out, r.err);
+                    Ok(Some(()))
+                })
+                .await?;
+        }
         Ok(())
     }
 
@@ -280,8 +333,7 @@ impl<'a, A: Access> Suite<'a, A> {
     async fn access_grant(&self) -> Result<()> {
         const URL: &str = "http://web.e2e-private.atellar.internal/";
         self.running(OTHER, &web("c1-w1"), 180).await?;
-        self.create(&["services", "create", "web", "-n", PRIVATE, "--selector", "app=web", "--port", "80:8080"])
-            .await?;
+        self.create_service(PRIVATE).await?;
         let friends = ["c1-w2", "c2-w1"];
         for friend in friends {
             let (name, on) = (format!("to-{friend}"), format!("on={friend}"));
@@ -363,8 +415,7 @@ impl<'a, A: Access> Suite<'a, A> {
         self.access.cli(&[&["namespaces", "allow-ports", NS], &allowed[..]].concat()).await?;
 
         for namespace in [NS, PRIVATE] {
-            let what = ["services", "create", "web", "-n", namespace, "--selector", "app=web", "--port", "80:8080"];
-            self.create(&what).await?;
+            self.create_service(namespace).await?;
         }
         let grant = ["access-grants", "create", "to-proxy", "-n", PRIVATE, "--from", NS];
         self.create(&[&grant[..], &["--from-selector", "app=proxy", "--service", "web"]].concat()).await?;

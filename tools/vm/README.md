@@ -28,4 +28,5 @@ tools/vm/e2e.sh run up --no-build && tools/vm/e2e.sh run test
 
 Without KVM set `FACTOR=8` (the default) and expect the managers to lose their lease when the disk is
 slow. Where ghcr.io image downloads are blocked, build Pebble 2.10.3 from its Go module
-(`go install github.com/letsencrypt/pebble/v2/cmd/pebble@v2.10.3`) and tag an image with the same name.
+(`go install github.com/letsencrypt/pebble/v2/cmd/pebble@v2.10.3`) and tag an image
+with the same name that also has the module's `test` directory as `/test`.
