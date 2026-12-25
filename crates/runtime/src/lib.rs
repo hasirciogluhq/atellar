@@ -270,22 +270,28 @@ impl Client {
     }
 
     /// Sends SIGTERM, then SIGKILL after `grace`, and deletes the task. The container
-    /// stays for `restart`. Stopping a container without a task does nothing.
-    pub async fn stop(&self, id: &str, grace: Duration) -> Result<()> {
+    /// stays for `restart`. Returns the exit, `None` for a container without a task:
+    /// the shim may end before it has published the event of it.
+    pub async fn stop(&self, id: &str, grace: Duration) -> Result<Option<Exit>> {
+        let mut exit = None;
         if self.process(id).await?.is_some() {
             let mut tasks = self.tasks();
             let wait = request(WaitRequest { container_id: id.to_owned(), ..Default::default() });
             let mut exited = pin!(tasks.wait(wait));
             kill(&self.channel, id, "", Signal::SIGTERM).await?;
-            match timeout(grace, &mut exited).await {
-                Ok(exited) => drop(found(exited)?),
+            let exited = match timeout(grace, &mut exited).await {
+                Ok(exited) => exited,
                 Err(_) => {
                     kill(&self.channel, id, "", Signal::SIGKILL).await?;
-                    found(exited.await)?;
+                    exited.await
                 }
+            };
+            if let Some(exited) = found(exited)?.map(|r| r.into_inner()) {
+                exit = Some(Exit { id: id.into(), code: exited.exit_status as i32, at: time(exited.exited_at)? });
             }
         }
-        self.delete_task(id).await
+        self.delete_task(id).await?;
+        Ok(exit)
     }
 
     /// Kills the task and removes the container, its snapshot, fifos and open log. A

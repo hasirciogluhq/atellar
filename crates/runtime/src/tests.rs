@@ -290,7 +290,7 @@ async fn restart_appends_to_the_log() {
 #[tokio::test]
 #[ignore = "needs root"]
 async fn stops_and_kills() {
-    let mut node = Node::new().await;
+    let node = Node::new().await;
     // pid 1 has no default signal handlers, so TERM is ignored.
     for (id, script, grace, code) in [
         ("handles-term", "trap 'echo term; exit 3' TERM; echo ready; while true; do sleep 0.1; done", 60, 3),
@@ -300,11 +300,12 @@ async fn stops_and_kills() {
         node.run(&spec).await;
         wait_log(&spec.log_path, "ready\n").await;
         let begin = Instant::now();
-        node.client.stop(id, Duration::from_secs(grace)).await.unwrap();
+        let exit = node.client.stop(id, Duration::from_secs(grace)).await.unwrap().unwrap();
         assert_eq!(begin.elapsed() >= Duration::from_secs(grace), code == 137, "{id} took {:?}", begin.elapsed());
-        assert_eq!(node.exit(id).await.code, code);
+        assert_eq!((exit.id.as_str(), exit.code), (id, code));
+        assert!(exit.at >= node.info(id).await.started_at.unwrap());
         assert_eq!(node.info(id).await.state, State::NoTask);
-        node.client.stop(id, Duration::ZERO).await.unwrap();
+        assert_eq!(node.client.stop(id, Duration::ZERO).await.unwrap(), None);
         // The container stays and can run again.
         let task = node.client.restart(id).await.unwrap();
         node.client.start(id).await.unwrap();

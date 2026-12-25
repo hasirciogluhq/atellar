@@ -185,12 +185,12 @@ impl Runtime for FakeRuntime {
         Ok(())
     }
 
-    async fn stop(&self, id: &str, _: Duration) -> Result<()> {
-        self.exit(id, 137);
-        if let Some(info) = self.containers.lock().unwrap().get_mut(id) {
-            info.state = State::NoTask;
-        }
-        Ok(())
+    /// Like containerd it may not report this exit as an event.
+    async fn stop(&self, id: &str, _: Duration) -> Result<Option<Exit>> {
+        let mut containers = self.containers.lock().unwrap();
+        let state = containers.get_mut(id).map(|info| std::mem::replace(&mut info.state, State::NoTask));
+        let running = matches!(state, Some(State::Running(_)));
+        Ok(running.then(|| Exit { id: id.into(), code: 137, at: SystemTime::now() }))
     }
 
     async fn delete(&self, id: &str) -> Result<()> {

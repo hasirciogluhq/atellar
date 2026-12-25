@@ -43,7 +43,7 @@ pub trait Runtime: Send + Sync {
     async fn create(&self, spec: &Spec) -> Result<Task>;
     async fn restart(&self, id: &str) -> Result<Task>;
     async fn start(&self, id: &str) -> Result<()>;
-    async fn stop(&self, id: &str, grace: Duration) -> Result<()>;
+    async fn stop(&self, id: &str, grace: Duration) -> Result<Option<Exit>>;
     async fn delete(&self, id: &str) -> Result<()>;
     async fn list(&self) -> Result<Vec<Info>>;
     async fn exec(&self, id: &str, command: &[String], limit: Duration) -> Result<i32>;
@@ -67,7 +67,7 @@ impl Runtime for Client {
         self.start(id).await
     }
 
-    async fn stop(&self, id: &str, grace: Duration) -> Result<()> {
+    async fn stop(&self, id: &str, grace: Duration) -> Result<Option<Exit>> {
         self.stop(id, grace).await
     }
 
@@ -526,11 +526,15 @@ impl Supervisor<'_> {
         let probes = async {
             let why = prober.watch(&container.spec, started, ready).await;
             node.unhealthy(&container.meta, why);
-            while let Err(e) = node.runtime.stop(id, STOP_GRACE).await {
-                tracing::warn!(container = id, "stop unhealthy container: {e:#}");
+            loop {
+                match node.runtime.stop(id, STOP_GRACE).await {
+                    Ok(Some(exit)) => return (exit.code, exit.at),
+                    // It has lost its task, which the watcher reports.
+                    Ok(None) => return pending().await,
+                    Err(e) => tracing::warn!(container = id, "stop unhealthy container: {e:#}"),
+                }
                 sleep(RETRY_AFTER).await;
             }
-            pending::<()>().await
         };
         let exited = async {
             let exit = self.exit.wait_for(|exit| exit.as_ref().is_some_and(|e| e.at >= started)).await;
@@ -543,7 +547,7 @@ impl Supervisor<'_> {
         let either = async {
             tokio::select! {
                 exit = exited => exit,
-                () = probes => unreachable!("the probes never end"),
+                exit = probes => exit,
             }
         };
         self.stop.run_until_cancelled(either).await
