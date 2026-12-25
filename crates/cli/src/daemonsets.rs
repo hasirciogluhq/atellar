@@ -5,7 +5,7 @@ use clap::Subcommand;
 use crate::Env;
 use crate::kinds::{self, Namespace, kind};
 use crate::print::age;
-use crate::spec::Spec;
+use crate::spec::{Spec, public_ports};
 
 kind!(DaemonSet: namespaced "daemonsets", Verb, daemon_sets {
     list_daemon_sets, watch_daemon_sets, get get_daemon_set, delete delete_daemon_set
@@ -14,6 +14,8 @@ kind!(DaemonSet: namespaced "daemonsets", Verb, daemon_sets {
     "NAME": d.meta.name,
     "READY": format!("{}/{}", d.status.ready, d.status.desired),
     "CLUSTERS": d.status.clusters.join(","),
+    "PUBLIC": d.status.public_addresses.join(","),
+    "PORTS": public_ports(&d.template.spec.public_ports),
     "IMAGE": d.template.spec.image,
     "AGE": age(&d.meta),
 });

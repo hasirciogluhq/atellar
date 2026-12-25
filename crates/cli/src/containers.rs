@@ -4,7 +4,7 @@ use clap::Subcommand;
 
 use crate::kinds::{self, Namespace, kind};
 use crate::print::{age, enum_name, yes_no};
-use crate::spec::{Spec, optional_enum};
+use crate::spec::{Spec, optional_enum, public_ports};
 use crate::{Env, until_stopped};
 
 kind!(Container: namespaced "containers", Verb, containers {
@@ -17,6 +17,8 @@ kind!(Container: namespaced "containers", Verb, containers {
     "RESTARTS": c.status.restarts,
     "NODE": c.status.node,
     "IPV4": c.status.ipv4,
+    "PUBLIC": c.status.public_addresses.join(","),
+    "PORTS": public_ports(&c.spec.public_ports),
     "AGE": age(&c.meta),
 });
 

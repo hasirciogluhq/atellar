@@ -5,7 +5,7 @@ use clap::Subcommand;
 use crate::Env;
 use crate::kinds::{self, Namespace, kind};
 use crate::print::{age, enum_name};
-use crate::spec::Spec;
+use crate::spec::{Spec, public_ports};
 
 kind!(Deployment: namespaced "deployments", Verb, deployments {
     list_deployments, watch_deployments, get get_deployment, update update_deployment, delete delete_deployment
@@ -17,6 +17,8 @@ kind!(Deployment: namespaced "deployments", Verb, deployments {
     "REVISION": d.status.revision,
     "ROLLOUT": rollout(&d.status),
     "CLUSTER": d.status.cluster,
+    "PUBLIC": d.status.public_addresses.join(","),
+    "PORTS": public_ports(&d.template.spec.public_ports),
     "IMAGE": d.template.spec.image,
     "AGE": age(&d.meta),
 });

@@ -85,6 +85,10 @@ pub struct Spec {
     /// use the node's network (system namespace only)
     #[arg(long)]
     host_network: bool,
+    /// PORT[:TARGET][/udp] or FIRST-LAST[/udp]: opened at the public addresses of the
+    /// node, if the namespace may (repeatable)
+    #[arg(long, value_parser = parse_public_port)]
+    public_port: Vec<v1::PublicPort>,
     /// role the containers have in their namespace; they get a credential for the Hub API
     #[arg(long)]
     role: String,
@@ -130,6 +134,7 @@ impl Spec {
             host_network: self.host_network,
             privileged: self.privileged,
             role: self.role,
+            public_ports: self.public_port,
             ..Default::default()
         };
         let placement = v1::Placement {
@@ -146,6 +151,11 @@ pub fn selector(labels: &Labels) -> String {
     let mut pairs: Vec<String> = labels.iter().map(|(k, v)| format!("{k}={v}")).collect();
     pairs.sort();
     pairs.join(",")
+}
+
+/// Public ports as `80/tcp,20000-20999/udp`.
+pub fn public_ports(ports: &[v1::PublicPort]) -> String {
+    ports.iter().map(ToString::to_string).collect::<Vec<_>>().join(",")
 }
 
 /// The labels of a repeated flag as one map.
@@ -245,6 +255,25 @@ fn parse_probe(s: &str) -> Result<Probe> {
         _ => bail!("{s:?}: want http:PORT/PATH, tcp:PORT or exec:COMMAND"),
     };
     Ok(Some(v1::Probe { handler: Some(handler), ..Default::default() }))
+}
+
+/// Reads PORT[:TARGET][/udp] or FIRST-LAST[/udp].
+pub fn parse_public_port(s: &str) -> Result<v1::PublicPort> {
+    let (ports, protocol) = parse_protocol(s)?;
+    let (port, end_port, target_port) = match (ports.split_once('-'), ports.split_once(':')) {
+        (Some((first, last)), _) => (parse(first)?, parse(last)?, 0),
+        (_, Some((port, target))) => (parse(port)?, 0, parse(target)?),
+        _ => (parse(ports)?, 0, 0),
+    };
+    Ok(v1::PublicPort { port, end_port, target_port, protocol: protocol.into(), ..Default::default() })
+}
+
+/// Splits a protocol, TCP by default, from the end of ports.
+pub fn parse_protocol(s: &str) -> Result<(&str, v1::Protocol)> {
+    Ok(match s.split_once('/') {
+        Some((ports, protocol)) => (ports, parse_enum(protocol)?),
+        None => (s, v1::Protocol::Tcp),
+    })
 }
 
 /// Reads cores ("2", "0.5") or millicores ("500m") as millicores.
@@ -380,6 +409,26 @@ mod tests {
         for input in ["http:x/", "tcp:", "udp:1", "x"] {
             assert!(parse_probe(input).is_err(), "{input}");
         }
+    }
+
+    #[test]
+    fn ports() {
+        for (input, want) in [
+            ("80", Some("80/tcp")),
+            ("443/udp", Some("443/udp")),
+            ("8080:80/tcp", Some("8080:80/tcp")),
+            ("20000-20999/tcp", Some("20000-20999/tcp")),
+            ("", None),
+            ("80/", None),
+            ("80/sctp", None),
+            ("80-", None),
+            ("80-90:8080", None),
+            ("http:80", None),
+        ] {
+            assert_eq!(parse_public_port(input).ok().map(|p| p.to_string()).as_deref(), want, "{input}");
+        }
+        let ports = ["80", "53/udp"].map(|p| parse_public_port(p).unwrap());
+        assert_eq!(public_ports(&ports), "80/tcp,53/udp");
     }
 
     #[test]

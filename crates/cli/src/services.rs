@@ -5,7 +5,7 @@ use clap::Subcommand;
 use crate::Env;
 use crate::kinds::{self, Namespace, kind};
 use crate::print::{age, enum_name};
-use crate::spec::{self, Labels, parse, parse_enum};
+use crate::spec::{self, Labels, parse, parse_enum, parse_protocol};
 
 kind!(Service: namespaced "services", Verb, services {
     list_services, watch_services, get get_service, delete delete_service
@@ -60,8 +60,7 @@ impl kinds::Verb for Verb {
 
 /// Reads [NAME:]PORT[:TARGET][/udp].
 fn parse_port(s: &str) -> Result<v1::ServicePort> {
-    let (ports, protocol) = s.split_once('/').unwrap_or((s, ""));
-    let protocol = if protocol.is_empty() { v1::Protocol::Tcp } else { parse_enum(protocol)? };
+    let (ports, protocol) = parse_protocol(s)?;
     let mut parts: Vec<&str> = ports.split(':').collect();
     let name = if parts[0].parse::<i32>().is_err() { parts.remove(0) } else { "" };
     let (port, target) = match parts[..] {
