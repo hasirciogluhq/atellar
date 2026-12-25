@@ -51,12 +51,12 @@ fn deployment(name: &str, image: &str, role: &str) -> v1::Deployment {
     }
 }
 
-async fn create_kind(client: &Client, kind: v1::CustomKind) -> Result<v1::CustomKind, ConnectError> {
+pub(super) async fn create_kind(client: &Client, kind: v1::CustomKind) -> Result<v1::CustomKind, ConnectError> {
     let request = v1::CreateKindRequest { kind: kind.into(), ..Default::default() };
     Ok(client.kinds.create_kind(request).await?.into_owned())
 }
 
-async fn create_object(client: &Client, object: v1::CustomObject) -> Result<v1::CustomObject, ConnectError> {
+pub(super) async fn create_object(client: &Client, object: v1::CustomObject) -> Result<v1::CustomObject, ConnectError> {
     let request = v1::CreateObjectRequest { object: object.into(), ..Default::default() };
     Ok(client.objects.create_object(request).await?.into_owned())
 }
@@ -66,7 +66,7 @@ async fn create_deployment(client: &Client, deployment: v1::Deployment) -> Resul
     Ok(client.deployments.create_deployment(request).await?.into_owned())
 }
 
-async fn create_role(client: &Client, name: &str, scopes: &[&str]) {
+pub(super) async fn create_role(client: &Client, name: &str, scopes: &[&str]) {
     let role = v1::Role { meta: named(name).into(), scopes: strings(scopes), ..Default::default() };
     client.roles.create_role(v1::CreateRoleRequest { role: role.into(), ..Default::default() }).await.unwrap();
 }

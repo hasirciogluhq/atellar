@@ -1,5 +1,6 @@
 //! The Hub from the outside: every scenario runs on each store.
 
+mod access_grants;
 mod custom_kinds;
 
 use std::panic::{AssertUnwindSafe, resume_unwind};
@@ -20,6 +21,7 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::time::{Instant, sleep, timeout};
 use v1::__buffa::oneof::{hub_update, manager_message};
 
+use access_grants::access_grants;
 use custom_kinds::{
     custom_objects, objects_become_resources_fast, roles_never_give_more_rights, templates, versions, workload_identity,
 };
@@ -52,6 +54,7 @@ macro_rules! on_every_store {
 
 on_every_store!(
     namespaces,
+    access_grants,
     authorization,
     no_escalation,
     revoked_watches,
@@ -305,6 +308,14 @@ async fn namespaces([store, _]: Stores) {
     let first = client.namespaces.create_namespace(retry.clone()).await.unwrap().into_owned();
     let again = client.namespaces.create_namespace(retry).await.unwrap().into_owned();
     assert_eq!(first.meta.id, again.meta.id, "a retry returns the first result");
+    let other = hub.client(&hub.user("other", "admin", "").await);
+    let request = v1::CreateNamespaceRequest {
+        namespace: default("others").into(),
+        request_id: "req-1".into(),
+        ..Default::default()
+    };
+    let created = other.namespaces.create_namespace(request).await.unwrap().into_owned();
+    assert_eq!(created.meta.name, "others", "the same ID of another caller is another request");
 
     let stored = client.namespaces.get_namespace(get("", "cust-1")).await.unwrap().into_owned();
     let update = async |namespace: v1::Namespace| code(client.namespaces.update_namespace(namespace).await);
@@ -482,6 +493,9 @@ async fn join_flow([store, _]: Stores) {
     assert_eq!(token.ca_cert_hash, hub.hub.ca.hash().to_string());
     let request = v1::RegisterManagerRequest { token: token.secret, csr_pem: csr(), ..Default::default() };
     let anonymous = hub.internal("");
+    let large = v1::RegisterManagerRequest { token: "x".repeat(1 << 20), ..request.clone() };
+    let refused = anonymous.register_manager(large).await;
+    assert_eq!(code(refused), Some(ErrorCode::ResourceExhausted), "strangers cannot fill the memory");
     let registered = anonymous.register_manager(request.clone()).await.unwrap().into_owned();
     let reused = anonymous.register_manager(request).await;
     assert_eq!(code(reused), Some(ErrorCode::PermissionDenied), "a single-use token");
