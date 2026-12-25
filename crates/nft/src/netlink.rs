@@ -39,6 +39,10 @@ impl Attrs {
         self.attr(kind | libc::NLA_F_NESTED as u16, content)
     }
 
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
     pub fn append(&mut self, attrs: &Self) -> &mut Self {
         self.0.extend_from_slice(&attrs.0);
         self

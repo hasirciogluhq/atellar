@@ -289,14 +289,14 @@ inet atellar nat_post
 [ ct set mark with reg 1 ]
 [ masq ]
 inet atellar forward
-[ meta load mark => reg 1 ]
-[ bitwise reg 1 = ( reg 1 & 0x0000ffff ) ^ 0x00000000 ]
-[ cmp neq reg 1 0x00000001 ]
-[ immediate reg 0 accept ]
-inet atellar forward
 [ ct load state => reg 1 ]
 [ bitwise reg 1 = ( reg 1 & 0x00000006 ) ^ 0x00000000 ]
 [ cmp neq reg 1 0x00000000 ]
+[ immediate reg 0 accept ]
+inet atellar forward
+[ meta load mark => reg 1 ]
+[ bitwise reg 1 = ( reg 1 & 0x0000ffff ) ^ 0x00000000 ]
+[ cmp neq reg 1 0x00000001 ]
 [ immediate reg 0 accept ]
 inet atellar forward
 [ meta load sdifname => reg 1 ]

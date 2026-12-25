@@ -17,8 +17,7 @@ use atellar_endpoint::{
     testing::{Node, ask, ask_vrf, dial_tcp, echo, in_netns, serve_tcp},
     vrf_name,
 };
-use netlink_sys::{Socket, protocols::NETLINK_NETFILTER};
-use nix::libc::{self, IPPROTO_TCP, IPPROTO_UDP};
+use nix::libc::{IPPROTO_TCP, IPPROTO_UDP};
 
 use super::*;
 
@@ -125,57 +124,26 @@ impl TestNode {
     }
 }
 
-/// Source, destination and zone of the IPv4 conntrack entries, over netlink:
-/// not every kernel has them in /proc.
-fn conntrack() -> Vec<(Ipv4Addr, Ipv4Addr, u16)> {
-    const CTNETLINK_GET: u16 = 1 << 8 | 1;
-    // CTA_* attributes
-    const TUPLE_ORIG: u16 = 1;
-    const TUPLE_IP: u16 = 1;
-    const IP_SRC: u16 = 1;
-    const IP_DST: u16 = 2;
-    const ZONE: u16 = 18;
-    fn attr(mut attrs: &[u8], kind: u16) -> Option<&[u8]> {
-        while attrs.len() >= 4 {
-            let len = u16::from_ne_bytes([attrs[0], attrs[1]]) as usize;
-            if u16::from_ne_bytes([attrs[2], attrs[3]]) & !(libc::NLA_F_NESTED as u16) == kind {
-                return Some(&attrs[4..len]);
-            }
-            attrs = attrs.get(len.next_multiple_of(4)..).unwrap_or_default();
-        }
-        None
-    }
+/// Source, destination and zone of the IPv4 connections.
+fn connections() -> Vec<(Ipv4Addr, Ipv4Addr, u16)> {
+    const CTA_ZONE: u16 = 18;
+    let flow = |entry: conntrack::Entry| {
+        let addr = |kind| {
+            let addr = entry.attr(&[conntrack::CTA_TUPLE_ORIG, conntrack::CTA_TUPLE_IP, kind])?;
+            Some(Ipv4Addr::from(<[u8; 4]>::try_from(addr).ok()?))
+        };
+        let zone = entry.attr(&[CTA_ZONE]).map_or(0, |z| u16::from_be_bytes([z[0], z[1]]));
+        Some((addr(1)?, addr(2)?, zone))
+    };
+    conntrack::list(0, 0).unwrap().into_iter().filter_map(flow).collect()
+}
 
-    let socket = Socket::new(NETLINK_NETFILTER).unwrap();
-    let mut request = [0; 20];
-    request[0] = 20;
-    request[4..6].copy_from_slice(&CTNETLINK_GET.to_ne_bytes());
-    request[6..8].copy_from_slice(&((libc::NLM_F_REQUEST | libc::NLM_F_DUMP) as u16).to_ne_bytes());
-    request[16] = libc::AF_INET as u8;
-    socket.send(&request, 0).unwrap();
-    let mut flows = Vec::new();
-    loop {
-        let (reply, _) = socket.recv_from_full().unwrap();
-        let mut rest = &reply[..];
-        while !rest.is_empty() {
-            let len = u32::from_ne_bytes(rest[..4].try_into().unwrap()) as usize;
-            let kind = u16::from_ne_bytes([rest[4], rest[5]]);
-            assert_ne!(kind, libc::NLMSG_ERROR as u16, "conntrack dump failed");
-            if kind == libc::NLMSG_DONE as u16 {
-                return flows;
-            }
-            let entry = &rest[20..len];
-            let ip = attr(entry, TUPLE_ORIG).and_then(|tuple| attr(tuple, TUPLE_IP)).unwrap();
-            let addr = |kind| Ipv4Addr::from(<[u8; 4]>::try_from(attr(ip, kind).unwrap()).unwrap());
-            let zone = attr(entry, ZONE).map_or(0, |z| u16::from_be_bytes([z[0], z[1]]));
-            flows.push((addr(IP_SRC), addr(IP_DST), zone));
-            rest = rest.get(len.next_multiple_of(4)..).unwrap_or_default();
-        }
-    }
+fn public(zone: u16, proto: u8, addr: &str, ports: RangeInclusive<u16>, target: u16) -> PublicPort {
+    PublicPort { zone, addr: addr.parse().unwrap(), proto, ports, target }
 }
 
 fn domain(id: u32, zone: u16, egress: bool) -> Domain {
-    Domain { id, zone, egress }
+    Domain { id, zone, egress, public: false }
 }
 
 fn zone(d: Domain) -> Zone {
@@ -266,6 +234,8 @@ async fn matches_the_listing() {
             grant(6, TCP, "10.1.9.7:80", "10.0.0.2:8080", &["10.1.0.2"]),
             grant(6, TCP, "[fd11::907]:80", "[fd10::2]:8080", &["fd11::2"]),
         ],
+        public: Vec::new(),
+        addresses: Vec::new(),
         default_zone: Some(1),
         policy: Some(&policy),
         backbone: strings(&["atl-wg", "eth1"]),
@@ -331,7 +301,7 @@ async fn zones() {
     let answer = ask_vrf("atl-vrf200", "10.0.0.3:7").await.unwrap_or_default();
     assert!(answer.starts_with("atlq2 169.254.1.53:"), "host socket in atl-vrf200: {answer:?}");
 
-    let flows = conntrack();
+    let flows = connections();
     for (src, zone) in [("10.0.0.2", 5), ("10.0.0.2", 6), ("169.254.1.53", 6)] {
         let flow = (src.parse().unwrap(), "10.0.0.3".parse().unwrap(), zone);
         assert!(flows.contains(&flow), "no flow {flow:?}: {flows:?}");
@@ -582,6 +552,135 @@ async fn grants() {
     t.check("atld1", "10.1.9.7:7", "atlp1").await;
 }
 
+/// The container's domain may be the Default one, or Private with the address of
+/// a container in another domain, with and without egress.
+#[tokio::test]
+#[ignore = "needs root"]
+async fn public_ports() {
+    let (d, p, q) = (domain(1, 1, true), domain(100, 5, true), domain(200, 6, false));
+    let [d, p, q] = [d, p, q].map(|d| Domain { public: true, ..d });
+    let mut t = TestNode::new(&[d, p, q]).await;
+    t.internet().await;
+    for domain in [d, p, q] {
+        t.node.endpoints.ensure_domain(domain).await.unwrap();
+    }
+    t.containers(&[
+        ("atld1", d, "10.1.0.2", "fd11::2"),
+        ("atld2", d, "10.1.0.3", "fd11::3"),
+        ("atlp1", p, "10.7.0.2", "fd17::2"),
+        ("atlq1", q, "10.7.0.2", "fd17::2"),
+    ])
+    .await;
+    echo(&t.ns["atlp1"], "range", "[::]:1007").await;
+    serve_tcp(&t.ns["atlq1"], 80).await;
+    let mut state = State {
+        zones: vec![zone(d), zone(p), zone(q)],
+        default_zone: Some(1),
+        addresses: ["192.0.2.1", "2001:db8::1"].map(|a| a.parse().unwrap()).into(),
+        ..Default::default()
+    };
+    for (zone, addr) in [(1, "10.1.0.2"), (1, "fd11::2")] {
+        state.public.push(public(zone, UDP, addr, 7..=7, 7));
+    }
+    for addr in ["10.7.0.2", "fd17::2"] {
+        state.public.push(public(5, UDP, addr, 1000..=1999, 1000));
+        state.public.push(public(5, UDP, addr, 5007..=5007, 7));
+        state.public.push(public(6, UDP, addr, 6007..=6007, 7));
+        state.public.push(public(6, TCP, addr, 80..=80, 80));
+        state.public.push(public(6, TCP, addr, 8080..=8080, 80));
+    }
+    apply(&state).unwrap();
+
+    let (v4, v6) = ("192.0.2.1", "[2001:db8::1]");
+    for (from, to, want4, want6) in [
+        ("inet", 7, "atld1 192.0.2.254:", "atld1 [2001:db8::fe]:"),
+        ("inet", 1007, "range 192.0.2.254:", "range [2001:db8::fe]:"),
+        ("inet", 5007, "atlp1 192.0.2.254:", "atlp1 [2001:db8::fe]:"),
+        ("inet", 6007, "atlq1 192.0.2.254:", "atlq1 [2001:db8::fe]:"),
+        ("inet", 1008, "", ""),
+        ("inet", 2007, "", ""),
+        // From this node like from another one, whatever the domain.
+        ("atld2", 7, "atld1 192.0.2.1:", "atld1 [2001:db8::1]:"),
+        ("atld1", 7, "atld1 192.0.2.1:", "atld1 [2001:db8::1]:"),
+        ("atld2", 6007, "atlq1 192.0.2.1:", "atlq1 [2001:db8::1]:"),
+        ("atlp1", 6007, "atlq1 192.0.2.1:", "atlq1 [2001:db8::1]:"),
+        ("atlp1", 1007, "range 192.0.2.1:", "range [2001:db8::1]:"),
+        ("atlq1", 7, "", ""), // no egress
+    ] {
+        t.check(from, &format!("{v4}:{to}"), want4).await;
+        t.check(from, &format!("{v6}:{to}"), want6).await;
+    }
+    for (from, port, want) in
+        [("inet", 80, true), ("inet", 8080, true), ("atlp1", 8080, true), ("inet", 7, false), ("atlq1", 80, false)]
+    {
+        for addr in [v4, v6] {
+            assert_eq!(dial_tcp(&t.ns[from], &format!("{addr}:{port}")).await, want, "{from} -> {addr}:{port}");
+        }
+    }
+    // Isolation is unchanged, and egress of the containers too.
+    t.check("atld2", "10.7.0.2:7", "").await;
+    t.check("atlq1", "10.1.0.2:7", "").await;
+    t.check("atlq1", "198.51.100.1:7", "").await;
+    t.check("atlp1", "198.51.100.1:7", "inet 192.0.2.1:").await;
+    // One client port to equal container addresses and ports of two domains.
+    for (port, want) in [(5007, "atlp1 "), (6007, "atlq1 ")] {
+        for addr in [v4, v6] {
+            let answer = t.ask_from("inet", 40000, &format!("{addr}:{port}")).await;
+            assert!(answer.starts_with(want), "{addr}:{port}: {answer:?}");
+        }
+    }
+
+    // Policies see the client's address and the container's port.
+    let (node, client) = ("192.0.2.1", "192.0.2.254");
+    let policy = |ingress: &[(&str, i32)], egress: &[(&str, i32)]| {
+        let entries = |list: &[(&str, i32)], entry: &dyn Fn(&str, i32) -> v1::PolicyEntry| {
+            list.iter().map(|(peer, port)| entry(peer, *port)).collect()
+        };
+        v1::PolicySet {
+            ingress_restricted: strings(&["10.1.0.2"]),
+            ingress_allow: entries(ingress, &|peer, port| entry(peer, "10.1.0.2", Some(UDP), port)),
+            egress_restricted: strings(&["10.1.0.3"]),
+            egress_allow: entries(egress, &|peer, port| entry("10.1.0.3", peer, Some(UDP), port)),
+            ..Default::default()
+        }
+    };
+    for (name, policy, inet, inside, to_private) in [
+        ("nothing", policy(&[], &[]), false, false, false),
+        ("the client", policy(&[(client, 7)], &[]), true, false, false),
+        ("another port", policy(&[(client, 8)], &[]), false, false, false),
+        ("the container's address", policy(&[("10.1.0.3", 7)], &[("10.1.0.2", 7)]), false, false, false),
+        ("egress to the node", policy(&[(client, 7)], &[(node, 0)]), true, false, true),
+        ("both", policy(&[(node, 7)], &[(node, 7)]), false, true, false),
+    ] {
+        let state = State { policy: Some(&policy), ..state.clone() };
+        apply(&state).unwrap();
+        for (from, port, want) in [("inet", 7, inet), ("atld2", 7, inside), ("atld2", 6007, to_private)] {
+            let answer = t.ask_from(from, 0, &format!("{node}:{port}")).await;
+            assert_eq!(!answer.is_empty(), want, "allowed {name}: {from} -> {port}: {answer:?}");
+        }
+    }
+    apply(&state).unwrap();
+
+    // An open connection survives a new table, an ended container ends it.
+    let ask = async || t.ask_from("inet", 40001, "192.0.2.1:5007").await;
+    assert!(ask().await.starts_with("atlp1 "));
+    for port in &mut state.public {
+        if port.ports == (5007..=5007) {
+            port.zone = 6;
+        }
+    }
+    apply(&state).unwrap();
+    assert!(ask().await.starts_with("atlp1 "), "the flow moved with the table");
+    forget(5, "10.7.0.2".parse().unwrap()).unwrap();
+    assert!(ask().await.starts_with("atlq1 "), "the flow stayed at the old container");
+
+    state.public.clear();
+    apply(&state).unwrap();
+    forget(6, "10.7.0.2".parse().unwrap()).unwrap();
+    assert!(ask().await.is_empty());
+    assert!(!run("nft list ruleset", "").contains("public"), "rules are left");
+}
+
 #[tokio::test]
 #[ignore = "needs root"]
 async fn backbone() {
@@ -598,6 +697,40 @@ async fn backbone() {
     apply(&State { backbone: strings(&["atl-wg", "up0"]), ..Default::default() }).unwrap();
     t.check("inet", "192.0.2.1:7472", "encap").await;
     t.check("inet", "[2001:db8::1]:7472", "encap").await;
+}
+
+/// Containers reach the DNS server of their node and nothing else on it.
+#[tokio::test]
+#[ignore = "needs root"]
+async fn node_ports() {
+    let p = domain(100, 5, true);
+    let mut t = TestNode::new(&[p]).await;
+    t.containers(&[("atlp1", p, "10.0.0.2", "fd10::2")]).await;
+    let addresses = run("ip -6 -o addr show dev atlp1 scope link", "");
+    let link_local = addresses.split_whitespace().nth(3).unwrap().split('/').next().unwrap();
+    for port in [53, 7441] {
+        serve_tcp(&t.node.path, port).await;
+    }
+    let script = format!("exec 3<>/dev/tcp/{link_local}%eth0/7441 && head -c 2 <&3");
+    let link_local_open = async || {
+        let script = script.clone();
+        let dial = move || Ok(Command::new("timeout").args(["2", "bash", "-c", &script]).output()?);
+        in_netns(&t.ns["atlp1"], dial).await.unwrap().stdout == b"hi"
+    };
+    assert!(link_local_open().await, "without the table everything is open");
+
+    apply(&State { zones: vec![zone(p)], ..Default::default() }).unwrap();
+    for node in ["169.254.1.53", "[fd00:a7e1::53]"] {
+        for (port, open) in [(53, true), (7441, false)] {
+            let to = format!("{node}:{port}");
+            assert_eq!(dial_tcp(&t.ns["atlp1"], &to).await, open, "{to}");
+        }
+    }
+    assert!(!link_local_open().await);
+    // The node still reaches the container.
+    for to in ["10.0.0.2:7", "[fd10::2]:7"] {
+        assert!(ask_vrf("atl-vrf100", to).await.unwrap_or_default().starts_with("atlp1 "), "{to}");
+    }
 }
 
 /// Thousands of elements fit one transaction.
@@ -658,37 +791,3 @@ async fn deletes() {
     delete().unwrap();
     assert_eq!(run("nft list tables", ""), "");
 }
-/// Containers reach the DNS server of their node and nothing else on it.
-#[tokio::test]
-#[ignore = "needs root"]
-async fn node_ports() {
-    let p = domain(100, 5, true);
-    let mut t = TestNode::new(&[p]).await;
-    t.containers(&[("atlp1", p, "10.0.0.2", "fd10::2")]).await;
-    let addresses = run("ip -6 -o addr show dev atlp1 scope link", "");
-    let link_local = addresses.split_whitespace().nth(3).unwrap().split('/').next().unwrap();
-    for port in [53, 7441] {
-        serve_tcp(&t.node.path, port).await;
-    }
-    let script = format!("exec 3<>/dev/tcp/{link_local}%eth0/7441 && head -c 2 <&3");
-    let link_local_open = async || {
-        let script = script.clone();
-        let dial = move || Ok(Command::new("timeout").args(["2", "bash", "-c", &script]).output()?);
-        in_netns(&t.ns["atlp1"], dial).await.unwrap().stdout == b"hi"
-    };
-    assert!(link_local_open().await, "without the table everything is open");
-
-    apply(&State { zones: vec![zone(p)], ..Default::default() }).unwrap();
-    for node in ["169.254.1.53", "[fd00:a7e1::53]"] {
-        for (port, open) in [(53, true), (7441, false)] {
-            let to = format!("{node}:{port}");
-            assert_eq!(dial_tcp(&t.ns["atlp1"], &to).await, open, "{to}");
-        }
-    }
-    assert!(!link_local_open().await);
-    // The node still reaches the container.
-    for to in ["10.0.0.2:7", "[fd10::2]:7"] {
-        assert!(ask_vrf("atl-vrf100", to).await.unwrap_or_default().starts_with("atlp1 "), "{to}");
-    }
-}
-

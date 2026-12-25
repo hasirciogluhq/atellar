@@ -24,6 +24,9 @@
 //! direction, zone 0 on the reply, where SNAT to the grant address keeps equal
 //! targets of two domains apart. See `ruleset::grants`.
 //!
+//! Public ports lead from the node's addresses to a container, whatever its
+//! domain, and keep the client's address. See `ruleset::public`.
+//!
 //! NetworkPolicy is enforced in the forward hook for new connections of the
 //! Default domain that come from a local container; decapsulated packets were
 //! checked at their source node. It does not apply between a container and its
@@ -31,6 +34,7 @@
 //! ingress tunnels) reaches every container.
 #![cfg(target_os = "linux")]
 
+mod conntrack;
 mod netlink;
 mod policy;
 mod ruleset;
@@ -39,9 +43,11 @@ mod table;
 mod tests;
 
 use std::net::{IpAddr, SocketAddr};
+use std::ops::RangeInclusive;
 
 use anyhow::Result;
 use atellar_api::v1;
+use atellar_datapath_abi::PUBLIC_MARK;
 
 /// A routing domain present on the node.
 #[derive(Clone, Debug)]
@@ -82,12 +88,30 @@ pub struct Grant {
     pub sources: Vec<IpAddr>,
 }
 
+/// Public ports of a container of this node. Those of all containers must not
+/// overlap.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PublicPort {
+    /// The domain of the container.
+    pub zone: u16,
+    pub addr: IpAddr,
+    /// IPPROTO_TCP or IPPROTO_UDP.
+    pub proto: u8,
+    pub ports: RangeInclusive<u16>,
+    /// The port of the container that the first one leads to. Only a single
+    /// port may differ from it.
+    pub target: u16,
+}
+
 /// The whole content of the table.
 #[derive(Clone, Debug, Default)]
 pub struct State<'a> {
     pub zones: Vec<Zone>,
     pub services: Vec<Service>,
     pub grants: Vec<Grant>,
+    pub public: Vec<PublicPort>,
+    /// The addresses of this node that public ports are open on.
+    pub addresses: Vec<IpAddr>,
     /// Zone of the Default domain; `None` when it is not on this node.
     pub default_zone: Option<u16>,
     /// NetworkPolicy of the Default domain; `None` allows everything.
@@ -101,6 +125,13 @@ pub struct State<'a> {
 /// network namespace of the calling thread.
 pub fn apply(state: &State) -> Result<()> {
     ruleset::build(state)?.commit()
+}
+
+/// Ends the tracked connections to public ports of a container that is gone or
+/// has other ports now. Without this, datagrams of a known client would go on to
+/// the old address forever.
+pub fn forget(zone: u16, addr: IpAddr) -> Result<()> {
+    conntrack::delete(PUBLIC_MARK | u32::from(zone), addr)
 }
 
 /// Removes the table; removing a missing one is fine.

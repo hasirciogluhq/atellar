@@ -14,6 +14,11 @@ pub const MAPS_VERSION: u32 = 1;
 /// are addressed to it when they re-enter the stack.
 pub const HOST_MAC: [u8; 6] = [0x02, 0xa7, 0xe1, 0x00, 0x00, 0x01];
 
+/// Set in the skb and ct mark of connections to public ports of containers, next
+/// to the zone in the low 16 bits. A packet with nothing else in its mark follows
+/// the host's routes.
+pub const PUBLIC_MARK: u32 = 0x2_0000;
+
 /// UDP port of encapsulated packets.
 pub const ENCAP_PORT: u16 = 7472;
 pub const ENCAP_MAGIC: u16 = 0xA7E1;

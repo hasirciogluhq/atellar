@@ -70,8 +70,8 @@ async fn domain() {
     ip("route add default via 192.0.2.254");
     ip("-6 route add default via fd99::fe");
 
-    assert!(e.ensure_domain(Domain { id: 7, zone: 0, egress: true }).await.is_err(), "zone 0 is reserved");
-    let mut d = Domain { id: 7, zone: 3, egress: true };
+    assert!(e.ensure_domain(Domain { id: 7, zone: 0, egress: true, public: false }).await.is_err(), "zone 0 is reserved");
+    let mut d = Domain { id: 7, zone: 3, egress: true, public: false };
     let links = e.ensure_domain(d).await.unwrap();
     assert_eq!(e.ensure_domain(d).await.unwrap(), links, "second ensure_domain");
     let (vrf, tx) = (link(&node, "atl-vrf7").await, link(&node, "atl-tx7").await);
@@ -114,6 +114,19 @@ async fn domain() {
     defaults.sort();
     assert_eq!(defaults, unreachable.iter().collect::<Vec<_>>(), "default routes after disabling egress");
 
+    // Public ports without egress: the default route is there for the reverse
+    // path filter, but not for packets of containers.
+    for public in [true, false] {
+        d.public = public;
+        e.ensure_domain(d).await.unwrap();
+        assert_eq!(table_routes(&node, 1003).await.contains(&"0.0.0.0/0 via 192.0.2.253".to_owned()), public);
+        for priority in [997, 998] {
+            assert_eq!(has_rule(&node, AddressFamily::Inet, 1003, priority, &[]).await, public, "rule {priority}");
+        }
+        let get = Command::new("ip").args(["route", "get", "198.51.100.1", "mark", "3"]).output().unwrap();
+        assert!(!get.status.success(), "a container gets out with public {public}");
+    }
+
     // Remote prefixes are declarative.
     let nets = |l: &[&str]| l.iter().map(|p| p.parse().unwrap()).collect::<Vec<IpNet>>();
     e.set_remote(7, &nets(&["10.9.0.0/16", "fd09::/48"])).await.unwrap();
@@ -150,7 +163,7 @@ async fn adopts_and_repairs() {
     let mut node = Node::new().await;
     ip("link add atl-vrf100 type vrf table 1005");
     ip("link add atl-tx100 mtu 1400 type dummy");
-    let d = Domain { id: 100, zone: 5, egress: false };
+    let d = Domain { id: 100, zone: 5, egress: false, public: false };
     let links = Links { vrf: link(&node, "atl-vrf100").await.index, tx: link(&node, "atl-tx100").await.index };
     assert_eq!(node.endpoints.ensure_domain(d).await.unwrap(), links);
     let tx = link(&node, "atl-tx100").await;
@@ -186,7 +199,7 @@ async fn adopts_and_repairs() {
 async fn containers() {
     let mut node = Node::new().await;
     for (id, zone) in [(1, 1), (100, 5), (200, 6)] {
-        let d = Domain { id, zone, egress: false };
+        let d = Domain { id, zone, egress: false, public: false };
         node.endpoints.ensure_domain(d).await.unwrap();
         // As agents before 2.0 did: this drops the local route of the address.
         ip(&format!("addr replace fd00:a7e1::53/128 dev atl-vrf{id} nodad"));

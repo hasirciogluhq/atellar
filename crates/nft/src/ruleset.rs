@@ -7,17 +7,17 @@ use std::{
 
 use anyhow::Result;
 use atellar_api::v1;
-use atellar_datapath_abi::ENCAP_PORT;
+use atellar_datapath_abi::{ENCAP_PORT, PUBLIC_MARK};
 use nix::libc;
 
 use crate::{
-    Grant, Service, State,
+    Grant, PublicPort, Service, State,
     netlink::Batch,
     policy::{ALLOW_FIELDS, addresses, compile_allow, port_key, proto_key},
     table::{
         ADDR4, ADDR6, ANONYMOUS, Element,
         Field::{self, CtMark, Dst, Port, Proto, Src},
-        IFNAME, INTEGER, INTERVAL, MARK, NFT_META_SDIFNAME, PORT, Rule, Set, Table, VERDICT, Value, Verdict, key_type,
+        IFNAME, INTEGER, IP_CT_DIR_ORIGINAL, INTERVAL, MARK, NFT_META_SDIFNAME, PORT, Rule, Set, Table, VERDICT, Value, Verdict, key_type,
         octets, reg,
     },
 };
@@ -65,6 +65,9 @@ pub fn build(state: &State) -> Result<Batch> {
     // gets it on the original direction only.
     t.rule("raw_pre", zone().eq(reg(0), &zone_key(0)).verdict(Verdict::Return));
     grants(&mut t, state.default_zone, &state.grants);
+    if !state.public.is_empty() {
+        public(&mut t, state);
+    }
     for v6 in FAMILIES {
         let addrs = services(&mut t, v6, &state.services);
         let rule = Rule::new().family(v6).load(v6, &[Field::Zone, Dst]).in_set(&addrs, reg(0));
@@ -110,7 +113,7 @@ pub fn build(state: &State) -> Result<Batch> {
     );
 
     if let (Some(zone), Some(policy)) = (state.default_zone, state.policy) {
-        enforce(&mut t, zone, policy)?;
+        enforce(&mut t, zone, policy, !state.public.is_empty())?;
     }
 
     // Encapsulated packets only from backbone interfaces.
@@ -127,13 +130,10 @@ pub fn build(state: &State) -> Result<Batch> {
             .not_in_set(&backbone, reg(0))
             .verdict(Verdict::Drop),
     );
+    from_containers(&mut t);
     Ok(t.finish())
 }
 
-    from_containers(&mut t);
-/// Connects the Default domain to granted addresses of other domains. A granted
-/// connection has [`GRANTED`] and its target zone in the ct mark, and every
-/// packet of it, in both directions, is checked against the grants, so removing
 /// Lets containers reach nothing on their node but the DNS server: sockets of
 /// the host that listen on every address would also answer on the node's DNS
 /// and link-local addresses in every domain. Answers to connections of the node
@@ -161,6 +161,9 @@ fn from_containers(t: &mut Table) {
     t.rule("node", Rule::new().verdict(Verdict::Drop));
 }
 
+/// Connects the Default domain to granted addresses of other domains. A granted
+/// connection has [`GRANTED`] and its target zone in the ct mark, and every
+/// packet of it, in both directions, is checked against the grants, so removing
 /// one cuts its connections:
 ///
 /// ```text
@@ -241,7 +244,114 @@ fn grants(t: &mut Table, default_zone: Option<u16>, grants: &[Grant]) {
         t.rule("mangle_pre", to_snat().verdict(Verdict::Drop));
 
         balance(t, v6, "grant_svc", CtMark, targets);
-        t.rule("nat_post", Rule::new().family(v6).granted().snat(snat));
+        t.rule("nat_post", Rule::new().family(v6).granted().immediate(reg(0), &octets(snat)).snat(v6, reg(0)));
+    }
+}
+
+/// Leads connections to public ports of containers. They have [`PUBLIC_MARK`] and
+/// the zone of the container in the ct mark. Clients outside have zone 0, like
+/// the answers to them; a container of this node has the zone of its domain on
+/// the original direction and reaches the port as if it came from another node,
+/// with the node's address as its source. That takes egress, too:
+///
+/// ```text
+/// raw     answers: zone on the original direction only, also without egress
+/// nat     DNAT to the container, SNAT for clients of this node
+/// mangle  original: skb mark = ct mark, the domain of the container
+///         reply:    from that domain only; skb mark = where the client is
+/// ```
+fn public(t: &mut Table, state: &State) {
+    let mark = |zone: u16| PUBLIC_MARK | u32::from(zone);
+    let clients: Vec<Element> = std::iter::once(0)
+        .chain(state.zones.iter().filter(|z| z.egress).map(|z| z.zone))
+        .map(|z| Element { value: Value::Data(mark(z).to_ne_bytes().into()), ..zone_key(z).to_vec().into() })
+        .collect();
+    let clients = t.set("public_client", &[MARK], &[MARK], 0, &clients);
+    let servers = state.zones.iter().map(|z| [mark(z.zone).to_ne_bytes(), zone_key(z.zone)].concat()).collect();
+    let servers = t.set("public_zone", &key_type(false, &[CtMark, Field::Zone]), &[], 0, &elements(servers));
+
+    t.rule(
+        "mangle_pre",
+        Rule::new()
+            .public()
+            .ct(libc::NFT_CT_DIRECTION, reg(0))
+            .eq(reg(0), &[IP_CT_DIR_ORIGINAL])
+            .ct(libc::NFT_CT_MARK, reg(0))
+            .set_meta(libc::NFT_META_MARK, reg(0))
+            .verdict(Verdict::Accept),
+    );
+    t.rule(
+        "mangle_pre",
+        Rule::new()
+            .public()
+            .load(false, &[CtMark, Field::Zone])
+            .in_set(&servers, reg(0))
+            .ct_original(libc::NFT_CT_ZONE, reg(0))
+            .map(&clients, reg(0), reg(0))
+            .set_meta(libc::NFT_META_MARK, reg(0))
+            .verdict(Verdict::Accept),
+    );
+    t.rule("mangle_pre", Rule::new().public().verdict(Verdict::Drop));
+
+    for v6 in FAMILIES {
+        let fam = suffix(v6);
+        let ports = || state.public.iter().filter(|p| p.addr.is_ipv6() == v6);
+        let sources = ports().map(|p| [&zone_key(p.zone)[..], &octets(p.addr)].concat()).collect();
+        let sources =
+            t.set(&format!("public_src{fam}"), &key_type(v6, &[Field::Zone, Src]), &[], 0, &elements(sources));
+        let link_local: &[u8] = if v6 { &[0xfd, 0, 0xa7, 0xe1] } else { &[169, 254] };
+        t.rule(
+            "raw_pre",
+            Rule::new()
+                .family(v6)
+                .load(v6, &[Dst])
+                .ne(reg(0), link_local)
+                .load(v6, &[Field::Zone, Src])
+                .in_set(&sources, reg(0))
+                .route_oifname(reg(4))
+                .ne(reg(4), DOMAIN_LINKS)
+                .set_ct_original_zone(reg(0))
+                .verdict(Verdict::Accept),
+        );
+
+        let own = state.addresses.iter().map(IpAddr::to_canonical).filter(|a| a.is_ipv6() == v6);
+        let own =
+            t.set(&format!("public_addr{fam}"), &key_type(v6, &[Dst]), &[], 0, &elements(own.map(octets).collect()));
+        let element = |p: &PublicPort, target: &[u8]| {
+            let key = |port: &u16| [proto_key(p.proto), port_key(*port)].concat();
+            Element {
+                end: Some(key(p.ports.end())),
+                value: Value::Data([&mark(p.zone).to_ne_bytes()[..], &octets(p.addr), target].concat()),
+                ..key(p.ports.start()).into()
+            }
+        };
+        let (addr, words) = if v6 { (ADDR6, 4) } else { (ADDR4, 1) };
+        let same: Vec<_> = ports().filter(|p| p.target == *p.ports.start()).map(|p| element(p, &[])).collect();
+        let other: Vec<_> =
+            ports().filter(|p| p.target != *p.ports.start()).map(|p| element(p, &port_key(p.target))).collect();
+        let fields = [Proto, Port];
+        let same = t.set(&format!("public{fam}"), &key_type(v6, &fields), &[MARK, addr], INTERVAL, &same);
+        let other = t.set(&format!("public_port{fam}"), &key_type(v6, &fields), &[MARK, addr, PORT], INTERVAL, &other);
+        for (map, port) in [(&same, None), (&other, Some(reg(5 + words)))] {
+            t.rule(
+                "nat_pre",
+                Rule::new()
+                    .family(v6)
+                    .ct_original(libc::NFT_CT_ZONE, reg(0))
+                    .map(&clients, reg(0), reg(0))
+                    .load(v6, &[Dst])
+                    .in_set(&own, reg(0))
+                    .load(v6, &fields)
+                    .map(map, reg(0), reg(4))
+                    .set_ct(libc::NFT_CT_MARK, reg(4))
+                    .set_meta(libc::NFT_META_MARK, reg(4))
+                    .dnat(v6, reg(5), port),
+            );
+        }
+        t.rule(
+            "nat_post",
+            Rule::new().family(v6).public().client_inside().load_original_dst(v6, reg(0)).snat(v6, reg(0)),
+        );
     }
 }
 
@@ -267,7 +377,8 @@ fn services(t: &mut Table, v6: bool, services: &[Service]) -> Set {
             .ne(reg(0), &[0; 4])
             .load(v6, &[Src, Dst])
             .in_set(&hairpins, reg(0))
-            .snat(if v6 { HAIRPIN6 } else { HAIRPIN4 }),
+            .immediate(reg(0), &octets(if v6 { HAIRPIN6 } else { HAIRPIN4 }))
+            .snat(v6, reg(0)),
     );
     addrs
 }
@@ -320,7 +431,7 @@ fn dnat(t: &mut Table, chain: &str, v6: bool, backends: &[SocketAddr]) {
     // The backend address starts at reg(4), its port follows it.
     t.rule(
         chain,
-        Rule::new().random(backends.len(), reg(0)).map(&map, reg(0), reg(4)).dnat(v6, reg(4), reg(4 + words)),
+        Rule::new().random(backends.len(), reg(0)).map(&map, reg(0), reg(4)).dnat(v6, reg(4), Some(reg(4 + words))),
     );
 }
 
@@ -333,9 +444,10 @@ fn dnat(t: &mut Table, chain: &str, v6: bool, backends: &[SocketAddr]) {
 /// ```
 ///
 /// The allow checks are chains that return on a match and drop otherwise, so a
-/// packet whose fields cannot be loaded is dropped too.
-fn enforce(t: &mut Table, default_zone: u16, policy: &v1::PolicySet) -> Result<()> {
-    t.rule("forward", zone().ne(reg(0), &zone_key(default_zone)).verdict(Verdict::Accept));
+/// packet whose fields cannot be loaded is dropped too. A container using a
+/// public port of its own node is checked as if the port were on another one:
+/// it goes to the node's address, and comes from it.
+fn enforce(t: &mut Table, default_zone: u16, policy: &v1::PolicySet, public: bool) -> Result<()> {
     t.rule(
         "forward",
         Rule::new()
@@ -344,6 +456,11 @@ fn enforce(t: &mut Table, default_zone: u16, policy: &v1::PolicySet) -> Result<(
             .ne(reg(0), &[0; 4])
             .verdict(Verdict::Accept),
     );
+    if public {
+        t.chain("public");
+        t.rule("forward", Rule::new().public().client_inside().verdict(Verdict::Goto("public".into())));
+    }
+    t.rule("forward", zone().ne(reg(0), &zone_key(default_zone)).verdict(Verdict::Accept));
     // Decapsulated from another node (re-entered through atl-tx): checked there.
     t.rule("forward", Rule::new().meta(NFT_META_SDIFNAME, reg(0)).eq(reg(0), b"atl-tx").verdict(Verdict::Accept));
     for (direction, side, restricted, allow) in [
@@ -353,21 +470,55 @@ fn enforce(t: &mut Table, default_zone: u16, policy: &v1::PolicySet) -> Result<(
         let families = FAMILIES.into_iter().zip(addresses(restricted)?).zip(compile_allow(allow, side)?);
         for ((v6, restricted), allow) in families {
             let name = format!("{direction}{}", suffix(v6));
+            let public_name = format!("public_{name}");
             t.chain(&name);
+            if public {
+                t.chain(&public_name);
+            }
             for (part, (fields, ranges)) in ALLOW_FIELDS.into_iter().zip(&allow).enumerate() {
                 let set = t.set(&format!("{name}_allow{part}"), &key_type(v6, fields), &[], INTERVAL, ranges);
                 t.rule(&name, Rule::new().load(v6, fields).in_set(&set, reg(0)).verdict(Verdict::Return));
+                if public {
+                    let rule = match side {
+                        Src => Rule::new().load_original(v6),
+                        _ => Rule::new().load(v6, fields).load_original_dst(v6, reg(0)),
+                    };
+                    t.rule(&public_name, rule.in_set(&set, reg(0)).verdict(Verdict::Return));
+                }
             }
             t.rule(&name, Rule::new().verdict(Verdict::Drop));
             let restricted = t.set(&format!("{name}_restricted"), &key_type(v6, &[side]), &[], 0, &restricted);
-            let rule = Rule::new().family(v6).load(v6, &[side]).in_set(&restricted, reg(0));
-            t.rule("forward", rule.verdict(Verdict::Jump(name)));
+            let rule = || Rule::new().family(v6).load(v6, &[side]).in_set(&restricted, reg(0));
+            t.rule("forward", rule().verdict(Verdict::Jump(name)));
+            if public {
+                t.rule(&public_name, Rule::new().verdict(Verdict::Drop));
+                let rule = match side {
+                    // The zone of the client: other domains have equal addresses.
+                    Src => Rule::new().ct_original(libc::NFT_CT_ZONE, reg(0)),
+                    _ => zone(),
+                };
+                let rule = rule.eq(reg(0), &zone_key(default_zone)).family(v6).load(v6, &[side]);
+                t.rule("public", rule.in_set(&restricted, reg(0)).verdict(Verdict::Jump(public_name)));
+            }
         }
+    }
+    if public {
+        t.rule("public", Rule::new().verdict(Verdict::Accept));
     }
     Ok(())
 }
 
 impl Rule {
+    /// Goes on for packets of a connection to a public port.
+    fn public(self) -> Self {
+        self.ct(libc::NFT_CT_MARK, reg(0)).and(reg(0), PUBLIC_MARK).ne(reg(0), &[0; 4])
+    }
+
+    /// Goes on for packets of a connection that a container of this node began.
+    fn client_inside(self) -> Self {
+        self.ct_original(libc::NFT_CT_ZONE, reg(0)).ne(reg(0), &zone_key(0))
+    }
+
     /// Goes on for packets of a granted connection.
     fn granted(self) -> Self {
         self.ct(libc::NFT_CT_MARK, reg(0)).and(reg(0), GRANTED).ne(reg(0), &[0; 4])

@@ -87,7 +87,7 @@ const NFTA_NG_DREG: u16 = 1;
 const NFTA_NG_MODULUS: u16 = 2;
 const NFTA_NG_TYPE: u16 = 3;
 const NFT_SET_CONCAT: c_int = 0x80;
-const IP_CT_DIR_ORIGINAL: u8 = 0;
+pub const IP_CT_DIR_ORIGINAL: u8 = 0;
 
 /// The VRF slave a packet arrived on (kernel 5.5), while NFT_META_IIFNAME is
 /// the VRF itself.
@@ -529,7 +529,13 @@ impl Rule {
             .ct_original(libc::NFT_CT_PROTO_DST, reg(2 * words + 1))
     }
 
-    fn ct_original(self, key: c_int, dreg: c_int) -> Self {
+    /// Loads the first destination address of the connection.
+    pub fn load_original_dst(self, v6: bool, dreg: c_int) -> Self {
+        self.ct_original(if v6 { libc::NFT_CT_DST_IP6 } else { libc::NFT_CT_DST_IP }, dreg)
+    }
+
+    /// Loads NFT_CT_`key` of the original direction into a register.
+    pub fn ct_original(self, key: c_int, dreg: c_int) -> Self {
         self.expr("ct", |a| {
             a.int(NFTA_CT_KEY, key).int(NFTA_CT_DREG, dreg).bytes(NFTA_CT_DIRECTION, &[IP_CT_DIR_ORIGINAL]);
         })
@@ -556,20 +562,23 @@ impl Rule {
         })
     }
 
-    /// Rewrites the destination to the address and port in registers.
-    pub fn dnat(self, v6: bool, addr: c_int, port: c_int) -> Self {
+    /// Rewrites the destination to the address in a register, and the port to
+    /// that in another one if there is one.
+    pub fn dnat(self, v6: bool, addr: c_int, port: Option<c_int>) -> Self {
         self.expr("nat", |a| {
             a.int(NFTA_NAT_TYPE, libc::NFT_NAT_DNAT).int(NFTA_NAT_FAMILY, nfproto(v6));
-            a.int(NFTA_NAT_REG_ADDR_MIN, addr).int(NFTA_NAT_REG_PROTO_MIN, port);
+            a.int(NFTA_NAT_REG_ADDR_MIN, addr);
+            if let Some(port) = port {
+                a.int(NFTA_NAT_REG_PROTO_MIN, port);
+            }
         })
     }
 
-    /// Rewrites the source address to `addr`. Overwrites the registers from
-    /// `reg(0)`.
-    pub fn snat(self, addr: IpAddr) -> Self {
-        self.immediate(reg(0), &octets(addr)).expr("nat", |a| {
-            a.int(NFTA_NAT_TYPE, libc::NFT_NAT_SNAT).int(NFTA_NAT_FAMILY, nfproto(addr.is_ipv6()));
-            a.int(NFTA_NAT_REG_ADDR_MIN, reg(0));
+    /// Rewrites the source address to the one in a register.
+    pub fn snat(self, v6: bool, addr: c_int) -> Self {
+        self.expr("nat", |a| {
+            a.int(NFTA_NAT_TYPE, libc::NFT_NAT_SNAT).int(NFTA_NAT_FAMILY, nfproto(v6));
+            a.int(NFTA_NAT_REG_ADDR_MIN, addr);
         })
     }
 

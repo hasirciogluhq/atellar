@@ -32,7 +32,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use atellar_datapath_abi::HOST_MAC;
+use atellar_datapath_abi::{HOST_MAC, PUBLIC_MARK};
 use ipnet::IpNet;
 use nix::libc;
 use rtnetlink::{
@@ -74,6 +74,8 @@ const TABLE_LOCAL: u32 = libc::RT_TABLE_LOCAL as u32;
 /// domain interface at all). The local table follows, moved from 0 so that host
 /// addresses never capture traffic of a domain whose addresses overlap them.
 const MARK_RULE_PRIORITY: u32 = 999;
+/// In front of the zone fwmark rules, see [`Endpoints::confine`].
+const CONFINE_RULE_PRIORITIES: [u32; 2] = [997, 998];
 const LOCAL_RULE_PRIORITY: u32 = 1002;
 /// The lowest route priority.
 const UNREACHABLE_METRIC: u32 = 4278198272;
@@ -87,6 +89,8 @@ pub struct Domain {
     pub zone: u16,
     /// Internet egress through the host's default routes.
     pub egress: bool,
+    /// Containers with public ports.
+    pub public: bool,
 }
 
 /// The interface indexes of a routing domain.
@@ -173,6 +177,12 @@ impl Endpoints {
         let tx = self.host.ensure_link(&tx_name, InfoKind::Dummy, LinkDummy::new(&tx_name).build()).await?;
         self.host.adjust_link(&tx, Some(MTU), Some(HOST_MAC), Some(vrf.index)).await?;
         self.ensure_dns(vrf.index, table).await.with_context(|| format!("DNS addresses on {vrf_name}"))?;
+        // The IPv4 reverse path filter looks up the way back to a client of a
+        // public port in this table and without a mark.
+        let confined = d.public && !d.egress;
+        if confined {
+            self.confine(d.zone, table, true).await?;
+        }
         for family in FAMILIES {
             let unreachable =
                 route(default_net(family), table).kind(RouteType::Unreachable).priority(UNREACHABLE_METRIC).build();
@@ -180,9 +190,28 @@ impl Endpoints {
             let mut mark = rule(family, table, MARK_RULE_PRIORITY);
             mark.attributes.extend([RuleAttribute::FwMark(d.zone.into()), RuleAttribute::FwMask(0xffff)]);
             self.host.add_rule(mark).await?;
-            self.set_egress(table, family, d.egress).await.with_context(|| format!("egress in table {table}"))?;
+            let on = d.egress || (confined && family == AddressFamily::Inet);
+            self.set_egress(table, family, on).await.with_context(|| format!("egress in table {table}"))?;
+        }
+        if !confined {
+            self.confine(d.zone, table, false).await?;
         }
         Ok(Links { vrf: vrf.index, tx: tx.index })
+    }
+
+    /// Keeps the marked IPv4 packets of a domain, which all those of containers
+    /// are, from the default routes of its table.
+    async fn confine(&self, zone: u16, table: u32, on: bool) -> Result<()> {
+        let [mut inside, mut outside] = CONFINE_RULE_PRIORITIES.map(|p| rule(AddressFamily::Inet, table, p));
+        for r in [&mut inside, &mut outside] {
+            r.attributes.extend([RuleAttribute::FwMark(zone.into()), RuleAttribute::FwMask(0xffff)]);
+        }
+        inside.attributes.push(RuleAttribute::SuppressPrefixLen(0));
+        outside.header.action = RuleAction::Unreachable;
+        for r in [inside, outside] {
+            if on { self.host.add_rule(r).await? } else { self.host.delete_rule(r).await? }
+        }
+        Ok(())
     }
 
     /// Puts the DNS addresses on a VRF device. The kernel drops the local route
@@ -200,8 +229,9 @@ impl Endpoints {
     }
 
     /// Enables forwarding, lets host sockets not bound to a VRF accept
-    /// connections from every VRF (the DNS server), and moves the local table
-    /// rule after the l3mdev rule. Interfaces accepting router advertisements
+    /// connections from every VRF (the DNS server), moves the local table rule
+    /// after the l3mdev rule, and sends answers of public ports by the host's
+    /// routes. Interfaces accepting router advertisements
     /// keep accepting them with forwarding on, so the host keeps its SLAAC
     /// default route.
     async fn host_settings(&self) -> Result<()> {
@@ -218,6 +248,9 @@ impl Endpoints {
         for family in FAMILIES {
             self.host.add_rule(rule(family, TABLE_LOCAL, LOCAL_RULE_PRIORITY)).await?;
             self.host.delete_rule(rule(family, TABLE_LOCAL, 0)).await.context("local rule at 0")?;
+            let mut public = rule(family, TABLE_MAIN, MARK_RULE_PRIORITY);
+            public.attributes.extend([RuleAttribute::FwMark(PUBLIC_MARK), RuleAttribute::FwMask(u32::MAX)]);
+            self.host.add_rule(public).await?;
         }
         Ok(())
     }
