@@ -66,28 +66,26 @@ struct Rule {
 /// An address or CIDR as it appears in a PolicySet.
 #[derive(Clone, Debug)]
 struct Range {
-    v4: bool,
+    net: IpNet,
     text: String,
 }
 
 /// The addresses of a node's containers.
 type ByNode = HashMap<String, Vec<Range>>;
 
-/// The containers of every Default namespace.
+/// The containers of every namespace.
 type Containers<'a> = HashMap<&'a str, (&'a v1::Namespace, Vec<&'a Endpoint<'a>>)>;
 
-/// Resolves the selectors of every policy in a Default namespace. Policies,
-/// namespaces and endpoints outside Default namespaces are ignored.
+/// Resolves the selectors of every policy in a Default namespace; policies in
+/// Private ones are ignored. Their endpoints can still be peers, with the
+/// addresses they have in the Default domain.
 pub fn compile<'a>(
     policies: impl IntoIterator<Item = &'a v1::NetworkPolicy>,
     namespaces: impl IntoIterator<Item = &'a v1::Namespace>,
     endpoints: &[Endpoint<'_>],
 ) -> Compiled {
-    let mut containers: Containers<'_> = namespaces
-        .into_iter()
-        .filter(|ns| ns.network_type == v1::NetworkType::Default)
-        .map(|ns| (ns.meta.name.as_str(), (ns, Vec::new())))
-        .collect();
+    let mut containers: Containers<'_> =
+        namespaces.into_iter().map(|ns| (ns.meta.name.as_str(), (ns, Vec::new()))).collect();
     for ep in endpoints {
         if let Some((_, endpoints)) = containers.get_mut(ep.namespace) {
             endpoints.push(ep);
@@ -97,7 +95,10 @@ pub fn compile<'a>(
     let mut compiled = Compiled::default();
     let mut restricted = BTreeSet::new();
     for p in policies {
-        let Some((_, endpoints)) = containers.get(p.meta.namespace.as_str()) else { continue };
+        let Some((ns, endpoints)) = containers.get(p.meta.namespace.as_str()) else { continue };
+        if ns.network_type != v1::NetworkType::Default {
+            continue;
+        }
         let mut selected = ByNode::new();
         add(&mut selected, endpoints, &p.selector);
         let direction = |rules: &[v1::PolicyRule]| Direction {
@@ -157,11 +158,25 @@ fn add(by_node: &mut ByNode, endpoints: &[&Endpoint<'_>], selector: &Map<String,
 
 /// A single address is written without its prefix length.
 fn range(addr: IpAddr, prefix_len: u8) -> Range {
-    let single = prefix_len == if addr.is_ipv4() { 32 } else { 128 };
-    Range { v4: addr.is_ipv4(), text: if single { addr.to_string() } else { format!("{addr}/{prefix_len}") } }
+    let net = IpNet::new_assert(addr, prefix_len);
+    Range { net, text: if prefix_len == net.max_prefix_len() { addr.to_string() } else { net.to_string() } }
 }
 
 impl Compiled {
+    /// Whether the policies of `src` let it connect to `dst` with `service`, a
+    /// protocol number and a port.
+    pub fn allows_egress(&self, src: IpAddr, dst: IpAddr, service: (i32, i32)) -> bool {
+        let is = |addr: IpAddr| move |r: &Range| r.net.contains(&addr);
+        let mut policies = self.egress.iter().filter(|d| d.selected.values().flatten().any(is(src))).peekable();
+        let port = |(protocol, port): &(i32, i32)| {
+            *protocol == 0 || (*protocol == service.0 && (*port == 0 || *port == service.1))
+        };
+        policies.peek().is_none()
+            || policies
+                .flat_map(|d| &d.rules)
+                .any(|r| r.ports.iter().any(port) && r.peers.values().flatten().chain(&r.cidrs).any(is(dst)))
+    }
+
     /// The PolicySet `node` enforces.
     pub fn node(&self, node: &str) -> v1::PolicySet {
         let mut egress_restricted = BTreeSet::new();
@@ -202,7 +217,7 @@ impl<'a> Entries<'a> {
         ports: &[(i32, i32)],
     ) {
         for src in sources {
-            for dst in destinations.clone().filter(|dst| dst.v4 == src.v4) {
+            for dst in destinations.clone().filter(|dst| dst.net.addr().is_ipv4() == src.net.addr().is_ipv4()) {
                 self.0.extend(ports.iter().map(|(protocol, port)| (&*src.text, &*dst.text, *protocol, *port)));
             }
         }
@@ -333,8 +348,9 @@ mod tests {
             endpoint("web", &web, "n2", "10.0.0.2", "fd00::2"),
             endpoint("web", &api, "n1", "10.0.0.3", "fd00::3"),
             endpoint("db", &db, "n2", "10.0.1.1", "fd00:1::1"),
-            endpoint("priv", &api, "n1", "10.0.0.9", "fd00::9"),
             endpoint("priv", &db, "n2", "10.0.0.8", "fd00::8"),
+            // Without an address in the Default domain.
+            Endpoint { ipv4: None, ipv6: None, ..endpoint("priv", &api, "n1", "10.0.0.9", "fd00::9") },
         ];
         let db_addresses = ["10.0.1.1", "fd00:1::1"];
         let any = Map::default;
@@ -482,6 +498,44 @@ mod tests {
             }
             namespaces.reverse();
             endpoints.reverse();
+        }
+    }
+
+    #[test]
+    fn egress_to_one_address() {
+        let (web, db) = (app("web"), app("db"));
+        let endpoint = |namespace, labels, ipv4: &str| Endpoint {
+            namespace,
+            labels,
+            node: "n1",
+            ipv4: Some(ipv4.parse().unwrap()),
+            ipv6: None,
+        };
+        // The last one is Private and has an alias.
+        let endpoints =
+            [endpoint("web", &web, "10.0.0.1"), endpoint("db", &db, "10.0.1.1"), endpoint("priv", &db, "10.0.0.8")];
+        let any = Map::default;
+        let to = |peers, ports: &[(Protocol, i32)]| vec![egress(policy("web", any()), vec![rule(peers, ports)])];
+        for (name, policies, src, want) in [
+            ("no policy", vec![], "10.0.0.1", true),
+            ("only ingress", vec![ingress(policy("web", any()), vec![])], "10.0.0.1", true),
+            ("nothing allowed", vec![egress(policy("web", any()), vec![])], "10.0.0.1", false),
+            ("another source", vec![egress(policy("web", any()), vec![])], "10.0.1.1", true),
+            ("anywhere", to(vec![], &[]), "10.0.0.1", true),
+            ("the labels of its namespace", to(vec![team("a", app("db"))], &[]), "10.0.0.1", true),
+            ("another namespace", to(vec![team("b", app("db"))], &[]), "10.0.0.1", false),
+            ("its alias", to(vec![cidr("10.0.0.8/32")], &[(TCP, 5432)]), "10.0.0.1", true),
+            ("another port", to(vec![cidr("10.0.0.0/8")], &[(TCP, 80)]), "10.0.0.1", false),
+            ("another protocol", to(vec![cidr("10.0.0.0/8")], &[(UDP, 5432)]), "10.0.0.1", false),
+            ("a protocol", to(vec![cidr("10.0.0.0/8")], &[(TCP, 0)]), "10.0.0.1", true),
+        ] {
+            let compiled = compile(&policies, &namespaces(), &endpoints);
+            let service = (TCP.to_i32(), 5432);
+            assert_eq!(
+                compiled.allows_egress(src.parse().unwrap(), "10.0.0.8".parse().unwrap(), service),
+                want,
+                "{name}"
+            );
         }
     }
 
