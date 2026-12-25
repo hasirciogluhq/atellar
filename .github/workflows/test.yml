@@ -12,9 +12,11 @@ on:
         type: string
         required: true
 
+# A new commit replaces the run of a pull request. On the default branch every commit has its own
+# run, which waits for no other: a macOS runner can take long to come.
 concurrency:
-  group: test-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: test-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
