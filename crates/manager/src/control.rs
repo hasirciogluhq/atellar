@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use atellar_api::v1::__buffa::oneof::env_var;
-use atellar_api::v1::{self, ContainerPhase};
+use atellar_api::v1::{self, ContainerPhase, RolloutState};
 use atellar_api::{ResourceKind, resource};
 use atellar_auth::fingerprint;
 use atellar_stream::{Items, object_key};
@@ -73,6 +73,8 @@ pub struct Wanted<'a> {
     pub jobs: HashMap<String, v1::JobStatus>,
     /// The status of every workload for the Hub.
     pub statuses: Items,
+    /// A rollout waits for time to pass.
+    pub rolling: bool,
 }
 
 /// Tells Jobs with the same name apart.
@@ -136,8 +138,10 @@ pub fn control<'a>(
         // Until the Hub recorded a revision, the containers stay as they are.
         let owned = take("deployment", &d.meta);
         let Some(recorded) = d.history.last() else { continue };
-        let (changes, status) =
-            deployment(d, &revision(&recorded.hash, d, hub, key), &owned, |new, old| occupied.blocked_by(new, old));
+        let revision = revision(&recorded.hash, d, hub, key);
+        let (changes, mut status) = deployment(d, &revision, &owned, |new, old| occupied.blocked_by(new, old), now);
+        status.revision = recorded.revision;
+        wanted.rolling |= status.rollout == RolloutState::Progressing;
         named_after_owner.extend(changes.create);
         wanted.delete.extend(changes.delete);
         put_status(&mut wanted.statuses, "deployments", &d.meta, |meta| v1::Deployment {

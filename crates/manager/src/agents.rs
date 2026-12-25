@@ -294,6 +294,11 @@ impl Manager {
                 ipv6: old.status.ipv6.clone(),
                 alias_ipv4: old.status.alias_ipv4.clone(),
                 alias_ipv6: old.status.alias_ipv6.clone(),
+                ready_change_time: if (old.status.ready, old.status.restarts) == (c.status.ready, c.status.restarts) {
+                    old.status.ready_change_time.clone()
+                } else {
+                    timestamp(SystemTime::now()).into()
+                },
                 ..v1::ContainerStatus::clone(&c.status)
             };
             let changed = old.status.node == node && new != *old.status;

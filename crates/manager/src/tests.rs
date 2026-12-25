@@ -412,6 +412,38 @@ async fn runs_a_cluster() {
     .await;
 }
 
+/// A template that crashes goes away by itself; the old container stays.
+#[tokio::test]
+async fn a_broken_rollout_returns() {
+    let fixture = Fixture::start().await;
+    let replica = fixture.replica(Arc::new(Memory::default())).await;
+    let joined = fixture.join_node(&replica, "n1").await;
+    let mut agent = replica.agent("n1", &joined.api_key, &[]);
+    fixture.deploy("api", 1).await;
+    let good = agent.container().await;
+    agent.report(&good, ContainerPhase::Running);
+    let get_deployment =
+        async || Some(fixture.admin.deployments.get_deployment(get("web", "api")).await.ok()?.into_owned());
+    eventually("the rollout", async || get_deployment().await.filter(|d| d.history[0].worked)).await;
+
+    let mut d = get_deployment().await.unwrap();
+    d.template.get_or_insert_default().spec.get_or_insert_default().image = "broken".into();
+    fixture.admin.deployments.update_deployment(d).await.unwrap();
+    let find = |a: &Agent| a.containers().into_iter().find(|c| c.spec.image == "broken").cloned();
+    let mut broken = agent.until("the new container", find).await;
+    broken.status.get_or_insert_default().restarts = 3;
+    agent.report(&broken, ContainerPhase::Backoff);
+    agent.until("the return", |a| (a.containers().len() == 1).then_some(())).await;
+    assert_eq!(agent.container().await.meta.name, good.meta.name);
+    let d = eventually("the end of the rollout", async || {
+        get_deployment().await.filter(|d| d.status.rollout == v1::RolloutState::Complete)
+    })
+    .await;
+    assert_eq!((d.template.spec.image.as_str(), d.status.revision, d.status.rolled_back_from), ("nginx", 3, 2));
+    let events = fixture.admin.events.list_events(v1::ListRequest::default()).await.unwrap().into_owned();
+    assert!(events.items.iter().any(|e| e.reason == "RolledBack" && e.object == "deployment/api"), "{events:?}");
+}
+
 /// An AccessGrant reaches the nodes at once, and its end does, too.
 #[tokio::test]
 async fn grants_access_to_a_private_namespace() {

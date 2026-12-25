@@ -29,6 +29,8 @@ use crate::place::{Pools, id, pending, public_addresses, schedule};
 use crate::view::{Hub, View, named};
 
 /// Passes also run without changes: CronJobs and hole punching depend on time.
+/// Pause between passes while a Deployment rolls out.
+const ROLLOUT_EVERY: Duration = Duration::from_secs(1);
 const RESYNC_EVERY: Duration = Duration::from_secs(5);
 /// The pause after a pass, which coalesces the changes of a burst, is as long
 /// as the pass took, within these limits.
@@ -57,6 +59,8 @@ pub struct Reconciler {
     /// The status of every Job by [`job_key`]. The Hub's copy is what was sent
     /// to it a while ago.
     jobs: HashMap<String, v1::JobStatus>,
+    /// A rollout waits for time to pass.
+    rolling: bool,
     /// The stream form of the containers by ID, made again only for changed
     /// ones.
     forms: HashMap<String, (Arc<v1::Container>, Arc<v1::Resource>)>,
@@ -72,6 +76,7 @@ impl Reconciler {
             granted: Vec::new(),
             planner: Planner::default(),
             jobs: HashMap::new(),
+            rolling: false,
             forms: HashMap::new(),
         }
     }
@@ -86,6 +91,7 @@ impl Reconciler {
                 // What failed is tried again with the next tick.
                 () = self.manager.wake.notified(), if !failed => {}
                 _ = resync.tick() => self.full = true,
+                () = sleep(ROLLOUT_EVERY), if self.rolling && !failed => {}
             }
             let start = Instant::now();
             let result = self.pass().await;
@@ -166,6 +172,7 @@ impl Reconciler {
             let wanted = control(&manager.name, &hub, key, &nodes, &containers, &jobs, now);
             statuses.extend(wanted.statuses);
             self.jobs = wanted.jobs;
+            self.rolling = wanted.rolling;
             for c in wanted.update {
                 cluster.update(c).await?;
             }
