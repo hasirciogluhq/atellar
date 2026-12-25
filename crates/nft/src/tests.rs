@@ -1,10 +1,8 @@
 //! The tests build a node with the endpoint crate and check behavior end to
-//! end. The node runs with strict reverse path filtering to show the design
-//! works with it.
+//! end.
 
 use std::{
     collections::{BTreeSet, HashMap},
-    fs,
     io::{Read, Write},
     net::Ipv4Addr,
     path::PathBuf,
@@ -48,9 +46,6 @@ struct TestNode {
 impl TestNode {
     async fn new(domains: &[Domain]) -> Self {
         let node = Node::new().await;
-        for f in ["all", "default"] {
-            fs::write(format!("/proc/sys/net/ipv4/conf/{f}/rp_filter"), "1").unwrap();
-        }
         for d in domains {
             node.endpoints.ensure_domain(*d).await.unwrap();
         }

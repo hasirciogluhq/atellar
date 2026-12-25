@@ -99,9 +99,10 @@ jobs:
             sudo modprobe -a vrf wireguard dummy
           }
       # The runtime tests kill and start containerd, so it must not be a service.
-      - name: Start containerd
+      - name: Prepare the runner
         if: matrix.kernel == 'runner'
         run: |
+          sudo apt-get install -y --no-install-recommends wireguard-tools
           docker pull -q busybox:1.37
           docker save busybox:1.37 -o "$RUNNER_TEMP/busybox.tar"
           sudo systemctl stop docker.socket docker containerd

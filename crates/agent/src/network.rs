@@ -1023,6 +1023,7 @@ mod tests {
         ip(format!("link add up0 type veth peer name eth0 netns {}", inet.display()));
         ip("addr add 192.0.2.1/24 dev up0".into());
         ip("link set up0 up".into());
+        ip("route add default via 192.0.2.2".into());
         let inside = format!("--net={}", inet.display());
         for args in ["addr add 192.0.2.2/24 dev eth0", "link set eth0 up"] {
             let mut command = std::process::Command::new("nsenter");

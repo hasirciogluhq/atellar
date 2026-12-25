@@ -2,6 +2,7 @@
 //! and sockets in them. Everything panics on failure and needs root.
 
 use std::{
+    fs,
     io::Read,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::{Path, PathBuf},
@@ -42,6 +43,10 @@ impl Node {
     pub async fn new() -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         unshare(CloneFlags::CLONE_NEWNET).unwrap();
+        // The strictest a host may have it; the namespace would inherit its value.
+        for conf in ["all", "default"] {
+            fs::write(format!("/proc/sys/net/ipv4/conf/{conf}/rp_filter"), "1").unwrap();
+        }
         let endpoints = Endpoints::open().unwrap();
         let lo = endpoints.host.link("lo").await.unwrap().unwrap();
         endpoints.host.adjust_link(&lo, None, None, None).await.unwrap();
