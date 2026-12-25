@@ -21,6 +21,8 @@ pub const WEB_IMAGE: &str = "busybox:1.37";
 
 const NS: &str = "e2e";
 const PRIVATE: &str = "e2e-private";
+/// A Default namespace that no AccessGrant names.
+const OTHER: &str = "e2e-other";
 
 /// Runs the checks whose name contains `only`, one after the other, and fails
 /// if any of them failed. The setup is idempotent, so the suite can be rerun.
@@ -56,6 +58,7 @@ pub async fn run(access: &impl Access, timeouts: Timeouts, only: &str) -> Result
         "a Service name balances over its backends" => service_balances,
         "container names resolve" => container_names,
         "a Private namespace is isolated" => private_isolated,
+        "an AccessGrant opens a Private Service to its sources only" => access_grant,
         "containers reach the internet" => internet,
         "an HTTP Ingress serves HTTPS with an ACME certificate on every ingress node" => http_ingress,
         "a TCP Ingress forwards a public port" => tcp_ingress,
@@ -99,7 +102,10 @@ impl<A: Access> Suite<'_, A> {
         for node in TOPOLOGY.workers() {
             self.run_web(NS, node).await?;
         }
-        self.run_web(PRIVATE, TOPOLOGY.node("c1-w1")?).await?;
+        self.create(&["namespaces", "create", OTHER]).await?;
+        for namespace in [PRIVATE, OTHER] {
+            self.run_web(namespace, TOPOLOGY.node("c1-w1")?).await?;
+        }
         for node in TOPOLOGY.workers() {
             let ip = self.running(NS, &web(&node.name), 300).await?;
             self.ips.insert(&node.name, ip);
@@ -119,10 +125,13 @@ impl<A: Access> Suite<'_, A> {
         let name = web(&node.name);
         let cluster = format!("name={}", node.cluster);
         let selector = format!("e2e/node={}", node.name);
-        let serve = "--args=mkdir -p /www; hostname > /www/index.html; exec httpd -f -p 8080 -h /www";
-        let what = ["containers", "create", &name, "-n", namespace, "--image", WEB_IMAGE, "--label", "app=web"];
+        let on = format!("on={}", node.name);
+        let serve = "--args=mkdir -p /www; hostname > /www/index.html; httpd -p 8081 -h /www; \
+                     exec httpd -f -p 8080 -h /www";
+        let what = ["containers", "create", &name, "-n", namespace, "--image", WEB_IMAGE];
+        let labels = ["--label", "app=web", "--label", &on];
         let place = ["--cluster-selector", &cluster, "--node-selector", &selector];
-        self.create(&[&what[..], &place, &["--command", "sh", "--args=-c", serve]].concat()).await
+        self.create(&[&what[..], &labels, &place, &["--command", "sh", "--args=-c", serve]].concat()).await
     }
 
     /// Waits until a container runs and returns its IPv4 address.
@@ -230,6 +239,77 @@ impl<A: Access> Suite<'_, A> {
         let r = self.fetch(PRIVATE, "c1-w1", &format!("http://{}:8080/", self.ips["c2-w1"])).await?;
         ensure!(!r.ok(), "reached {}", r.out);
         Ok(())
+    }
+
+    /// Two grants open the Private container of c1-w1 to a container of another
+    /// node and to one of another cluster. The others know its addresses, too.
+    async fn access_grant(&self) -> Result<()> {
+        const URL: &str = "http://web.e2e-private.atellar.internal/";
+        self.running(OTHER, &web("c1-w1"), 180).await?;
+        self.create(&["services", "create", "web", "-n", PRIVATE, "--selector", "app=web", "--port", "80:8080"])
+            .await?;
+        let friends = ["c1-w2", "c2-w1"];
+        for friend in friends {
+            let (name, on) = (format!("to-{friend}"), format!("on={friend}"));
+            let from = ["--from", NS, "--from-selector", &on, "--service", "web"];
+            self.create(&[&["access-grants", "create", &name, "-n", PRIVATE], &from[..]].concat()).await?;
+        }
+        for friend in friends {
+            self.timeouts
+                .until("the granted Service", 60, async || {
+                    let r = self.fetch(NS, friend, URL).await?;
+                    ensure!(r.ok() && r.out == web("c1-w1"), "{friend}: {}{}", r.out, r.err);
+                    Ok(Some(()))
+                })
+                .await?;
+        }
+        let own = self.fetch(PRIVATE, "c1-w1", "http://127.0.0.1:8081/").await?;
+        ensure!(own.ok(), "the other port is not open: {}", own.err);
+
+        let status = async |kind: &str, name: &str, field: &str| {
+            let found = self.access.objects(&[kind, "get", name, "-n", PRIVATE]).await?;
+            let address = found.first().and_then(|o| o["status"][field].as_str()).filter(|a| !a.is_empty());
+            address.map(str::to_owned).with_context(|| format!("no {field}"))
+        };
+        let alias = status("containers", &web("c1-w1"), "aliasIpv4").await?;
+        let alias6 = status("containers", &web("c1-w1"), "aliasIpv6").await?;
+        let vip = status("services", "web", "grantedIpv4").await?;
+        let (alias, alias6, vip) =
+            (format!("http://{alias}:8080/"), format!("http://[{alias6}]:8080/"), format!("http://{vip}/"));
+        for url in [&alias, &alias6, &vip] {
+            let r = self.fetch(NS, "c1-w2", url).await?;
+            ensure!(r.ok(), "{url} from c1-w2: {}", r.err);
+        }
+        let other_port = alias.replace(":8080", ":8081");
+        let reverse = format!("http://{}:8080/", self.ips["c1-w2"]);
+        let mut refused =
+            vec![(NS, "c1-w2", other_port.as_str()), (PRIVATE, "c1-w1", &reverse), (PRIVATE, "c1-w1", &alias)];
+        for (namespace, node) in [(NS, "c1-w1"), (NS, "c3-w1"), (OTHER, "c1-w1")] {
+            refused.extend([URL, &alias, &alias6, &vip].map(|url| (namespace, node, url)));
+        }
+        self.unreachable(&refused).await?;
+
+        self.access.cli(&["access-grants", "delete", "to-c1-w2", "-n", PRIVATE]).await?;
+        self.timeouts
+            .until(
+                "the end of the grant",
+                10,
+                async || Ok((!self.fetch(NS, "c1-w2", &alias).await?.ok()).then_some(())),
+            )
+            .await?;
+        self.unreachable(&[URL, &alias6, &vip].map(|url| (NS, "c1-w2", url))).await?;
+        let r = self.fetch(NS, "c2-w1", URL).await?;
+        ensure!(r.ok(), "the other grant ended, too: {}", r.err);
+        Ok(())
+    }
+
+    async fn unreachable(&self, targets: &[(&str, &str, &str)]) -> Result<()> {
+        let tries = targets.iter().map(async |(namespace, node, url)| {
+            let r = self.fetch(namespace, node, url).await?;
+            ensure!(!r.ok(), "{namespace} on {node} reached {url}: {}", r.out);
+            Ok(())
+        });
+        join_all(tries).await.into_iter().collect()
     }
 
     async fn internet(&self) -> Result<()> {
