@@ -359,7 +359,12 @@ fn public(t: &mut Table, state: &State) {
 /// of zone . Service address.
 fn services(t: &mut Table, v6: bool, services: &[Service]) -> Set {
     let services = || services.iter().filter(|s| s.is_ipv6() == v6);
-    let addrs = services().map(|s| [&zone_key(s.zone)[..], &octets(s.addr.ip().to_canonical())].concat()).collect();
+    // The answer to a hairpin address belongs to the connection of the Service,
+    // it is no traffic to the uplink.
+    let hairpin = if v6 { HAIRPIN6 } else { HAIRPIN4 };
+    let addrs = services()
+        .flat_map(|s| [s.addr.ip().to_canonical(), hairpin].map(|ip| [&zone_key(s.zone)[..], &octets(ip)].concat()))
+        .collect();
     let hairpins = services().flat_map(|s| &s.backends).map(|b| octets(b.ip().to_canonical()).repeat(2)).collect();
     let fam = suffix(v6);
     let addrs = t.set(&format!("svc_addr{fam}"), &key_type(v6, &[Field::Zone, Dst]), &[], 0, &elements(addrs));
@@ -377,7 +382,7 @@ fn services(t: &mut Table, v6: bool, services: &[Service]) -> Set {
             .ne(reg(0), &[0; 4])
             .load(v6, &[Src, Dst])
             .in_set(&hairpins, reg(0))
-            .immediate(reg(0), &octets(if v6 { HAIRPIN6 } else { HAIRPIN4 }))
+            .immediate(reg(0), &octets(hairpin))
             .snat(v6, reg(0)),
     );
     addrs

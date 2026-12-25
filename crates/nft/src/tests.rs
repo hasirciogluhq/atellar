@@ -308,6 +308,9 @@ async fn zones() {
 async fn services() {
     let d = domain(100, 5, true);
     let mut t = TestNode::new(&[d]).await;
+    // With a way out, which must not take the answers to a hairpin address.
+    t.internet().await;
+    t.node.endpoints.ensure_domain(d).await.unwrap();
     t.containers(&[("atlp1", d, "10.0.0.2", "fd10::2"), ("atlp2", d, "10.0.0.3", "fd10::3")]).await;
     echo(&t.ns["atlp2"], "second", "[::]:8").await;
     apply(&State {
@@ -757,7 +760,7 @@ async fn applies_large_states() {
     // Replacing a table of this size, too.
     apply(&state).unwrap();
     for (set, want) in
-        [("ingress4_restricted", 5000), ("ingress4_allow2", 5000), ("svc4", 1000), ("svc_addr4", 1000), ("egress", 500)]
+        [("ingress4_restricted", 5000), ("ingress4_allow2", 5000), ("svc4", 1000), ("svc_addr4", 1001), ("egress", 500)]
     {
         let kind = if set == "svc4" { "map" } else { "set" };
         let listing = run(&format!("nft -n list {kind} inet atellar {set}"), "");
