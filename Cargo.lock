@@ -481,6 +481,7 @@ version = "2.0.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "atellar-agent",
  "atellar-api",
  "atellar-auth",
  "atellar-client",

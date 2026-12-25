@@ -123,8 +123,8 @@ impl<'a> Feeds<'a> {
         let config = v1::ClusterConfig {
             cluster: self.view.cluster.to_owned(),
             backbone_ip: self.view.backbone_ip(node),
-            ..Default::default()
             nodes: self.view.nodes.iter().map(|n| n.meta.name.clone()).collect(),
+            ..Default::default()
         };
         out.insert(key("cluster_config", self.view.cluster), resource(config).into());
 
