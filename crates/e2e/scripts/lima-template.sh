@@ -4,4 +4,4 @@
 # wireguard-tools, nftables and tcpdump are for debugging (the agent uses netlink).
 set -eux
 apk add containerd containerd-ctr runc iproute2 docker iptables conntrack-tools wireguard-tools \
-  nftables tcpdump curl
+  nftables tcpdump curl bash

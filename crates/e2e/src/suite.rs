@@ -24,6 +24,18 @@ const PRIVATE: &str = "e2e-private";
 /// A Default namespace that no AccessGrant names.
 const OTHER: &str = "e2e-other";
 
+/// An ingress of a user: it fetches the page of the Service that the path of a
+/// request or a UDP packet names, and answers with the address of the client
+/// and the page.
+const PROXY: &str = concat!(
+    r#"--args=export TCP='read -r _ path _; while read -r l && [ ${#l} -gt 1 ]; do :; done; "#,
+    r#"printf "HTTP/1.0 200 OK\r\n\r\n"; echo "${TCPREMOTEADDR%:*} $(wget -qO- -T 5 http://${path#/}/)"'; "#,
+    r#"for p in 80 $(seq 20000 20009); do tcpsvd 0 $p sh -c "$TCP" & done; "#,
+    r#"exec udpsvd 0 443 sh -c 'echo "${UDPREMOTEADDR%:*} $(wget -qO- -T 5 http://$(head -n 1)/)"'"#,
+);
+/// The Services it is asked for: a public one and one that an AccessGrant opens.
+const PROXIED: [&str; 2] = ["web.e2e.atellar.internal", "web.e2e-private.atellar.internal"];
+
 /// Runs the checks whose name contains `only`, one after the other, and fails
 /// if any of them failed. The setup is idempotent, so the suite can be rerun.
 pub async fn run(access: &impl Access, timeouts: Timeouts, only: &str) -> Result<()> {
@@ -62,6 +74,7 @@ pub async fn run(access: &impl Access, timeouts: Timeouts, only: &str) -> Result
         "containers reach the internet" => internet,
         "an HTTP Ingress serves HTTPS with an ACME certificate on every ingress node" => http_ingress,
         "a TCP Ingress forwards a public port" => tcp_ingress,
+        "a proxy of a user serves its public ports" => own_proxy,
         "a pair behind two cone NATs hole punches" => hole_punch,
         "a symmetric NAT falls back to a relay" => relay,
     }
@@ -301,6 +314,99 @@ impl<A: Access> Suite<'_, A> {
         let r = self.fetch(NS, "c2-w1", URL).await?;
         ensure!(r.ok(), "the other grant ended, too: {}", r.err);
         Ok(())
+    }
+
+    /// A proxy as an ordinary Deployment on the only public node.
+    async fn own_proxy(&self) -> Result<()> {
+        const NODE: &str = "c3-w2";
+        const PORTS: [&str; 4] =
+            ["--public-port=80/tcp", "--public-port=8443:80", "--public-port=443/udp", "--public-port=20000-20009"];
+        let (ip, client) = (self.access.node_ip(NODE)?, self.access.node_ip("nat-a")?);
+        let deployment = |name: &'static str| {
+            let what = ["deployments", "create", name, "-n", NS, "--image", WEB_IMAGE, "--command", "sh"];
+            let rest = ["--args=-c", PROXY, "--readiness-probe", "tcp:80", "--cluster-selector", "name=c3"];
+            [&what[..], &rest, &PORTS].concat()
+        };
+        let answers = async |url: String| {
+            let r = self.curl(&url).await?;
+            ensure!(r.ok() && r.out.starts_with(&format!("{client} web-")), "{url}: {}{}", r.out, r.err);
+            Ok(Some(()))
+        };
+        let url = |port: u16, service: &str| format!("http://{ip}:{port}/{service}");
+
+        self.access.cli(&["nodes", "label", NODE, "atellar.io/public=true"]).await?;
+        self.access.cli(&["namespaces", "allow-ports", NS]).await?;
+        let refused = self.access.cli(&deployment("refused")).await.err().map(|e| e.to_string()).unwrap_or_default();
+        ensure!(refused.contains("may not open public port 80/tcp"), "without permission: {refused:?}");
+        let allowed = ["80", "8443", "443/udp", "20000-20999"];
+        self.access.cli(&[&["namespaces", "allow-ports", NS], &allowed[..]].concat()).await?;
+
+        for namespace in [NS, PRIVATE] {
+            let what = ["services", "create", "web", "-n", namespace, "--selector", "app=web", "--port", "80:8080"];
+            self.create(&what).await?;
+        }
+        let grant = ["access-grants", "create", "to-proxy", "-n", PRIVATE, "--from", NS];
+        self.create(&[&grant[..], &["--from-selector", "app=proxy", "--service", "web"]].concat()).await?;
+        self.create(&[&deployment("proxy")[..], &["--label", "app=proxy"]].concat()).await?;
+
+        // TCP, another port of the container, both ends of the range and UDP.
+        for service in PROXIED {
+            for port in [80, 8443, 20000, 20009] {
+                self.timeouts.until("the proxy", 120, async || answers(url(port, service)).await).await?;
+            }
+            let ask =
+                format!("exec 3<>/dev/udp/{ip}/443; echo {service} >&3; timeout {} head -n 1 <&3", self.seconds(5));
+            let udp = async || {
+                let r = self.access.exec("nat-a", &format!("bash -c '{ask}'")).await?;
+                ensure!(r.out.starts_with(&format!("{client} web-")), "udp {service}: {}{}", r.out, r.err);
+                Ok(Some(()))
+            };
+            self.timeouts.until("the proxy over UDP", 30, udp).await?;
+        }
+        // From containers of the same and of another node.
+        for node in [NODE, "c1-w1"] {
+            let r = self.fetch(NS, node, &url(80, PROXIED[0])).await?;
+            ensure!(r.ok() && r.out.contains(" web-"), "from {node}: {}{}", r.out, r.err);
+        }
+        let deployments = self.access.objects(&["deployments", "get", "proxy", "-n", NS]).await?;
+        let status = &deployments.first().context("no deployment")?["status"];
+        ensure!(status["publicAddresses"][0] == ip.as_str(), "{status}");
+
+        // A policy sees the client.
+        let policy = ["network-policies", "create", "proxy", "-n", NS, "--selector", "app=proxy"];
+        self.create(&[&policy[..], &["--allow-from", "cidr:203.0.113.1/32"]].concat()).await?;
+        let closed = async || Ok((!self.curl(&url(80, PROXIED[0])).await?.ok()).then_some(()));
+        self.timeouts.until("the policy", 30, &closed).await?;
+        self.access.cli(&["network-policies", "delete", "proxy", "-n", NS]).await?;
+        self.timeouts.until("the proxy", 30, async || answers(url(80, PROXIED[0])).await).await?;
+
+        // Another one waits for the ports, and an update of the first goes on
+        // though its containers cannot run side by side.
+        let container = async |label: &str| {
+            let found = self.access.objects(&["containers", "list", "-n", NS, "-l", label]).await?;
+            ensure!(found.len() == 1, "{} containers with {label}", found.len());
+            found.into_iter().next().context("no container")
+        };
+        self.create(&[&deployment("second")[..], &["--label", "app=second"]].concat()).await?;
+        let waits = async || {
+            let status = &container("app=second").await?["status"];
+            let why = status["message"].as_str().unwrap_or_default();
+            Ok(why.contains("is taken by e2e/proxy-").then_some(()))
+        };
+        self.timeouts.until("the reason of the pending container", 60, waits).await?;
+        self.access.cli(&["deployments", "delete", "second", "-n", NS]).await?;
+        let old = container("app=proxy").await?;
+        let image = format!("docker.io/library/{WEB_IMAGE}");
+        self.access.cli(&["deployments", "set-image", "proxy", &image, "-n", NS]).await?;
+        let replaced = async || {
+            let new = container("app=proxy").await?;
+            Ok((new["meta"]["name"] != old["meta"]["name"] && new["status"]["ready"] == true).then_some(()))
+        };
+        self.timeouts.until("the update", 180, replaced).await?;
+        self.timeouts.until("the proxy", 30, async || answers(url(80, PROXIED[0])).await).await?;
+
+        self.access.cli(&["deployments", "delete", "proxy", "-n", NS]).await?;
+        self.timeouts.until("closed ports", 60, closed).await
     }
 
     async fn unreachable(&self, targets: &[(&str, &str, &str)]) -> Result<()> {

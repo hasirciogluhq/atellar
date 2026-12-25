@@ -9,7 +9,7 @@ echo "$name" > /etc/hostname
 if command -v apk >/dev/null; then
   apk update
   # The test commands run as `sudo ...` from the login user.
-  apk add iproute2 curl doas-sudo-shim
+  apk add iproute2 curl bash doas-sudo-shim
   case $role in
   nat) apk add iptables conntrack-tools ;;
   system)
