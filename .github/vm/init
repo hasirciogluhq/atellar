@@ -19,6 +19,7 @@ until ctr version >/dev/null 2>&1; do sleep 0.1; done
 ctr -n atellar images import /busybox.tar >/dev/null
 
 install -m 755 /dev/sdb /run/test
+uname -r
 /run/test "$@"
 echo "exit status $?"
 echo o >/proc/sysrq-trigger

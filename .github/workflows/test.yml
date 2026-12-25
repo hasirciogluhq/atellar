@@ -120,6 +120,7 @@ jobs:
         run: |
           mapfile -t packages < <(grep -rl 'ignore = "needs root"' crates --include='*.rs' |
             cut -d/ -f2 | sort -u | sed 's/^/--package=atellar-/')
+          uname -r
           cargo test --locked --tests --no-fail-fast "${packages[@]}" -- --ignored --test-threads=1
 
   # The whole topology of crates/e2e in containers.
