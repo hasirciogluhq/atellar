@@ -1,0 +1,14 @@
+#!/bin/bash
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null
+ln -sf /proc/self/fd /dev/fd; ln -sf /proc/self/fd/0 /dev/stdin; ln -sf /proc/self/fd/1 /dev/stdout; ln -sf /proc/self/fd/2 /dev/stderr
+mkdir -p /dev/pts /dev/shm; mount -t devpts devpts /dev/pts; mount -t tmpfs tmpfs /run; mount -t tmpfs tmpfs /dev/shm
+mount -t cgroup2 cgroup2 /sys/fs/cgroup; mount -t bpf bpf /sys/fs/bpf
+mount -t tmpfs tmpfs /tmp
+for m in 9pnet_virtio 9p overlay veth bridge br_netfilter vrf dummy wireguard nf_conntrack nft_ct nft_nat nft_masq nft_fib_inet nft_chain_nat nft_numgen nf_conntrack_netlink cls_bpf sch_ingress tun ip_tables iptable_nat iptable_filter xt_MASQUERADE xt_conntrack xt_addrtype ip6_tables ip6table_nat ip6table_filter; do modprobe $m 2>/dev/null; done
+mkdir -p /host && mount -t 9p -o trans=virtio,version=9p2000.L,msize=262144 host /host
+ip link set lo up; ip addr add 10.0.2.15/24 dev eth0; ip link set eth0 up; ip route add default via 10.0.2.2
+echo "nameserver 10.0.2.3" > /etc/resolv.conf; echo "127.0.0.1 localhost" >/etc/hosts; hostname vm
+sysctl -qw net.ipv4.ip_forward=1 kernel.panic=1
+echo "VM READY $(uname -r) $(cut -d' ' -f1 /proc/uptime)s"
+while true; do socat -t 36000 TCP-LISTEN:2222,fork,reuseaddr EXEC:"/usr/bin/bash",stderr; sleep 0.2; done

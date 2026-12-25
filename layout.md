@@ -52,6 +52,7 @@ atellar/
 │   └── vm/                       the VM that runs privileged tests on Linux 5.10
 ├── Dockerfile                    the release image, the test node image and builds from source
 ├── tools/
+│   ├── vm/                       a VM with the needed kernel for development machines without one
 │   ├── topology.json             the e2e topology, read by crates/e2e and tools/tofu
 │   └── tofu/aws/                 AWS resources of the e2e topology (OpenTofu)
 ├── docs/                         user documentation
