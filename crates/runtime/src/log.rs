@@ -214,7 +214,9 @@ pub(crate) mod tests {
             assert!(entry["time"].as_str().unwrap().parse::<Timestamp>().unwrap().seconds > 0, "{line}");
             (entry["stream"].as_str().unwrap().to_owned(), entry["log"].as_str().unwrap().to_owned())
         };
-        fs::read_to_string(path).unwrap().lines().map(parse).collect()
+        // The last line may still be on its way.
+        let log = fs::read_to_string(path).unwrap();
+        log.split_inclusive('\n').filter(|line| line.ends_with('\n')).map(parse).collect()
     }
 
     fn numbered(path: &Path, i: usize) -> PathBuf {

@@ -33,6 +33,7 @@ atellar-ingress = { path = "crates/ingress" }
 atellar-ipam = { path = "crates/ipam" }
 atellar-manager = { path = "crates/manager" }
 atellar-nft = { path = "crates/nft" }
+atellar-operator = { path = "crates/operator" }
 atellar-origin = { path = "crates/origin" }
 atellar-pki = { path = "crates/pki" }
 atellar-policy = { path = "crates/policy" }
@@ -89,12 +90,11 @@ thiserror = "2"
 time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
 tokio = { version = "1", features = ["full"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
-tokio-stream = { version = "0.1", features = ["sync", "net"] }
 tokio-util = { version = "0.7", features = ["rt", "io", "compat"] }
 tonic = "0.14"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-x25519-dalek = { version = "2", features = ["static_secrets"] }
+x25519-dalek = { version = "3", features = ["static_secrets"] }
 x509-parser = "0.18"
 
 [profile.dev]

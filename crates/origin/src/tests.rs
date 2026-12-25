@@ -8,7 +8,7 @@ use atellar_endpoint::testing::{Node, in_netns};
 use atellar_pki::testing::Pki;
 use atellar_pki::{Identity, Kind};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
@@ -137,8 +137,11 @@ async fn tunnels_to_the_target() {
 
 #[tokio::test]
 async fn dial_errors() {
-    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
-    let target = Target { namespace_id: 1, addr: closed };
+    // Bound but not listening, so that no other test gets the port.
+    let closed = TcpSocket::new_v4().unwrap();
+    closed.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let closed_addr = closed.local_addr().unwrap();
+    let target = Target { namespace_id: 1, addr: closed_addr };
     let pki = Pki::default();
     for (name, route, want) in [
         ("not on the node", None, "target is not on the node"),

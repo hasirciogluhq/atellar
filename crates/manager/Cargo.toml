@@ -38,7 +38,7 @@ tracing.workspace = true
 [dev-dependencies]
 atellar-client.workspace = true
 atellar-hub = { workspace = true, features = ["testing"] }
-atellar-operator = { path = "../operator" }
+atellar-operator.workspace = true
 atellar-pki = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
