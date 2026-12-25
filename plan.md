@@ -401,7 +401,7 @@ For `vip` Services:
 
 ## Ingress
 
-`atellar ingress` is our own HTTPS proxy (`crates/ingress`, on `hyper` and `rustls`), a system DaemonSet with host networking on nodes labeled `atellar.io/ingress=true`. No public ports for containers: everything public goes through ingress.
+`atellar ingress` is our own HTTPS proxy (`crates/ingress`, on `hyper` and `rustls`), a system DaemonSet with host networking on nodes labeled `atellar.io/ingress=true`. Everything it does not do, a workload does with public ports of its own (nodes labeled `atellar.io/public=true`, ports allowed per namespace by an administrator).
 
 Ingress is split in two tiers so ingress nodes never hold per-namespace state (a VRF per Private namespace with a public route would not scale to thousands of namespaces):
 

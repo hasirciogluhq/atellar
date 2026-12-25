@@ -93,7 +93,7 @@ agent adopts them. Log shippers can read `/var/log/atellar/containers` through a
 | Command | |
 |---------|---|
 | `atellar nodes list` | cluster, state, backbone and public IP, addresses, agent version |
-| `atellar nodes label NODE k=v k2-` | set or remove labels (`atellar.io/ingress`, `atellar.io/relay`, your own for `--node-selector`) |
+| `atellar nodes label NODE k=v k2-` | set or remove labels (`atellar.io/ingress`, `atellar.io/relay`, `atellar.io/public`, your own for `--node-selector`) |
 | `atellar nodes cordon NODE` / `uncordon NODE` | stop or resume placing new containers on it |
 | `atellar nodes delete NODE` | remove it and revoke its credentials |
 
@@ -115,6 +115,7 @@ Built-in roles: `admin` (everything), `viewer` (read everything except Secrets a
 `read`, `<kind>:read` or `<kind>:write` (kinds as table names: `namespaces`, `daemon_sets`,
 `network_policies`, ...), `workloads:read|write`, `network:read|write`, or for custom objects
 `objects:read|write` and `objects/<kind>:read|write`. `access_grants:write`, which opens a Private
-namespace, is in no group and only `admin` has it. A binding without
+namespace, and `public_ports:write`, which decides the ports a namespace may open to the public, are in
+no group and only `admin` has them. A binding without
 `--scope-namespace` covers every namespace. `atellar whoami` shows the current identity and
 `atellar audit` the recent writes.

@@ -27,6 +27,13 @@ An `AccessGrant` needs a scope of its own, `access_grants:write`, in the Private
 `network:write` does not include it. `from_namespace` must be a Default namespace. Its Services may be
 created later.
 
+Containers open ports to the public with `public_ports` in their spec: `port`, and either `target_port`
+or `end_port` for a range. `public_ports` of the `Namespace` lists what they may open; to set it needs
+the scope `public_ports:write`, which `namespaces:write` does not include. Other ports fail with
+`PERMISSION_DENIED`, reserved ones with `INVALID_ARGUMENT`. `status.public_addresses` of containers,
+Deployments and DaemonSets says where they are reached
+([networking.md](networking.md#public-ports)).
+
 - Objects carry `meta`: `name` (unique per namespace and kind, a DNS label), `namespace`, `labels`,
   `annotations` (free-form, never interpreted), a server-set prefixed `id`, and
   `resource_version`. An `Update` with a stale `resource_version` fails with `ABORTED`.

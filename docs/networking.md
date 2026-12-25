@@ -17,7 +17,8 @@ fixed at creation.
 | `private` | from its own `--cidr` (one IPv4 and one IPv6 prefix), may overlap with any other namespace | only itself and the internet; an [AccessGrant](#accessgrant) lets Default namespaces in |
 
 Every container gets one IPv4 and one IPv6 address. The internet is reachable unless the
-namespace was created with `--egress=false`. Ingress traffic reaches both types.
+namespace was created with `--egress=false`. Ingress traffic and [public ports](#public-ports) reach
+both types.
 
 ```bash
 atellar namespaces create shop
@@ -115,8 +116,8 @@ agent flag `--dns-domain`) as search path.
 
 The `ingress` system DaemonSet runs on nodes labeled `atellar.io/ingress=true` (set it with
 `agent join --label` or `atellar nodes label`). Any node that clients can reach can be an ingress
-node; labeling a running node takes effect within seconds, without a restart. Containers have no
-public ports; everything public goes through ingress.
+node; labeling a running node takes effect within seconds, without a restart. For everything it does not
+do, containers can have [public ports](#public-ports) of their own.
 
 ```bash
 atellar ingresses create web -n shop --host shop.example.com --service web --service-port 80
@@ -130,13 +131,11 @@ atellar ingresses create site -n shop --host a.com --host '*.a.com' --tls-secret
   TLS-ALPN-01), one order per host across all ingress nodes, stored as Secrets in `atellar-system`.
   `atellar ingresses get` shows when the certificate is ready.
 - TCP Ingresses open public ports on every ingress node, optionally with a PROXY protocol v2
-  header. UDP is not supported.
+  header. UDP needs a [public port](#public-ports).
 - One Ingress can have several hosts and several paths or ports, each with its own Service. The
   longest path prefix wins, and an exact host wins over a wildcard. Two Ingresses may share a host
   if their paths differ and its certificate comes from the same place.
-- To route public traffic with your own proxy, run it as a container and put a TCP Ingress in
-  front of its Service: ingress only carries the bytes, and the proxy reaches every Service and
-  container of its namespace by name.
+- To route public traffic with your own proxy, [run your own ingress](#run-your-own-ingress).
 - Ingresses are global: any ingress node in any cluster serves every Ingress. It reaches backends
   through an origin tunnel (HTTP/2 over mutual TLS) to the backend node's agent on
   `<backbone ip>:7473`, which connects to the container through its VRF.
@@ -189,6 +188,59 @@ Every ingress node serves Prometheus metrics on `http://<backbone ip>:7475/metri
 public address: `atellar_ingress_requests_total` by status, the histogram
 `atellar_ingress_request_duration_seconds` and `atellar_ingress_open_connections`, each labeled with
 the Ingress as `namespace/name`.
+
+## Public ports
+
+A container can open TCP and UDP ports at the public addresses of its node. The kernel leads them
+straight to the container, which sees the real address of the client. An administrator allows the
+ports per namespace, by default none, and labels the nodes that may open them:
+
+```bash
+atellar nodes label edge-1 atellar.io/public=true
+atellar namespaces allow-ports platform 80 443 443/udp 20000-20999
+atellar deployments create my-proxy -n platform --image ghcr.io/acme/proxy:1 \
+  --public-port 80/tcp --public-port 443/udp --public-port 20000-20999/tcp
+atellar deployments list -n platform      # PUBLIC shows the addresses, PORTS the ports
+```
+
+- `--public-port` works for all workloads: `80` or `80/tcp`, `443/udp`, `8080:80` (public port 8080 is
+  port 80 of the container), or a range, which keeps its numbers.
+- `allow-ports` replaces the list of the namespace, and without ports empties it. It needs the scope
+  `public_ports:write`, which only `admin` has: neither `deployer` nor `namespaces:write` includes it.
+  Taking a port back closes it for containers that run.
+- Ports 22, 7440-7475, 51820 and 51900-51999 belong to SSH and Atellar and are refused.
+- The containers run only on nodes with the label and a public address of their own; the global IPv6
+  addresses of the node work, too. A node behind NAT is never chosen. On a node with
+  `atellar.io/ingress=true` the ports 80 and 443 and those of the TCP Ingresses are taken. If you create
+  a TCP Ingress for a port that a container on that node already has, the container keeps it.
+- One node never runs two containers with the same public port and protocol. A container without a node
+  is pending, and `atellar containers get` says why: no labeled node, only nodes behind NAT, or which
+  port is taken. (It names the other container only within the same namespace.)
+- A rolling update starts new containers on nodes where the ports are free. If there is none, it removes
+  one old container first and goes on when its replacement is ready, so **with one node there is a short
+  interruption** while the new container starts and its image is pulled. To avoid it, label one node more than there are
+  replicas. Changing the ports of a Deployment is a rolling update; a standalone container is replaced.
+- [NetworkPolicies](#networkpolicy) apply: `--allow-from cidr:203.0.113.0/24,port:tcp/443` sees the
+  address of the client, and the port is that of the container. Containers of the same node come from
+  the address of the node.
+- Private namespaces can have public ports; everything else about them stays cut off. A client whose
+  address lies in the CIDR of the namespace itself gets no answer.
+- Containers reach public ports like the internet does, so not from namespaces with `--egress=false`.
+  Processes on the node itself do not reach the public ports of its own containers.
+
+### Run your own ingress
+
+With public ports a proxy, a mail server or a game gateway is an ordinary workload. Point
+`proxy.example.com` at the addresses of your public nodes; the proxy decides where the traffic goes and
+reaches its targets by name:
+
+- `<service>.<namespace>` for Services of Default namespaces;
+- `<service>.<namespace>` of a Private namespace once an [AccessGrant](#accessgrant) in it lets the
+  proxy in.
+
+Use a DaemonSet to run the proxy on every public node. Give it a readiness probe, and take the node
+addresses from `public_addresses` in its status to keep your DNS records current. The built-in ingress
+can stay on other nodes.
 
 ## NetworkPolicy
 
@@ -256,6 +308,7 @@ Agents record flows and drops (with a reason) in eBPF and send them through the 
 | UDP 7474 | every node | the Manager and other nodes (probes) |
 | UDP 51900-51999 | relay nodes | nodes whose pair is relayed |
 | TCP 80, 443 and every TCP Ingress port | ingress nodes | clients |
+| [public ports](#public-ports) of containers | nodes labeled `atellar.io/public=true` that run them | clients |
 
 UDP 7472 (encapsulation), TCP 7473 (origin tunnels) and TCP 7475 (ingress metrics) only run over the
 backbone. Containers reach none of these: on their own node they reach only the DNS server, and other

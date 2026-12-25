@@ -32,7 +32,7 @@ Every noun has `list`, `get NAME`, `watch` and `delete NAME...` unless noted. Na
 
 | Noun | Namespaced | Own verbs |
 |------|------------|-----------|
-| `namespaces` | | `create` (`--type default\|private`, `--cidr`, `--service-cidr`, `--egress`, `--runtime-class runc\|gvisor`); deleting one deletes everything in it |
+| `namespaces` | | `create` (`--type default\|private`, `--cidr`, `--service-cidr`, `--egress`, `--runtime-class runc\|gvisor`, `--public-port`), `allow-ports NAME [PORT...]` ([public ports](networking.md#public-ports) its containers may open; administrators only); deleting one deletes everything in it |
 | `clusters` | | `create`, `label` |
 | `nodes` | | `label`, `cordon`, `uncordon` |
 | `join-tokens` | | `create` (`--kind node\|manager`, `--cluster`, `--ttl`, `--max-uses`) |
@@ -100,6 +100,7 @@ atellar secrets get db -n shop --show-values
 | `--restart` | `always`, `on-failure` or `no` |
 | `--label k=v` | labels of the containers (Service and policy selectors match them) |
 | `--cluster-selector k=v`, `--node-selector k=v` | where it may run |
+| `--public-port PORT[:TARGET][/udp]` or `FIRST-LAST[/udp]` | ports at the public addresses of the node, repeatable, see [networking.md](networking.md#public-ports) |
 | `--role ROLE` | the containers may use the Hub API with this role in their namespace, see [operators.md](operators.md#identity-of-containers) |
 | `--host-network`, `--privileged`, `--mount-host PATH=HOSTPATH[:ro]` | `atellar-system` only |
 
@@ -133,6 +134,8 @@ atellar deployments create api -n shop --image ghcr.io/acme/api:1.4 --replicas 3
   --env-secret DB_PASSWORD=db/password --readiness-probe http:8000/healthz --cluster-selector region=eu
 atellar deployments set-image api -n shop ghcr.io/acme/api:1.5
 atellar deployments rollback api -n shop
+atellar deployments create my-proxy -n platform --image ghcr.io/acme/proxy:1 --public-port 80/tcp \
+  --public-port 443/udp --public-port 20000-20999/tcp
 atellar ingresses create web -n shop --host a.com --path /api=api:8080 --path /=web:80 --tls-secret cert
 atellar cronjobs create report -n shop --image ghcr.io/acme/report:1 --schedule "0 3 * * *"
 atellar containers logs <CONTAINER> -n shop -f
