@@ -1,5 +1,5 @@
 use atellar_api::v1::{self, NetworkType, ServiceMode};
-use atellar_store::{ListOptions, Object};
+use atellar_store::ListOptions;
 use connectrpc::ConnectError;
 
 use crate::Hub;
