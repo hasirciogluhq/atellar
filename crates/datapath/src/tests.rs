@@ -400,11 +400,11 @@ fn flow_lifecycle() {
     assert_eq!((start.proto, start.ifindex, start.namespace_id), (TCP, LOOPBACK, 7));
     assert!(start.time.elapsed().unwrap() < Duration::from_secs(10), "time {:?}", start.time);
 
-    // Pretend the last report is long ago.
+    // Pretend the last report is a minute ago, before the boot if need be.
     let states = MapData::from_pin(t.dir.path().join("maps-v1/flow_states")).unwrap();
     let mut states = HashMap::<_, FlowKey, FlowState>::try_from(Map::from_map_data(states).unwrap()).unwrap();
     let (key, state) = states.iter().next().unwrap().unwrap();
-    states.insert(&key, &FlowState { reported: 0, ..state }, 0).unwrap();
+    states.insert(&key, &FlowState { reported: state.start.wrapping_sub(60_000_000_000), ..state }, 0).unwrap();
     send(&mut t, 0x10); // ACK
     let update = t.next_flow(FlowKind::UPDATE);
     assert_eq!((update.packets, update.bytes, update.start), (2, 2 * 54, start.start));
@@ -600,7 +600,9 @@ fn real_devices() {
 #[ignore = "needs root"]
 fn socket_lb() {
     let mut t = Testbed::new();
-    let cgroup = Path::new("/sys/fs/cgroup"); // the test's own cgroup
+    let own = fs::read_to_string("/proc/self/cgroup").unwrap();
+    let own = own.lines().find_map(|line| line.strip_prefix("0::/")).unwrap();
+    let cgroup = &Path::new("/sys/fs/cgroup").join(own);
     t.d.attach_cgroup(cgroup).unwrap();
     t.d.attach_cgroup(cgroup).unwrap(); // updates the pinned links
     t.d.set_cgroup_domain(fs::metadata(cgroup).unwrap().ino(), 5).unwrap();

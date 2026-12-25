@@ -46,3 +46,11 @@ pub fn link_info(link: &OwnedFd) -> io::Result<bpf_link_info> {
         Ok(info)
     }
 }
+
+/// Detaches a link at once; closing or unpinning the last reference to it does so a moment later.
+pub fn detach_link(link: &OwnedFd) -> io::Result<()> {
+    // SAFETY: bpf_attr is plain data.
+    let mut attr: bpf_attr = unsafe { std::mem::zeroed() };
+    attr.link_detach.link_fd = link.as_raw_fd() as u32;
+    bpf(bpf_cmd::BPF_LINK_DETACH, &attr).map(drop)
+}

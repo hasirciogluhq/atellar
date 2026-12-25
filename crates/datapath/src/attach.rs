@@ -74,9 +74,13 @@ impl Datapath {
     /// deleted, so its pinned links do not pile up.
     pub fn detach(&mut self, ifindex: u32) -> anyhow::Result<()> {
         for direction in [TcAttachType::Ingress, TcAttachType::Egress] {
-            match fs::remove_file(tc_pin(&self.links, ifindex, direction)) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
-                _ => {}
+            let pin = tc_pin(&self.links, ifindex, direction);
+            match sys::open_pinned(&pin, 0) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                link => {
+                    sys::detach_link(&link?)?;
+                    fs::remove_file(pin)?;
+                }
             }
         }
         detach_clsact(ifindex)
