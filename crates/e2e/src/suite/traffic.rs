@@ -49,8 +49,8 @@ pub async fn undisturbed(
     probes.push(("a Service by name", "c3-w1", "http://web/".to_owned(), RESOLVER + PAUSE));
     // Each successful request leaves its time in a file.
     try_join_all(probes.iter().map(async |(what, node, url, _)| {
-        let ask = format!("while wget -qO /dev/null -T 1 {url} && cat /proc/uptime; do :; done");
-        let ask = format!("rm -f /stop; until [ -e /stop ]; do {ask}; sleep 0.1; done >'/{what}'");
+        let ask = format!("wget -qO /dev/null -T 1 {url} && cat /proc/uptime || sleep 0.1");
+        let ask = format!("rm -f /stop; until [ -e /stop ]; do {ask}; done >'/{what}'");
         let r = suite.in_web(NS, node, "-d", &format!("sh -c {}", quote(&ask))).await?;
         ensure!(r.ok(), "{}", r.err);
         Ok(())
