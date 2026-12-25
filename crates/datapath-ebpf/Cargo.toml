@@ -3,7 +3,7 @@ cargo-features = ["profile-rustflags"]
 [package]
 name = "atellar-datapath-ebpf"
 description = "The eBPF programs of the Atellar data plane"
-version = "2.0.0"
+version = "2.0.1"
 edition = "2024"
 license-file = "../../LICENSE"
 repository = "https://github.com/hasirciogluhq/atellar"

@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.0.1](https://github.com/hasirciogluhq/atellar/compare/v2.0.0...v2.0.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **agent:** containers in gVisor keep their addresses, so others can connect to them ([2f77235](https://github.com/hasirciogluhq/atellar/commit/2f772354ea86065f477694a5d5e6d8405396a265))
+* **nft:** a container that runs without the socket hooks reaches itself through its Service ([f7a5027](https://github.com/hasirciogluhq/atellar/commit/f7a5027fb7926a6db0c2ccb7200af6e11ce8c0da))
+
 ## 2.0.0 (2026-12-25)
 
 
