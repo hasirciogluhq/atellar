@@ -70,7 +70,7 @@ instant-acme = { version = "0.8", default-features = false, features = ["aws-lc-
 ipnet = "2"
 netlink-packet-wireguard = "0.5"
 netlink-sys = { version = "0.8", features = ["tokio_socket"] }
-nix = { version = "0.31", features = ["fs", "mount", "net", "sched", "signal", "socket", "user", "time", "process", "ioctl"] }
+nix = { version = "0.32", features = ["fs", "mount", "net", "sched", "signal", "socket", "user", "time", "process", "ioctl"] }
 oci-spec = "0.10"
 prometheus-client = "0.26"
 prost = "0.14"
