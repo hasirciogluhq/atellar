@@ -25,13 +25,16 @@ use nix::errno::Errno;
 use nix::libc::{IPPROTO_TCP, IPPROTO_UDP};
 use nix::net::if_::{if_indextoname, if_nametoindex};
 use tokio::net::TcpListener;
-use tokio::time::sleep;
+use tokio::time::{Interval, MissedTickBehavior, interval, sleep};
 
 use crate::desired::{self, Assignment, saved_assignments, veth_name};
 use crate::node::addresses;
 use crate::public;
+use crate::watch::Watch;
 
 const RETRY_AFTER: Duration = Duration::from_secs(5);
+/// The kernel does not tell of changes of WireGuard peers.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
 /// A peer that asked within this time is spoken for.
 const ASKED_WITHIN: Duration = Duration::from_secs(2);
 
@@ -54,9 +57,12 @@ pub trait Network: Send + Sync {
     /// Moves a container from the cgroup of its last task to that of the new one
     /// (0 is none) for socket load balancing in `domain`.
     async fn cgroup(&self, old: u64, new: u64, domain: Option<u32>) -> Result<()>;
-    /// Brings the node's network to `wanted`. It continues past errors and
-    /// returns them all, so one bad object does not block the rest.
-    async fn apply(&self, wanted: &desired::Network) -> Result<()>;
+    /// Brings the node's network to `wanted`. With `repair` it does not rely on
+    /// what it did before. It continues past errors and returns them all, so one
+    /// bad object does not block the rest.
+    async fn apply(&self, wanted: &desired::Network, repair: bool) -> Result<()>;
+    /// Waits until somebody else changes the node's network; returns what.
+    async fn altered(&self) -> String;
     async fn health(&self) -> Vec<v1::PeerState>;
 
     /// Sets what the node tells its peers about its contact with the Manager
@@ -71,6 +77,9 @@ pub struct NodeNetwork {
     backbone_ip: Ipv4Addr,
     endpoints: Endpoints,
     backbone: Backbone,
+    watch: Watch,
+    /// Paces the look at the WireGuard peers.
+    look: tokio::sync::Mutex<Interval>,
     state: tokio::sync::Mutex<State>,
     /// The containers of the node by the ifindex of their host veth.
     local: Arc<Mutex<HashMap<u32, Local>>>,
@@ -78,6 +87,10 @@ pub struct NodeNetwork {
 
 struct State {
     datapath: Datapath,
+    /// By runtime ID.
+    attached: HashMap<String, Assignment>,
+    /// What somebody else changed, until it is told.
+    altered: Option<String>,
     domains: HashMap<u32, Domain>,
     /// The namespaces with containers on the node, and one for the Default domain
     /// where an AccessGrant needs it.
@@ -170,6 +183,8 @@ impl NodeNetwork {
         let public = assignments.iter().filter(|a| !a.container.spec.public_ports.is_empty());
         let state = State {
             datapath,
+            attached: HashMap::new(),
+            altered: None,
             domains: domains.collect(),
             public: public.filter_map(Assignment::domain).collect(),
             servers: None,
@@ -180,11 +195,15 @@ impl NodeNetwork {
             relays,
             backbone: HashMap::new(),
         };
+        let mut look = interval(LOOK_EVERY);
+        look.set_missed_tick_behavior(MissedTickBehavior::Delay);
         Ok(Self {
             relays: relays_path,
             backbone_ip,
             endpoints,
             backbone,
+            watch: Watch::open()?,
+            look: look.into(),
             state: state.into(),
             local: Default::default(),
         })
@@ -218,6 +237,61 @@ impl NodeNetwork {
         }
     }
 
+    /// The state for a change. What somebody else changed until now is kept
+    /// apart from what the caller changes.
+    async fn lock(&self) -> tokio::sync::MutexGuard<'_, State> {
+        let mut state = self.state.lock().await;
+        if let Some(what) = self.watch.read() {
+            state.altered.get_or_insert(what);
+        }
+        state
+    }
+
+    /// Creates or restores the interface of a container.
+    async fn attach_container(&self, state: &mut State, assignment: &Assignment) -> Result<Attachment> {
+        let (id, container, ns) = (assignment.id(), &assignment.container, &assignment.namespace);
+        let address = |s: &str| format!("container address {s:?}");
+        let ipv4: Ipv4Addr = container.status.ipv4.parse().with_context(|| address(&container.status.ipv4))?;
+        let ipv6: Ipv6Addr = container.status.ipv6.parse().with_context(|| address(&container.status.ipv6))?;
+        let domain = domain_id(ns);
+
+        state.namespaces.insert(ns.namespace_id, ns.clone());
+        if state.domains.get(&domain).is_none_or(|d| d.links.is_none()) {
+            state.ensure_domain(&self.endpoints, domain, false).await?;
+        }
+        state.set_namespace(ns)?;
+        let netns = new_netns(&id).await?;
+        let interface = atellar_endpoint::Container { host_name: veth_name(&id), netns, domain, ipv4, ipv6 };
+        let ifindex = self.endpoints.add_container(&interface).await?;
+        let endpoint = atellar_datapath::Endpoint {
+            namespace_id: ns.namespace_id,
+            ipv4,
+            ipv6,
+            mac: mac(ipv4),
+            bandwidth: (container.spec.resources.bandwidth_bps / 8).max(0) as u64,
+        };
+        state.datapath.set_endpoint(ifindex, &endpoint)?;
+        state.datapath.attach_container(ifindex)?;
+        let route = Route::Domain { vrf: vrf_name(domain), zone: state.domains[&domain].zone };
+        let local = Local {
+            namespace: container.meta.namespace.clone(),
+            name: container.meta.name.clone(),
+            namespace_id: ns.namespace_id,
+            addresses: [ipv4.into(), ipv6.into()],
+            route: route.clone(),
+        };
+        // Its last interface may have been deleted by somebody.
+        let mut containers = self.local.lock().unwrap();
+        let old =
+            containers.extract_if(|i, c| *i != ifindex && (&c.namespace, &c.name) == (&local.namespace, &local.name));
+        for (old, _) in old.collect::<Vec<_>>() {
+            state.datapath.delete_endpoint(old)?;
+            state.datapath.detach(old)?;
+        }
+        containers.insert(ifindex, local);
+        Ok(Attachment { netns: interface.netns, route })
+    }
+
     /// Forgets a host veth that is about to be deleted.
     fn forget_veth(&self, state: &mut State, name: &str) -> Result<()> {
         let ifindex = match if_nametoindex(name) {
@@ -229,7 +303,7 @@ impl NodeNetwork {
         state.datapath.detach(ifindex)
     }
 
-    async fn sync_domains(&self, state: &mut State, wanted: &desired::Network, errors: &mut Errors) {
+    async fn sync_domains(&self, state: &mut State, wanted: &desired::Network, repair: bool, errors: &mut Errors) {
         state.namespaces.clone_from(&wanted.namespaces);
         if !wanted.exports.is_empty() {
             // The aliases are addresses of the Default domain, under its own ID.
@@ -238,7 +312,7 @@ impl NodeNetwork {
         }
         state.public = wanted.public.values().filter_map(Assignment::domain).collect();
         for id in state.domain_ids() {
-            errors.note(state.ensure_domain(&self.endpoints, id).await);
+            errors.note(state.ensure_domain(&self.endpoints, id, repair).await);
         }
         for ns in state.namespaces.clone().values() {
             errors.note(state.set_namespace(ns));
@@ -287,7 +361,11 @@ impl NodeNetwork {
         }
     }
 
-    async fn sync_backbone(&self, state: &mut State, wanted: &desired::Network, errors: &mut Errors) {
+    async fn sync_backbone(&self, state: &mut State, wanted: &desired::Network, repair: bool, errors: &mut Errors) {
+        if repair {
+            errors.note(self.backbone.repair().await);
+            state.backbone.clear();
+        }
         errors.note(self.backbone.set_peers(&wanted.peers).await);
         errors.note(self.backbone.set_relays(&wanted.relays).await);
         if state.relays != wanted.relays {
@@ -331,7 +409,7 @@ impl State {
     }
 
     /// Creates or refreshes a routing domain.
-    async fn ensure_domain(&mut self, endpoints: &Endpoints, id: u32) -> Result<()> {
+    async fn ensure_domain(&mut self, endpoints: &Endpoints, id: u32, repair: bool) -> Result<()> {
         let zone = match self.domains.get(&id) {
             Some(domain) => domain.zone,
             None => {
@@ -342,7 +420,7 @@ impl State {
         let domain = atellar_endpoint::Domain { id, zone, egress: self.egress(id), public: self.public.contains(&id) };
         let links = endpoints.ensure_domain(domain).await.with_context(|| format!("domain {id}"))?;
         let domain = self.domains.entry(id).or_insert(Domain { zone, links: None });
-        if domain.links != Some(links) {
+        if repair || domain.links != Some(links) {
             self.datapath.set_domain(links.tx, id)?;
             self.datapath.attach_tx(links.tx)?;
             domain.links = Some(links);
@@ -403,46 +481,20 @@ impl State {
 #[async_trait]
 impl Network for NodeNetwork {
     async fn attach(&self, assignment: &Assignment) -> Result<Attachment> {
-        let (id, container, ns) = (assignment.id(), &assignment.container, &assignment.namespace);
-        let address = |s: &str| format!("container address {s:?}");
-        let ipv4: Ipv4Addr = container.status.ipv4.parse().with_context(|| address(&container.status.ipv4))?;
-        let ipv6: Ipv6Addr = container.status.ipv6.parse().with_context(|| address(&container.status.ipv6))?;
-        let domain = domain_id(ns);
-
-        let state = &mut *self.state.lock().await;
-        state.namespaces.insert(ns.namespace_id, ns.clone());
-        if state.domains.get(&domain).is_none_or(|d| d.links.is_none()) {
-            state.ensure_domain(&self.endpoints, domain).await?;
-        }
-        state.set_namespace(ns)?;
-        let netns = new_netns(&id).await?;
-        let interface = atellar_endpoint::Container { host_name: veth_name(&id), netns, domain, ipv4, ipv6 };
-        let ifindex = self.endpoints.add_container(&interface).await?;
-        let endpoint = atellar_datapath::Endpoint {
-            namespace_id: ns.namespace_id,
-            ipv4,
-            ipv6,
-            mac: mac(ipv4),
-            bandwidth: (container.spec.resources.bandwidth_bps / 8).max(0) as u64,
-        };
-        state.datapath.set_endpoint(ifindex, &endpoint)?;
-        state.datapath.attach_container(ifindex)?;
-        let route = Route::Domain { vrf: vrf_name(domain), zone: state.domains[&domain].zone };
-        let local = Local {
-            namespace: container.meta.namespace.clone(),
-            name: container.meta.name.clone(),
-            namespace_id: ns.namespace_id,
-            addresses: [ipv4.into(), ipv6.into()],
-            route: route.clone(),
-        };
-        self.local.lock().unwrap().insert(ifindex, local);
-        Ok(Attachment { netns: interface.netns, route })
+        let mut state = self.lock().await;
+        let attachment = self.attach_container(&mut state, assignment).await;
+        state.attached.insert(assignment.id(), assignment.clone());
+        self.watch.read();
+        attachment
     }
 
     async fn detach(&self, id: &str) -> Result<()> {
         let veth = veth_name(id);
-        self.forget_veth(&mut *self.state.lock().await, &veth)?;
+        let mut state = self.lock().await;
+        state.attached.remove(id);
+        self.forget_veth(&mut state, &veth)?;
         self.endpoints.remove_container(&veth).await?;
+        self.watch.read();
         delete_netns(id)
     }
 
@@ -457,15 +509,40 @@ impl Network for NodeNetwork {
         }
     }
 
-    async fn apply(&self, wanted: &desired::Network) -> Result<()> {
-        let state = &mut *self.state.lock().await;
+    async fn apply(&self, wanted: &desired::Network, repair: bool) -> Result<()> {
+        let state = &mut *self.lock().await;
         let mut errors = Errors::default();
-        self.sync_domains(state, wanted, &mut errors).await;
+        self.sync_domains(state, wanted, repair, &mut errors).await;
+        if repair {
+            for assignment in state.attached.clone().values() {
+                errors.note(self.attach_container(state, assignment).await);
+            }
+        }
         self.sync_routes(state, &wanted.routes, &mut errors).await;
-        self.sync_backbone(state, wanted, &mut errors).await;
+        self.sync_backbone(state, wanted, repair, &mut errors).await;
         let services = state.sync_services(wanted, &mut errors);
         errors.note(state.sync_nftables(services, wanted));
+        self.watch.read();
         errors.result()
+    }
+
+    async fn altered(&self) -> String {
+        loop {
+            tokio::select! {
+                readable = self.watch.readable() => if let Err(e) = readable {
+                    tracing::error!("network notifications: {e:#}");
+                    std::future::pending().await
+                },
+                _ = async { self.look.lock().await.tick().await } => {
+                    if self.backbone.altered().await {
+                        return "the WireGuard peers".into();
+                    }
+                }
+            }
+            if let Some(what) = self.lock().await.altered.take() {
+                return what;
+            }
+        }
     }
 
     async fn health(&self) -> Vec<v1::PeerState> {
@@ -592,6 +669,7 @@ pub fn protocol(protocol: EnumValue<v1::Protocol>) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::io::{Read, Write};
 
     use atellar_endpoint::testing::{Node, dial_tcp, in_netns, serve_tcp};
@@ -704,6 +782,122 @@ mod tests {
         );
     }
 
+    /// A container that has an address.
+    fn placed(name: &str, host: u8, namespace_id: u32, network_type: v1::NetworkType) -> Assignment {
+        let mut a = assignment(container(name));
+        let status = a.container.status.get_or_insert_default();
+        (status.ipv4, status.ipv6) = (format!("10.128.0.{host}"), format!("fd00::{host}"));
+        (a.namespace.namespace_id, a.namespace.network_type) = (namespace_id, network_type.into());
+        a
+    }
+
+    fn output(command: &str) -> String {
+        let args: Vec<_> = command.split(' ').collect();
+        let output = std::process::Command::new(args[0]).args(&args[1..]).output().unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    /// Whatever somebody deletes is noticed at once and comes back, and the
+    /// agent does not take its own changes for those of others.
+    #[tokio::test]
+    #[ignore = "needs root"]
+    async fn repairs_what_others_delete() {
+        let _node = Node::new().await;
+        let pin_dir = PathBuf::from(format!("/sys/fs/bpf/atltest-{}", std::process::id()));
+        let state = tempfile::tempdir().unwrap();
+        let key = PrivateKey::generate();
+        let network = NodeNetwork::open(&pin_dir, state.path(), "100.64.0.1".parse().unwrap(), &key).await.unwrap();
+        let all = [placed("client", 5, 7, v1::NetworkType::Default), placed("server", 6, 7, v1::NetworkType::Default)];
+        let peer = v1::Peer {
+            node: "n2".into(),
+            backbone_ip: "100.64.0.2".into(),
+            public_key: PrivateKey::generate().public_key(),
+            path_type: v1::PathType::WireguardDirect.into(),
+            endpoint: "192.0.2.9:51820".into(),
+            ..Default::default()
+        };
+        let remote = v1::Route {
+            domain_id: DEFAULT_DOMAIN,
+            prefix: "10.128.1.0/24".into(),
+            node_backbone_ip: "100.64.0.2".into(),
+            namespace_id: 7,
+            ..Default::default()
+        };
+        let mut wanted = desired::Network { peers: vec![peer], routes: vec![remote], ..Default::default() };
+        let mut namespaces = Vec::new();
+        for a in &all {
+            wanted.include(&a.id(), Some(a));
+            namespaces.push(network.attach(a).await.unwrap().netns);
+        }
+        network.apply(&wanted, false).await.unwrap();
+        serve_tcp(&namespaces[1], 8080).await;
+        let undisturbed = async || tokio::time::timeout(3 * LOOK_EVERY, network.altered()).await.is_err();
+        assert!(undisturbed().await, "its own changes");
+
+        let look = || {
+            let commands = [
+                "ip -4 route show table all",
+                "ip -6 route show table all",
+                "ip rule",
+                "ip -6 rule",
+                "ip -br addr",
+                "nft -s list table inet atellar",
+                "wg show atl-wg allowed-ips",
+                "wg show atl-wg endpoints",
+            ];
+            let lines = commands.iter().flat_map(|c| output(c).lines().map(plain).collect::<Vec<_>>());
+            // The kernel adds these for the link-local addresses of new interfaces.
+            lines.filter(|line| !line.contains("dev atl") || !line.contains(" metric 0")).collect::<BTreeSet<_>>()
+        };
+        let before = look();
+        let veth = veth_name(&all[1].id());
+        let peer = output("wg show atl-wg peers").trim().to_owned();
+        for command in [
+            "nft delete table inet atellar".to_owned(),
+            "nft flush ruleset".into(),
+            format!("ip link del {veth}"),
+            format!("ip link set {veth} down"),
+            format!("tc qdisc del dev {veth} clsact"),
+            "ip link del atl-vrf1".into(),
+            "ip link del atl-tx1".into(),
+            "tc qdisc del dev atl-tx1 clsact".into(),
+            "tc qdisc del dev atl-wg clsact".into(),
+            "ip link del atl-wg".into(),
+            "ip link del atl-bb".into(),
+            "ip addr del 100.64.0.1/32 dev atl-bb".into(),
+            "ip route del 100.64.0.2".into(),
+            "ip route del 10.128.0.6 table 1001".into(),
+            "ip route del 10.128.1.0/24 table 1001".into(),
+            "ip rule del pref 1002".into(),
+            format!("wg set atl-wg peer {peer} remove"),
+        ] {
+            let args: Vec<_> = command.split(' ').collect();
+            if !std::process::Command::new(args[0]).args(&args[1..]).status().unwrap().success() {
+                // TCX links need no qdisc.
+                assert!(args[0] == "tc", "{command}");
+                continue;
+            }
+            tokio::time::timeout(2 * LOOK_EVERY, network.altered()).await.expect(&command);
+            network.apply(&wanted, true).await.expect(&command);
+            let after = look();
+            let missing: Vec<_> = before.symmetric_difference(&after).collect();
+            assert!(missing.is_empty(), "{command}: {missing:#?}");
+            assert!(dial_tcp(&namespaces[0], "10.128.0.6:8080").await, "{command}");
+            assert!(undisturbed().await, "after the repair of {command}");
+        }
+        for a in &all {
+            network.detach(&a.id()).await.unwrap();
+        }
+        fs::remove_dir_all(pin_dir).unwrap();
+    }
+
+    /// A line of output without what differs between equal interfaces: indexes
+    /// and link-local addresses.
+    fn plain(line: &str) -> String {
+        let words = line.split_whitespace().filter(|word| !word.starts_with("fe80:"));
+        words.map(|word| word.split("@if").next().unwrap()).collect::<Vec<_>>().join(" ")
+    }
+
     /// A grant opens a Private container of the node to the containers it names,
     /// by the alias and by a Service, until it is taken back.
     #[tokio::test]
@@ -714,18 +908,11 @@ mod tests {
         let state = tempfile::tempdir().unwrap();
         let key = PrivateKey::generate();
         let network = NodeNetwork::open(&pin_dir, state.path(), "100.64.0.1".parse().unwrap(), &key).await.unwrap();
-        let assignment = |name: &str, host: u8, namespace_id, network_type: v1::NetworkType| {
-            let mut a = assignment(container(name));
-            let status = a.container.status.get_or_insert_default();
-            (status.ipv4, status.ipv6) = (format!("10.128.0.{host}"), format!("fd00::{host}"));
-            (a.namespace.namespace_id, a.namespace.network_type) = (namespace_id, network_type.into());
-            a
-        };
         // The Private container has the address of the one that may connect.
         let all = [
-            assignment("friend", 5, 7, v1::NetworkType::Default),
-            assignment("stranger", 6, 7, v1::NetworkType::Default),
-            assignment("server", 5, 9, v1::NetworkType::Private),
+            placed("friend", 5, 7, v1::NetworkType::Default),
+            placed("stranger", 6, 7, v1::NetworkType::Default),
+            placed("server", 5, 9, v1::NetworkType::Private),
         ];
         let mut wanted = desired::Network::default();
         let mut namespaces = Vec::new();
@@ -775,7 +962,7 @@ mod tests {
         };
 
         let open = desired::Network { exports: vec![export], services: vec![service], ..wanted.clone() };
-        network.apply(&open).await.unwrap();
+        network.apply(&open, false).await.unwrap();
         assert_eq!(reaches(friend).await, [true, true, true, false]);
         assert_eq!(reaches(stranger).await, [false; 4]);
         assert!(!dial_tcp(server, "10.128.0.6:8080").await && !dial_tcp(server, "10.128.9.1:8080").await);
@@ -785,7 +972,7 @@ mod tests {
         assert!(std::process::Command::new("ip").args(add).status().unwrap().success());
         assert!(!arrives(stranger, b"stranger").await, "a stolen address opens nothing");
 
-        network.apply(&wanted).await.unwrap();
+        network.apply(&wanted, false).await.unwrap();
         assert_eq!(reaches(friend).await, [false; 4]);
         assert!(!arrives(friend, b"late").await);
         for a in &all {
@@ -804,16 +991,9 @@ mod tests {
         let key = PrivateKey::generate();
         let state = tempfile::tempdir().unwrap();
         let open = || NodeNetwork::open(&pin_dir, state.path(), "100.64.0.1".parse().unwrap(), &key);
-        let assignment = |name: &str, host: u8, namespace_id, network_type: v1::NetworkType| {
-            let mut a = assignment(container(name));
-            let status = a.container.status.get_or_insert_default();
-            (status.ipv4, status.ipv6) = (format!("10.128.0.{host}"), format!("fd00::{host}"));
-            (a.namespace.namespace_id, a.namespace.network_type) = (namespace_id, network_type.into());
-            a
-        };
-        let client = assignment("client", 5, 7, v1::NetworkType::Default);
-        let server = assignment("server", 6, 7, v1::NetworkType::Default);
-        let mut private = assignment("private", 7, 9, v1::NetworkType::Private);
+        let client = placed("client", 5, 7, v1::NetworkType::Default);
+        let server = placed("server", 6, 7, v1::NetworkType::Default);
+        let mut private = placed("private", 7, 9, v1::NetworkType::Private);
         let public_port = v1::PublicPort { port: 9001, target_port: 9000, ..Default::default() };
         private.namespace.public_ports = vec![v1::PublicPort { target_port: 0, ..public_port.clone() }];
         private.container.spec.get_or_insert_default().public_ports = vec![public_port];
@@ -854,7 +1034,7 @@ mod tests {
         for a in all {
             namespaces.push(network.attach(a).await.unwrap().netns);
         }
-        network.apply(&wanted).await.unwrap();
+        network.apply(&wanted, false).await.unwrap();
         let [from, to, other] = &namespaces[..] else { unreachable!() };
         serve_tcp(to, 8080).await;
         serve_tcp(other, 8080).await;
@@ -905,7 +1085,7 @@ mod tests {
         for (a, netns) in all.iter().zip(&namespaces) {
             assert_eq!(network.attach(a).await.unwrap().netns, *netns);
         }
-        network.apply(&wanted).await.unwrap();
+        network.apply(&wanted, false).await.unwrap();
         passes(b"applied");
         assert_eq!((links(), reachable().await), (before, vec![true, true, true, false]));
 
@@ -913,7 +1093,7 @@ mod tests {
         network.detach(&client.id()).await.unwrap();
         let mut wanted = desired::Network::default();
         wanted.include(&server.id(), Some(&server));
-        network.apply(&wanted).await.unwrap();
+        network.apply(&wanted, false).await.unwrap();
         assert!(!relaying());
         assert!(!dial_tcp(&inet, "192.0.2.1:9001").await, "the public port of a removed container is open");
         let inventory = node.endpoints.list().await.unwrap();

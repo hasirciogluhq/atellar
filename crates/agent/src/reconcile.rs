@@ -8,18 +8,19 @@ use std::time::Duration;
 use anyhow::Result;
 use atellar_runtime::{Exit, State};
 use tokio::task::{AbortHandle, JoinSet};
-use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until, timeout};
 use tokio_util::sync::CancellationToken;
 
 use crate::container::{Container, Handle, KEY_LABEL, Node};
 use crate::desired::{self, Assignment, Desired};
 use crate::manager::Manager;
+use crate::watch::Repairs;
 
 /// Paces peer health reports and tries again what failed.
 /// Everything else is acted on as it happens.
 const TICK: Duration = Duration::from_secs(5);
-/// How often the network is applied without a change, for changes of the host's
-/// default routes.
+/// How often the whole network is set again, for changes the kernel did not
+/// tell of.
 const RESYNC_EVERY: Duration = Duration::from_secs(30);
 /// How long the agent's end waits for runtime calls in progress.
 const END_TIMEOUT: Duration = Duration::from_secs(5);
@@ -62,6 +63,7 @@ pub struct Reconciler {
     unknown: Vec<atellar_runtime::Info>,
     /// The network last applied without an error, and when.
     applied: Option<(desired::Network, Instant)>,
+    repairs: Repairs,
 }
 
 impl Reconciler {
@@ -75,6 +77,7 @@ impl Reconciler {
             desired: None,
             unknown: Vec::new(),
             applied: None,
+            repairs: Repairs::default(),
         }
     }
 
@@ -113,10 +116,16 @@ impl Reconciler {
         let mut tick = interval(TICK);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
+            let due = self.repairs.due();
             tokio::select! {
                 () = shutdown.cancelled() => break,
                 _ = tick.tick() => {}
                 () = self.manager.wake.notified() => {}
+                what = self.node.network.altered(), if self.desired.is_some() => {
+                    tracing::warn!("somebody changed {what}: setting it right");
+                    self.repairs.changed(Instant::now());
+                }
+                () = sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {}
                 Some(ended) = self.tasks.join_next() => {
                     if let Err(e) = ended {
                         tracing::error!("container task: {e}");
@@ -161,12 +170,19 @@ impl Reconciler {
             // Containers being removed keep their network until they are gone.
             network.include(id, running.last.as_deref());
         }
+        let now = Instant::now();
         let applied = self.applied.as_ref();
-        if applied.is_some_and(|(last, at)| *last == network && at.elapsed() < RESYNC_EVERY) {
+        let repair = self.repairs.due().is_some_and(|due| due <= now)
+            || applied.is_none_or(|(_, at)| at.elapsed() >= RESYNC_EVERY);
+        if !repair && applied.is_some_and(|(last, _)| *last == network) {
             return;
         }
-        self.applied = match self.node.network.apply(&network).await {
-            Ok(()) => Some((network, Instant::now())),
+        let result = self.node.network.apply(&network, repair).await;
+        if repair {
+            self.repairs.repaired(Instant::now());
+        }
+        self.applied = match result {
+            Ok(()) => Some((network, now)),
             Err(e) => {
                 tracing::warn!("network: {e:#}");
                 None

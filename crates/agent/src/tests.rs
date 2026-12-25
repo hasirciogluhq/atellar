@@ -18,7 +18,7 @@ use atellar_pki::{Identity, Kind};
 use atellar_runtime::{Exit, Info, Spec, State, Task};
 use atellar_stream::object_key;
 use tempfile::TempDir;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
@@ -212,6 +212,9 @@ impl Runtime for FakeRuntime {
 /// Records what the agent asks of the data plane.
 #[derive(Default)]
 struct FakeNetwork {
+    /// Tells that somebody changed the network.
+    altered: Notify,
+    repairs: Mutex<Vec<tokio::time::Instant>>,
     attached: Mutex<HashSet<String>>,
     applied: Mutex<Vec<desired::Network>>,
     /// How many calls of `detach` fail.
@@ -247,9 +250,17 @@ impl Network for FakeNetwork {
         Ok(())
     }
 
-    async fn apply(&self, wanted: &desired::Network) -> Result<()> {
+    async fn apply(&self, wanted: &desired::Network, repair: bool) -> Result<()> {
         self.applied.lock().unwrap().push(wanted.clone());
+        if repair {
+            self.repairs.lock().unwrap().push(tokio::time::Instant::now());
+        }
         Ok(())
+    }
+
+    async fn altered(&self) -> String {
+        self.altered.notified().await;
+        "a route".into()
     }
 
     async fn health(&self) -> Vec<v1::PeerState> {
@@ -576,6 +587,25 @@ async fn fences() {
         }
         agent.phase("api", Phase::Running).await;
     }
+}
+
+/// What somebody changes in the network is set right at once and once more, not
+/// with the next resync; without a change that is every 30 s.
+#[tokio::test(start_paused = true)]
+async fn repairs_the_network() {
+    let agent = Agent::start().await;
+    agent.desire(&[container("api")]);
+    until("the network", || (agent.network.last().veths.len() == 1).then_some(())).await;
+    let repairs = || agent.network.repairs.lock().unwrap().clone();
+    sleep(Duration::from_secs(7)).await;
+    let before = repairs().len();
+    let start = tokio::time::Instant::now();
+    agent.network.altered.notify_one();
+    sleep(Duration::from_secs(10)).await;
+    let after: Vec<_> = repairs()[before..].iter().map(|at| (*at - start).as_secs()).collect();
+    assert_eq!(after, [0, 1]);
+    sleep(Duration::from_secs(60)).await;
+    assert_eq!(repairs().len(), before + 4);
 }
 
 /// A slow pull delays nothing else and stops at once when it is not wanted.

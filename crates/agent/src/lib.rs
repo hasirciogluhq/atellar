@@ -20,6 +20,7 @@ mod reconcile;
 mod restart;
 #[cfg(test)]
 mod tests;
+mod watch;
 
 pub use agent::{Config, run};
 pub use credentials::{Credentials, join};

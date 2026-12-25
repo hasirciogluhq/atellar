@@ -6,6 +6,7 @@ use base64::prelude::BASE64_STANDARD;
 use x25519_dalek::{PublicKey, StaticSecret};
 
 /// A WireGuard private key. Keys are written in base64, like `wg` does.
+#[derive(Clone)]
 pub struct PrivateKey(StaticSecret);
 
 impl PrivateKey {

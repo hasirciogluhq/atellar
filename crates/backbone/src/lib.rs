@@ -28,6 +28,7 @@ mod wireguard;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 use std::net::Ipv4Addr;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
@@ -65,15 +66,16 @@ const MTU: u32 = 1420;
 /// The node side of the backbone.
 pub struct Backbone {
     ip: Ipv4Addr,
+    key: PrivateKey,
     rtnl: Rtnl,
     wireguard: Wireguard,
     /// Index of the WireGuard device.
-    device: u32,
+    device: AtomicU32,
     prober: Prober,
     standings: Arc<Standings>,
     relays: tokio::sync::Mutex<Relays>,
-    /// The peers in effect; held while they change.
-    peers: tokio::sync::Mutex<Vec<Peer>>,
+    /// The peers in effect once they are set; held while they change.
+    peers: tokio::sync::Mutex<Option<Vec<Peer>>>,
     nodes: Mutex<HashMap<Ipv4Addr, Node>>,
     /// Drives the netlink sockets.
     _connections: JoinSet<()>,
@@ -95,9 +97,10 @@ impl Backbone {
         let standings = Arc::new(Standings::default());
         Ok(Self {
             ip,
+            key: key.clone(),
             rtnl,
             wireguard,
-            device,
+            device: device.into(),
             prober: Prober::start(standings.clone()).await.context("probing")?,
             standings,
             relays: Default::default(),
@@ -105,6 +108,22 @@ impl Backbone {
             nodes: Default::default(),
             _connections: connections,
         })
+    }
+
+    /// Creates devices that somebody deleted again. [`Backbone::set_peers`] then
+    /// restores the rest.
+    pub async fn repair(&self) -> Result<()> {
+        let device = set_up(self.ip, &self.key, &self.rtnl, &self.wireguard).await.context("backbone devices")?;
+        self.device.store(device, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Whether somebody changed the peers of the WireGuard device, of which the
+    /// kernel does not tell.
+    pub async fn altered(&self) -> bool {
+        let peers = self.peers.lock().await;
+        let Some(peers) = &*peers else { return false };
+        self.wireguard.device().await.is_ok_and(|d| !changes(peers, &d.peers, peers).is_empty())
     }
 
     /// Makes the WireGuard peers, backbone routes and probe targets match
@@ -132,11 +151,11 @@ impl Backbone {
         }
 
         let mut current = self.peers.lock().await;
-        errors.extend(self.set_wireguard(&wanted, &current).await.err());
+        errors.extend(self.set_wireguard(&wanted, current.as_deref().unwrap_or_default()).await.err());
         errors.extend(self.set_routes(&wanted).await);
         self.prober.set_targets(&wanted);
         self.standings.set_peers(wanted.iter().map(|p| (p.ip, p.node.clone())).collect());
-        *current = wanted;
+        *current = Some(wanted);
         joined(errors)
     }
 
@@ -181,7 +200,7 @@ impl Backbone {
     /// IPs.
     async fn route(&self, peer: &Peer) -> Result<Route> {
         let (device, via) = match peer.path {
-            Path::Wireguard { .. } => (self.device, None),
+            Path::Wireguard { .. } => (self.device.load(Ordering::Relaxed), None),
             Path::Underlay { via } => {
                 let connected = routes::connected_device(&self.rtnl.route_to(via).await?);
                 (
@@ -237,7 +256,7 @@ impl Backbone {
             Default::default()
         });
         let endpoints = device.peers.into_iter().filter_map(|p| Some((p.key, p.endpoint?))).collect();
-        self.prober.health(&peers, &endpoints)
+        self.prober.health(peers.as_deref().unwrap_or_default(), &endpoints)
     }
 }
 
