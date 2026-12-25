@@ -179,6 +179,13 @@ impl<A: Access> Suite<'_, A> {
             self.running(NS, &new, 120).await?;
             for node in TOPOLOGY.workers() {
                 self.node_is(&node.name, &["NODE_STATE_READY"]).await?;
+                // The DNS server of every node follows its Manager again, too.
+                let resolves = async || {
+                    let r = self.in_web(NS, &node.name, "", &format!("nslookup {new}.atellar.internal")).await?;
+                    ensure!(r.ok(), "{}{}", r.out, r.err);
+                    Ok(Some(()))
+                };
+                self.timeouts.until(&format!("{new} on {}", node.name), 60, resolves).await?;
             }
             self.access.cli(&["containers", "delete", &new, "-n", NS]).await?;
             for ((node, before), after) in TOPOLOGY.workers().zip(&before).zip(self.all_tasks().await?) {

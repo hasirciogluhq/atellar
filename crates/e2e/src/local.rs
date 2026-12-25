@@ -208,7 +208,11 @@ async fn upgrade(timeouts: Timeouts) -> Result<()> {
     for worker in TOPOLOGY.workers() {
         docker(&["cp", &file, &format!("{}:{binary}", container(&worker.name))]).await?;
         let version = Local.must(&worker.name, "atellar version").await?;
-        Local.must(&worker.name, "busybox pkill -f '[a]tellar agent run'").await?;
+        // The entrypoint starts the next one. DNS and ingress are other processes of the same name.
+        let stop = "for p in /proc/[0-9]*; do \
+                      if [ \"$(tr '\\0' ' ' <$p/cmdline)\" = 'atellar agent run ' ]; then kill ${p#/proc/}; fi; \
+                    done 2>/dev/null";
+        Local.must(&worker.name, stop).await?;
         let runs = async || {
             let nodes = Local.objects(&["nodes", "get", &worker.name]).await?;
             let status = &nodes.first().context("no node")?["status"];
