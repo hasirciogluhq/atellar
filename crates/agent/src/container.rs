@@ -417,7 +417,7 @@ impl Supervisor<'_> {
     /// keeps running while that fails.
     async fn adopt(&mut self) -> Option<()> {
         while let Err(e) = async {
-            self.attach().await?;
+            self.attach(true).await?;
             self.node.network.cgroup(0, *self.cgroup, self.assignment.domain()).await
         }
         .await
@@ -449,18 +449,18 @@ impl Supervisor<'_> {
         Some(())
     }
 
-    /// Creates the container's network or finds it after an agent restart.
-    async fn attach(&mut self) -> Result<Option<PathBuf>> {
+    /// Creates the container's network, or restores it.
+    async fn attach(&mut self, running: bool) -> Result<Option<PathBuf>> {
         if self.assignment.domain().is_none() {
             return Ok(None);
         }
-        let attached = self.node.network.attach(self.assignment).await.context("network")?;
+        let attached = self.node.network.attach(self.assignment, running).await.context("network")?;
         self.route = attached.route;
         Ok(Some(attached.netns))
     }
 
     async fn create(&mut self) -> Result<()> {
-        let netns = self.attach().await?;
+        let netns = self.attach(false).await?;
         self.node.runtime.delete(self.id).await?;
         let (meta, spec) = (&self.assignment.container.meta, &self.assignment.container.spec);
         let (env, files) = write_files(self.dir, &self.assignment.container, &self.node.data.borrow())?;
@@ -497,6 +497,7 @@ impl Supervisor<'_> {
     }
 
     async fn restart(&mut self) -> Result<()> {
+        self.attach(false).await?;
         let task = self.node.runtime.restart(self.id).await?;
         self.start(task).await
     }

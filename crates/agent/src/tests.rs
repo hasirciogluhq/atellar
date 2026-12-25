@@ -229,7 +229,7 @@ impl FakeNetwork {
 
 #[async_trait]
 impl Network for FakeNetwork {
-    async fn attach(&self, assignment: &Assignment) -> Result<Attachment> {
+    async fn attach(&self, assignment: &Assignment, _: bool) -> Result<Attachment> {
         let id = assignment.id();
         self.attached.lock().unwrap().insert(id.clone());
         let route = Route::Domain { vrf: "atl-d1".into(), zone: 1 };

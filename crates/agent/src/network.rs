@@ -49,9 +49,10 @@ pub struct Attachment {
 /// host's network are never attached.
 #[async_trait]
 pub trait Network: Send + Sync {
-    /// Creates the container's network namespace and interface, or finds them
-    /// after an agent restart.
-    async fn attach(&self, assignment: &Assignment) -> Result<Attachment>;
+    /// Creates the container's network namespace and interface, or restores them:
+    /// before each start of the container, and after an agent restart while it
+    /// is `running`.
+    async fn attach(&self, assignment: &Assignment, running: bool) -> Result<Attachment>;
     /// Removes them by runtime ID; missing parts are fine.
     async fn detach(&self, id: &str) -> Result<()>;
     /// Moves a container from the cgroup of its last task to that of the new one
@@ -248,7 +249,7 @@ impl NodeNetwork {
     }
 
     /// Creates or restores the interface of a container.
-    async fn attach_container(&self, state: &mut State, assignment: &Assignment) -> Result<Attachment> {
+    async fn attach_container(&self, state: &mut State, assignment: &Assignment, running: bool) -> Result<Attachment> {
         let (id, container, ns) = (assignment.id(), &assignment.container, &assignment.namespace);
         let address = |s: &str| format!("container address {s:?}");
         let ipv4: Ipv4Addr = container.status.ipv4.parse().with_context(|| address(&container.status.ipv4))?;
@@ -261,7 +262,8 @@ impl NodeNetwork {
         }
         state.set_namespace(ns)?;
         let netns = new_netns(&id).await?;
-        let interface = atellar_endpoint::Container { host_name: veth_name(&id), netns, domain, ipv4, ipv6 };
+        let own_stack = running && ns.runtime_class == v1::RuntimeClass::Gvisor;
+        let interface = atellar_endpoint::Container { host_name: veth_name(&id), netns, domain, ipv4, ipv6, own_stack };
         let ifindex = self.endpoints.add_container(&interface).await?;
         let endpoint = atellar_datapath::Endpoint {
             namespace_id: ns.namespace_id,
@@ -480,9 +482,9 @@ impl State {
 
 #[async_trait]
 impl Network for NodeNetwork {
-    async fn attach(&self, assignment: &Assignment) -> Result<Attachment> {
+    async fn attach(&self, assignment: &Assignment, running: bool) -> Result<Attachment> {
         let mut state = self.lock().await;
-        let attachment = self.attach_container(&mut state, assignment).await;
+        let attachment = self.attach_container(&mut state, assignment, running).await;
         state.attached.insert(assignment.id(), assignment.clone());
         self.watch.read();
         attachment
@@ -515,7 +517,7 @@ impl Network for NodeNetwork {
         self.sync_domains(state, wanted, repair, &mut errors).await;
         if repair {
             for assignment in state.attached.clone().values() {
-                errors.note(self.attach_container(state, assignment).await);
+                errors.note(self.attach_container(state, assignment, true).await);
             }
         }
         self.sync_routes(state, &wanted.routes, &mut errors).await;
@@ -827,7 +829,7 @@ mod tests {
         let mut namespaces = Vec::new();
         for a in &all {
             wanted.include(&a.id(), Some(a));
-            namespaces.push(network.attach(a).await.unwrap().netns);
+            namespaces.push(network.attach(a, false).await.unwrap().netns);
         }
         network.apply(&wanted, false).await.unwrap();
         serve_tcp(&namespaces[1], 8080).await;
@@ -918,7 +920,7 @@ mod tests {
         let mut namespaces = Vec::new();
         for a in &all {
             wanted.include(&a.id(), Some(a));
-            namespaces.push(network.attach(a).await.unwrap().netns);
+            namespaces.push(network.attach(a, false).await.unwrap().netns);
         }
         let [friend, stranger, server] = &namespaces[..] else { unreachable!() };
         serve_tcp(server, 8080).await;
@@ -1033,7 +1035,7 @@ mod tests {
         let network = open().await.unwrap();
         let mut namespaces = Vec::new();
         for a in all {
-            namespaces.push(network.attach(a).await.unwrap().netns);
+            namespaces.push(network.attach(a, false).await.unwrap().netns);
         }
         network.apply(&wanted, false).await.unwrap();
         let [from, to, other] = &namespaces[..] else { unreachable!() };
@@ -1084,7 +1086,7 @@ mod tests {
         assert!(relaying());
         passes(b"opened");
         for (a, netns) in all.iter().zip(&namespaces) {
-            assert_eq!(network.attach(a).await.unwrap().netns, *netns);
+            assert_eq!(network.attach(a, false).await.unwrap().netns, *netns);
         }
         network.apply(&wanted, false).await.unwrap();
         passes(b"applied");

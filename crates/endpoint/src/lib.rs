@@ -110,6 +110,9 @@ pub struct Container {
     pub domain: u32,
     pub ipv4: Ipv4Addr,
     pub ipv6: Ipv6Addr,
+    /// It runs with a network stack of its own (gVisor), which took the addresses
+    /// out of the namespace. Back there, the kernel would refuse its connections.
+    pub own_stack: bool,
 }
 
 /// What exists on the node.
@@ -343,6 +346,7 @@ impl Endpoints {
                     self.host.delete_link(name).await?;
                     host = None;
                 }
+                let add_addresses = host.is_none() || !c.own_stack;
                 let host = match host {
                     Some(h) => h,
                     None => {
@@ -351,7 +355,7 @@ impl Endpoints {
                     }
                 };
                 self.host.adjust_link(&host, Some(MTU), Some(HOST_MAC), Some(vrf.index)).await?;
-                configure_container(&inside, c, mac).await.with_context(|| format!("container side of {name}"))?;
+                configure_container(&inside, c, mac, add_addresses).await.with_context(|| format!("container side of {name}"))?;
                 anyhow::Ok(host.index)
             } => {
                 let index = result?;
@@ -413,7 +417,7 @@ fn veth(name: &str, mac: [u8; 6], netns: &fs::File) -> LinkMessage {
 }
 
 /// Sets up the container side through a socket in its network namespace.
-async fn configure_container(inside: &Rtnl, c: &Container, mac: [u8; 6]) -> Result<()> {
+async fn configure_container(inside: &Rtnl, c: &Container, mac: [u8; 6], add_addresses: bool) -> Result<()> {
     in_netns(&c.netns, || {
         sysctl("ipv6/conf/eth0/accept_ra", "0")?;
         sysctl("ipv6/conf/eth0/autoconf", "0")
@@ -423,8 +427,10 @@ async fn configure_container(inside: &Rtnl, c: &Container, mac: [u8; 6]) -> Resu
     inside.adjust_link(&lo, None, None, None).await?;
     let eth0 = inside.link("eth0").await?.context("no link eth0")?;
     inside.adjust_link(&eth0, Some(MTU), Some(mac), None).await?;
-    for addr in [IpAddr::V4(c.ipv4), c.ipv6.into()] {
-        inside.add_address(eth0.index, addr).await.with_context(|| format!("address {addr}"))?;
+    if add_addresses {
+        for addr in [IpAddr::V4(c.ipv4), c.ipv6.into()] {
+            inside.add_address(eth0.index, addr).await.with_context(|| format!("address {addr}"))?;
+        }
     }
     for (gateway, family) in GATEWAYS.into_iter().zip(FAMILIES) {
         inside.set_neighbour(eth0.index, gateway, HOST_MAC).await?;

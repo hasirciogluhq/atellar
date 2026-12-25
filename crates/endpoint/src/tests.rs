@@ -180,10 +180,25 @@ async fn adopts_and_repairs() {
         domain: 100,
         ipv4: Ipv4Addr::new(10, 0, 0, 2),
         ipv6: "fd10::2".parse().unwrap(),
+        own_stack: true,
     };
     assert_eq!(node.endpoints.add_container(&c).await.unwrap(), index);
     let host = link(&node, "atlp1").await;
     assert_eq!((host.mtu, host.controller, host.up), (MTU, Some(links.vrf), true));
+
+    // Addresses that its own stack took stay away until it is started again.
+    let addresses = async |c: &Container| {
+        node.endpoints.add_container(c).await.unwrap();
+        let run = || Ok(std::process::Command::new("ip").args(["-br", "addr", "show", "eth0"]).output()?.stdout);
+        String::from_utf8(in_netns(&c.netns, run).await.unwrap()).unwrap().contains("10.0.0.2/32")
+    };
+    assert!(addresses(&c).await);
+    in_netns(&c.netns, || Ok(std::process::Command::new("ip").args(["addr", "flush", "dev", "eth0"]).status()?))
+        .await
+        .unwrap();
+    assert!(!addresses(&c).await, "taken addresses are back");
+    c.own_stack = false;
+    assert!(addresses(&c).await);
 
     // A replaced namespace gets a new pair.
     c.netns = node.netns("replaced").await;

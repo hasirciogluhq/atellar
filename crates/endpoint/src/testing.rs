@@ -76,6 +76,7 @@ impl Node {
             domain,
             ipv4: ipv4.parse().unwrap(),
             ipv6: ipv6.parse().unwrap(),
+            own_stack: false,
         };
         (netns, self.endpoints.add_container(&c).await.unwrap())
     }
