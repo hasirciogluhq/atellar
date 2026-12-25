@@ -37,10 +37,16 @@ pub fn job<'a>(j: &v1::Job, owned: &[&'a v1::Container], now: SystemTime) -> (Ch
         return (Changes { delete: active, ..Default::default() }, status);
     }
     let missing = (spec.parallelism.max(1) - status.active).min(completions - status.succeeded - status.active);
+    let create = std::iter::repeat_n(run(j), missing.max(0) as usize).collect();
+    (Changes { create, ..Default::default() }, status)
+}
+
+/// One container of a Job.
+pub(super) fn run(j: &v1::Job) -> v1::Container {
+    let spec = &j.spec;
     let mut container = from_template(&j.meta.namespace, owner("job", &j.meta.name), &spec.template, &spec.placement);
     container.spec.get_or_insert_default().restart_policy = v1::RestartPolicy::No.into();
-    let create = std::iter::repeat_n(container, missing.max(0) as usize).collect();
-    (Changes { create, ..Default::default() }, status)
+    container
 }
 
 /// Whether a Job succeeded or failed.

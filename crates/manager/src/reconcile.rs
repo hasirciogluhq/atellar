@@ -10,15 +10,16 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
 use atellar_api::v1::{self, NodeState};
-use atellar_api::{resource, system_time};
+use atellar_api::{domain_id, resource, system_time};
 use atellar_stream::{Items, object_key};
 use atellar_topology::{Output, Planner};
 use futures::{StreamExt, TryStreamExt, stream};
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep};
 
 use crate::agents::Agent;
+use crate::cluster::addresses;
 use crate::control::{control, job_key, run_cron_jobs};
-use crate::controller::{movable, node_state};
+use crate::controller::{adopt, movable, node_state};
 use crate::feeds::{self, Feeds, up};
 use crate::hub::allocate_block;
 use crate::manager::Manager;
@@ -34,10 +35,10 @@ const RESYNC_EVERY: Duration = Duration::from_secs(5);
 const MIN_PAUSE: Duration = Duration::from_millis(10);
 const MAX_PAUSE: Duration = Duration::from_millis(100);
 
-/// How long the state stream to the Hub waits for all nodes to report after
-/// the start, so a Manager restarted without its database does not make the Hub
-/// drop containers it has not heard about yet.
-const UP_GRACE: Duration = Duration::from_secs(30);
+/// How long after the Hub's state is complete a Manager that lost its own waits
+/// for its nodes to report: until then it replaces no containers, and does not
+/// make the Hub drop the ones it has not heard about yet.
+const REPORT_GRACE: Duration = Duration::from_secs(30);
 
 /// How many objects are written at the same time.
 const WRITERS: usize = 16;
@@ -45,6 +46,8 @@ const WRITERS: usize = 16;
 pub struct Reconciler {
     manager: Arc<Manager>,
     started: Instant,
+    /// Since when the Hub's state is complete.
+    synced: Option<Instant>,
     /// The next pass looks at everything, not only at what changed.
     full: bool,
     /// The Hub's objects, ordered by key.
@@ -65,6 +68,7 @@ impl Reconciler {
         Self {
             manager,
             started: Instant::now(),
+            synced: None,
             full: true,
             hub: Vec::new(),
             granted: Vec::new(),
@@ -125,6 +129,14 @@ impl Reconciler {
         }
         update_node_states(&manager, self.started, now).await?;
         let nodes = cluster.list::<v1::Node>();
+        for agent in agents.iter().filter(|_| synced) {
+            let lost = manager.live().restored.remove(&agent.node).unwrap_or_default();
+            adopt_all(&manager, &hub, &nodes, &agent.node, lost.into_values().collect()).await?;
+        }
+        let waited = synced && self.synced.get_or_insert_with(Instant::now).elapsed() > REPORT_GRACE;
+        let restored: HashSet<_> = manager.live().restored.keys().cloned().collect();
+        let missing = nodes.iter().any(|n| n.status.state != NodeState::Lost && restored.contains(&n.meta.name));
+        let synced = synced && (waited || !missing);
         evict(&manager, &nodes, synced).await?;
 
         let mut statuses = Items::new();
@@ -204,11 +216,10 @@ impl Reconciler {
         let mut items = up(&view, &forms, &plan);
         items.extend(statuses);
         manager.up.sync("", items);
-        // Before the Hub's state is complete there may be nodes it knows alone.
-        if (synced && all_reported(&nodes, &agents)) || self.started.elapsed() > UP_GRACE {
+        if synced && (waited || all_reported(&nodes, &agents)) {
             let _ = manager.up_ready.set(());
         }
-        // Until the Hub's state is complete agents and workloads keep running
+        // Until the state is complete agents and workloads keep running
         // on what they have.
         if synced {
             let feeds = Feeds::new(&view, &forms, &plan, &manager.access, now);
@@ -235,6 +246,7 @@ async fn sync_nodes(manager: &Manager, hub: &Hub<'_>) -> Result<()> {
     let known: HashSet<&str> = nodes.iter().map(|n| n.meta.name.as_str()).collect();
     for (name, node) in hub.nodes.iter().filter(|(name, n)| n.cluster == manager.name && !known.contains(*name)) {
         let meta = v1::Meta { name: (*name).to_owned(), labels: node.meta.labels.clone(), ..Default::default() };
+        manager.live().restored.insert((*name).to_owned(), HashMap::new());
         cluster.create(v1::Node { meta: meta.into(), ..v1::Node::clone(node) }).await?;
     }
     for node in &nodes {
@@ -256,9 +268,43 @@ async fn sync_nodes(manager: &Manager, hub: &Hub<'_>) -> Result<()> {
             if let Some(agent) = live.agents.remove(name).and_then(|a| a.upgrade()) {
                 agent.connection.cancel.cancel();
             }
+            live.restored.remove(name);
             live.heartbeat.remove(name);
             live.peer_seen.remove(name);
             live.facts.forget(name);
+        }
+    }
+    Ok(())
+}
+
+/// Stores the containers of a node again that the store lost, except those the
+/// Hub does not know and those whose address another one has; the agent removes
+/// them.
+async fn adopt_all(
+    manager: &Manager,
+    hub: &Hub<'_>,
+    nodes: &[Arc<v1::Node>],
+    node: &str,
+    lost: Vec<v1::Container>,
+) -> Result<()> {
+    let Some(node) = nodes.iter().find(|n| n.meta.name == node) else { return Ok(()) };
+    let cluster = &manager.cluster;
+    let domain = |c: &v1::Container| hub.namespaces.get(c.meta.namespace.as_str()).map(|ns| domain_id(ns));
+    let mut used: HashSet<_> = HashSet::new();
+    for c in cluster.list::<v1::Container>() {
+        used.extend(addresses(&c).map(|a| (domain(&c), a)));
+    }
+    for reported in lost {
+        let (namespace, name) = named(&reported.meta);
+        let adopted = adopt(&manager.name, hub, node, &reported);
+        let adopted = adopted.filter(|c| addresses(c).all(|a| used.insert((domain(c), a))));
+        match adopted {
+            None => tracing::warn!(node = node.meta.name, namespace, name, "the Hub does not know this container"),
+            Some(c) => {
+                if cluster.create(c).await? {
+                    tracing::info!(node = node.meta.name, namespace, name, "adopted container");
+                }
+            }
         }
     }
     Ok(())

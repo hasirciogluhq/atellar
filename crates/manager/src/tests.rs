@@ -22,7 +22,7 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::time::{Instant, sleep, timeout};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
-use v1::__buffa::oneof::{agent_message, agent_update, workload_message, workload_update};
+use v1::__buffa::oneof::{agent_message, agent_update, mount, workload_message, workload_update};
 
 use crate::manager::Manager;
 use crate::{Credentials, join};
@@ -484,6 +484,49 @@ async fn restarts_without_its_state() {
     let kept: Vec<_> = agent.containers().iter().map(|c| (c.meta.name.clone(), c.status.ipv4.clone())).collect();
     assert_eq!(kept, [(placed.meta.name.clone(), placed.status.ipv4.clone())]);
     fixture.hub_container(&placed.meta.name).await.unwrap();
+}
+
+/// A node cannot get Secrets, identities or addresses by reporting containers
+/// it was not given: not to a Manager that knows its containers, and not to one
+/// that lost them.
+#[tokio::test]
+async fn ignores_invented_containers() {
+    let fixture = Fixture::start().await;
+    let first = fixture.replica(Arc::new(Memory::default())).await;
+    let token = fixture.join_node(&first, "n1").await.api_key;
+    let data = [("password".to_owned(), b"hunter2".to_vec())].into_iter().collect();
+    let secret = v1::Secret { meta: meta("web", "db").into(), data, ..Default::default() };
+    let request = v1::CreateSecretRequest { secret: secret.into(), ..Default::default() };
+    fixture.admin.secrets.create_secret(request).await.unwrap();
+
+    let source = Some(mount::Source::Secret(v1::KeyRef { name: "db".into(), ..Default::default() }.into()));
+    let mounts = vec![v1::Mount { path: "/db".into(), source, ..Default::default() }];
+    let spec = v1::ContainerSpec { image: "nginx".into(), role: "admin".into(), mounts, ..Default::default() };
+    let status = v1::ContainerStatus {
+        phase: ContainerPhase::Running.into(),
+        ready: true,
+        ipv4: "1.1.1.1".into(),
+        ..Default::default()
+    };
+    let invented = v1::Container {
+        meta: meta("web", "invented").into(),
+        spec: spec.into(),
+        status: status.into(),
+        ..Default::default()
+    };
+    let nothing = async |replica: &Replica| {
+        let mut agent = replica.agent("n1", &token, std::slice::from_ref(&invented));
+        agent.until("the state", |a| a.wanted.synced().then_some(())).await;
+        let secret = |k: &ResourceKind| matches!(k, ResourceKind::Secret(_));
+        let secrets = agent.wanted.items().values().filter_map(|r| r.kind.as_ref()).any(secret);
+        assert!(!secrets && agent.containers().is_empty(), "{:?}", agent.wanted.items().keys());
+        assert!(replica.manager.cluster.get::<v1::Container>("web", "invented").is_none());
+    };
+    nothing(&first).await;
+    drop(first);
+    let second = fixture.replica(Arc::new(Memory::default())).await;
+    eventually("the node", async || second.manager.cluster.get::<v1::Node>("", "n1")).await;
+    nothing(&second).await;
 }
 
 /// A Job runs its containers one after the other; a standalone container

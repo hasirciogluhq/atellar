@@ -31,9 +31,8 @@ pub struct Agent {
     /// The address it connects from.
     pub observed: Option<IpAddr>,
     pub connection: Connection<v1::AgentUpdate>,
-    /// Set after its first full report. It gets no desired state before, so
-    /// containers a restarted Manager does not know are adopted and not
-    /// removed.
+    /// Set after its first full report. It gets no desired state before, so a
+    /// Manager that lost its state can adopt containers and not remove them.
     pub reported: AtomicBool,
     /// The IDs of the log requests it serves.
     logs: Mutex<HashSet<String>>,
@@ -204,10 +203,10 @@ impl Manager {
         Ok(())
     }
 
-    /// Stores a container's runtime status. A container the Manager does not
-    /// know is adopted (it may have restarted without its database) unless it
-    /// was deleted; one that was placed on another node is left for the agent
-    /// to remove.
+    /// Stores a container's runtime status. One the Manager does not know is
+    /// kept for the reconcile loop if the Manager lost its state, otherwise it
+    /// is left for the agent to remove, as is one that was placed on another
+    /// node.
     async fn container_report(&self, node: &str, c: &v1::Container) -> Result<()> {
         let (namespace, name) = named(&c.meta);
         let merge = |old: &mut v1::Container| {
@@ -227,16 +226,10 @@ impl Manager {
         if self.cluster.mutate(namespace, name, merge).await? || self.cluster.was_deleted(namespace, name).await? {
             return Ok(());
         }
-        let mut adopted = v1::Container {
-            meta: v1::Meta { labels: c.meta.labels.clone(), ..feeds::identity(&c.meta) }.into(),
-            ..c.clone()
-        };
-        feeds::remove_access(&mut adopted);
-        let status = adopted.status.get_or_insert_default();
-        self.name.clone_into(&mut status.cluster);
-        node.clone_into(&mut status.node);
-        if self.cluster.create(adopted).await? {
-            tracing::info!(node, namespace, name, "adopted container");
+        if let Some(lost) = self.live().restored.get_mut(node) {
+            let mut c = c.clone();
+            feeds::remove_access(&mut c);
+            lost.insert(format!("{namespace}/{name}"), c);
         }
         Ok(())
     }

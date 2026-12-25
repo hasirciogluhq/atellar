@@ -110,6 +110,9 @@ pub struct Live {
     /// Nodes that joined and are not in `hub` yet, where a missing node counts
     /// as deleted.
     pub joined: HashSet<String>,
+    /// Nodes this Manager lost and got back from the Hub, until their agents
+    /// reported, and the containers those reported that it lost as well.
+    pub restored: HashMap<String, HashMap<String, v1::Container>>,
     pub agents: HashMap<String, Weak<Agent>>,
     pub workloads: Vec<Weak<Workload>>,
     /// When nodes were last heard from, and last seen by a peer.
