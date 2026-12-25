@@ -9,6 +9,7 @@ use atellar_store::{Kind, ListOptions, Object, Result};
 use atellar_stream::{Update, object_key};
 
 use crate::Hub;
+use crate::kinds::take_status;
 
 /// The metadata of an object a Manager created.
 fn reported_meta(meta: &v1::Meta) -> v1::Meta {
@@ -70,14 +71,19 @@ impl Hub {
                 }
             }
             Some(ResourceKind::Deployment(reported)) => {
+                let mut event = None;
                 self.change(&reported.meta, |d: &mut v1::Deployment| {
-                    let mut status = reported.status.clone();
-                    let new = status.get_or_insert_default();
-                    new.cluster.clone_from(&d.status.cluster);
-                    new.revision = d.status.revision;
-                    d.status.cluster == cluster && replace(&mut d.status, status)
+                    if d.status.cluster != cluster {
+                        return false;
+                    }
+                    let (changed, failed) = take_status(d, &reported.status);
+                    event = failed;
+                    changed
                 })
                 .await?;
+                if let Some(event) = event {
+                    self.store_event(cluster, event).await?;
+                }
             }
             Some(ResourceKind::DaemonSet(d)) => self.daemon_set_status(cluster, d).await?,
             Some(ResourceKind::Job(j)) => {

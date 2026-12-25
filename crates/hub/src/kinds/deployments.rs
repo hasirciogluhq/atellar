@@ -1,5 +1,6 @@
 use std::time::SystemTime;
 
+use atellar_api::v1::RolloutState;
 use atellar_api::{Message, timestamp, v1};
 use atellar_auth::Verb;
 use connectrpc::{ConnectError, RequestContext, ServiceRequest, ServiceResult};
@@ -39,6 +40,9 @@ fn validate(d: &mut v1::Deployment) -> Result<(), ConnectError> {
     for (what, count) in [("replicas", d.replicas), ("maxSurge", d.max_surge), ("maxUnavailable", d.max_unavailable)] {
         validate_count(what, count)?;
     }
+    if d.progress_deadline_seconds < 0 {
+        return Err(ConnectError::invalid_argument("progressDeadlineSeconds must not be negative"));
+    }
     if d.max_surge == 0 && d.max_unavailable == 0 {
         d.max_surge = 1;
     }
@@ -76,7 +80,77 @@ fn record(d: &mut v1::Deployment) {
     });
     let excess = d.history.len().saturating_sub(MAX_REVISIONS);
     d.history.drain(..excess);
-    d.status.get_or_insert_default().revision = revision;
+    let status = d.status.get_or_insert_default();
+    (status.revision, status.rolled_back_from) = (revision, 0);
+    status.rollout = RolloutState::Progressing.into();
+    status.message.clear();
+}
+
+/// The last revision that worked and has another template than the current one.
+fn last_working(d: &v1::Deployment) -> Option<&v1::DeploymentRevision> {
+    let current = d.history.last()?;
+    d.history.iter().rev().find(|r| r.worked && r.template != current.template)
+}
+
+/// Takes the status its Manager reports. The first time a rollout of a template
+/// fails, the last working one becomes the newest revision. Who sets a failed
+/// template again wants it, and a rollback that fails does not lead further
+/// back. Returns whether anything changed, and what to tell when it failed.
+pub(crate) fn take_status(d: &mut v1::Deployment, reported: &v1::DeploymentStatus) -> (bool, Option<v1::Event>) {
+    let old = v1::DeploymentStatus::clone(&d.status);
+    let same_rollout = reported.revision == old.revision;
+    let mut status = v1::DeploymentStatus {
+        cluster: old.cluster.clone(),
+        revision: old.revision,
+        rolled_back_from: old.rolled_back_from,
+        ..reported.clone()
+    };
+    if !same_rollout {
+        (status.rollout, status.message) = (old.rollout, old.message.clone());
+    }
+    let rolled_back = old.rolled_back_from != 0;
+    let mut changed = status != old;
+    d.status = status.into();
+    let Some(last) = d.history.last_mut().filter(|_| same_rollout) else { return (changed, None) };
+    if reported.rollout == RolloutState::Complete && reported.ready_replicas > 0 && !last.worked {
+        last.worked = true;
+        changed = true;
+    }
+    if reported.rollout != RolloutState::Failed || !last.failure.is_empty() {
+        return (changed, None);
+    }
+    last.failure.clone_from(&reported.message);
+    let last = last.clone();
+    let failed_before = d.history.iter().rev().skip(1).any(|r| r.template == last.template && !r.failure.is_empty());
+    let may = !d.disable_auto_rollback && !last.worked && !rolled_back && !failed_before;
+    let target = last_working(d).filter(|_| may).cloned();
+    let (reason, then) = match target {
+        Some(target) => {
+            d.template = target.template;
+            record(d);
+            d.status.get_or_insert_default().rolled_back_from = last.revision;
+            ("RolledBack", format!("; back to revision {}", target.revision))
+        }
+        None => ("RolloutFailed", String::new()),
+    };
+    let now = timestamp(SystemTime::now());
+    let event = v1::Event {
+        meta: v1::Meta {
+            name: format!("{}-revision-{}-failed", d.meta.name, last.revision),
+            namespace: d.meta.namespace.clone(),
+            ..Default::default()
+        }
+        .into(),
+        r#type: "Warning".into(),
+        reason: reason.into(),
+        object: format!("deployment/{}", d.meta.name),
+        message: format!("revision {} failed: {}{then}", last.revision, last.failure),
+        count: 1,
+        first_time: now.clone().into(),
+        last_time: now.into(),
+        ..Default::default()
+    };
+    (true, Some(event))
 }
 
 api! { DeploymentService for Deployment {
@@ -99,9 +173,10 @@ api! { DeploymentService for Deployment {
                 access.check("deployments", Verb::Write, &req.namespace)?;
                 let deployments = hub.table::<v1::Deployment>();
                 let old = deployments.get(&req.namespace, &req.name).await?;
-                let target = match (req.revision, old.history.as_slice()) {
-                    (0, [.., previous, _]) => previous.revision,
-                    (revision, _) => revision,
+                let target = match (req.revision, last_working(&old), old.history.as_slice()) {
+                    (0, Some(working), _) => working.revision,
+                    (0, None, [.., previous, _]) => previous.revision,
+                    (revision, ..) => revision,
                 };
                 let Some(revision) = old.history.iter().find(|r| r.revision == target) else {
                     return Err(ConnectError::not_found("no such revision"));
@@ -145,6 +220,64 @@ mod tests {
         d.history[0].hash = "2f156ba374".into();
         record(&mut d);
         assert_eq!((d.history.len(), d.history[0].hash.as_str()), (1, "2f156ba374"));
+    }
+
+    #[test]
+    fn a_failed_rollout_returns_once() {
+        fn set(d: &mut v1::Deployment, image: &str) {
+            d.template.get_or_insert_default().spec.get_or_insert_default().image = image.into();
+            record(d);
+        }
+        fn report(d: &mut v1::Deployment, revision: i64, rollout: RolloutState) -> (bool, Option<v1::Event>) {
+            let status = v1::DeploymentStatus {
+                revision,
+                rollout: rollout.into(),
+                ready_replicas: 1,
+                message: if rollout == RolloutState::Failed { "crashes".into() } else { String::new() },
+                ..Default::default()
+            };
+            take_status(d, &status)
+        }
+        // The image, revision, revision that was left and state.
+        let state = |d: &v1::Deployment| {
+            let status = &d.status;
+            (d.template.spec.image.clone(), status.revision, status.rolled_back_from, status.rollout.to_i32())
+        };
+        let (progressing, failed) = (RolloutState::Progressing as i32, RolloutState::Failed as i32);
+
+        let mut d =
+            v1::Deployment { meta: v1::Meta { name: "web".into(), ..Default::default() }.into(), ..Default::default() };
+        set(&mut d, "never worked");
+        assert_eq!(report(&mut d, 1, RolloutState::Failed).1.unwrap().reason, "RolloutFailed");
+        assert_eq!(state(&d), ("never worked".into(), 1, 0, failed));
+        set(&mut d, "good");
+        assert!(report(&mut d, 2, RolloutState::Complete).0);
+        assert!(!report(&mut d, 2, RolloutState::Complete).0, "nothing new");
+        // It worked: what happens now is no failed rollout of this template.
+        let event = report(&mut d, 2, RolloutState::Failed).1.unwrap();
+        assert_eq!((event.reason.as_str(), state(&d)), ("RolloutFailed", ("good".into(), 2, 0, failed)));
+
+        set(&mut d, "bad");
+        assert!(report(&mut d, 2, RolloutState::Failed).1.is_none(), "of the revision before");
+        assert_eq!(state(&d), ("bad".into(), 3, 0, progressing));
+        let event = report(&mut d, 3, RolloutState::Failed).1.unwrap();
+        assert_eq!((event.reason.as_str(), event.object.as_str()), ("RolledBack", "deployment/web"));
+        assert_eq!(event.message, "revision 3 failed: crashes; back to revision 2");
+        assert_eq!(state(&d), ("good".into(), 4, 3, progressing));
+        // A rollback does not lead further back.
+        assert_eq!(report(&mut d, 4, RolloutState::Failed).1.unwrap().reason, "RolloutFailed");
+        assert_eq!(state(&d), ("good".into(), 4, 3, failed));
+
+        // Who sets the same again wants it.
+        set(&mut d, "bad");
+        assert_eq!(report(&mut d, 5, RolloutState::Failed).1.unwrap().reason, "RolloutFailed");
+        assert!(report(&mut d, 5, RolloutState::Failed).1.is_none(), "told once");
+        assert_eq!(state(&d), ("bad".into(), 5, 0, failed));
+
+        d.disable_auto_rollback = true;
+        set(&mut d, "worse");
+        assert_eq!(report(&mut d, 6, RolloutState::Failed).1.unwrap().reason, "RolloutFailed");
+        assert_eq!(state(&d), ("worse".into(), 6, 0, failed));
     }
 
     #[test]

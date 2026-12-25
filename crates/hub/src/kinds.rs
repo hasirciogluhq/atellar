@@ -30,6 +30,7 @@ use connectrpc::{ConnectError, Router};
 use crate::Hub;
 
 pub(crate) use custom_kinds::fill;
+pub(crate) use deployments::take_status;
 pub(crate) use namespaces::prefixes;
 
 /// Refuses a change of something the Hub itself maintains.

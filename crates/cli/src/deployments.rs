@@ -4,7 +4,7 @@ use clap::Subcommand;
 
 use crate::Env;
 use crate::kinds::{self, Namespace, kind};
-use crate::print::age;
+use crate::print::{age, enum_name};
 use crate::spec::Spec;
 
 kind!(Deployment: namespaced "deployments", Verb, deployments {
@@ -15,10 +15,19 @@ kind!(Deployment: namespaced "deployments", Verb, deployments {
     "READY": format!("{}/{}", d.status.ready_replicas, d.replicas),
     "UPDATED": d.status.updated_replicas,
     "REVISION": d.status.revision,
+    "ROLLOUT": rollout(&d.status),
     "CLUSTER": d.status.cluster,
     "IMAGE": d.template.spec.image,
     "AGE": age(&d.meta),
 });
+
+fn rollout(status: &v1::DeploymentStatus) -> String {
+    let state = enum_name(status.rollout);
+    match status.rolled_back_from {
+        0 => state,
+        failed => format!("{state} (revision {failed} failed)"),
+    }
+}
 
 #[derive(Subcommand)]
 pub enum Verb {
@@ -38,6 +47,12 @@ pub enum Verb {
         /// containers allowed to be unready during a rolling update
         #[arg(long, default_value_t = 0)]
         max_unavailable: i32,
+        /// seconds a new container has to become ready before the rollout fails (default: 300)
+        #[arg(long, value_name = "SECONDS", default_value_t = 0, hide_default_value = true)]
+        progress_deadline: i32,
+        /// keep a failed rollout instead of returning to the last revision that worked
+        #[arg(long)]
+        disable_auto_rollback: bool,
     },
     /// Change the number of containers
     Scale {
@@ -53,7 +68,7 @@ pub enum Verb {
         #[command(flatten)]
         ns: Namespace,
     },
-    /// Roll back to an earlier revision (default: the previous one)
+    /// Roll back to an earlier revision (default: the last one that worked)
     Rollback {
         name: String,
         #[command(flatten)]
@@ -67,7 +82,16 @@ pub enum Verb {
 impl kinds::Verb for Verb {
     async fn run(self, env: &mut Env<'_>) -> Result<()> {
         match self {
-            Verb::Create { name, ns, spec, replicas, max_surge, max_unavailable } => {
+            Verb::Create {
+                name,
+                ns,
+                spec,
+                replicas,
+                max_surge,
+                max_unavailable,
+                progress_deadline: progress_deadline_seconds,
+                disable_auto_rollback,
+            } => {
                 let (template, placement) = spec.template()?;
                 let deployment = v1::Deployment {
                     meta: ns.meta(name).into(),
@@ -76,6 +100,8 @@ impl kinds::Verb for Verb {
                     replicas,
                     max_surge,
                     max_unavailable,
+                    progress_deadline_seconds,
+                    disable_auto_rollback,
                     ..Default::default()
                 };
                 let req = v1::CreateDeploymentRequest { deployment: deployment.into(), ..Default::default() };

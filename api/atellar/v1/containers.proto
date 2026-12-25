@@ -188,6 +188,8 @@ message ContainerStatus {
   // that an AccessGrant names.
   string alias_ipv4 = 14;
   string alias_ipv6 = 15;
+  // When `ready` or `restarts` last changed. Set by its Manager.
+  google.protobuf.Timestamp ready_change_time = 16;
 }
 
 message CreateContainerRequest {

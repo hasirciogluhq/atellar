@@ -20,6 +20,12 @@ message Deployment {
   // Last 10 templates, newest last; written by the server.
   repeated DeploymentRevision history = 7;
   DeploymentStatus status = 8;
+  // A rollout fails when a new container crashes again and again or is not
+  // ready after this long. 0 = 300.
+  int32 progress_deadline_seconds = 9;
+  // Keep the template of a failed rollout instead of returning to the last
+  // revision that worked. The old containers keep running either way.
+  bool disable_auto_rollback = 10;
 }
 
 message DeploymentRevision {
@@ -28,6 +34,18 @@ message DeploymentRevision {
   string hash = 2;
   Template template = 3;
   google.protobuf.Timestamp create_time = 4;
+  // All its containers were ready at once.
+  bool worked = 5;
+  // Why its rollout failed; empty when it did not.
+  string failure = 6;
+}
+
+enum RolloutState {
+  ROLLOUT_STATE_UNSPECIFIED = 0;
+  ROLLOUT_STATE_PROGRESSING = 1;
+  ROLLOUT_STATE_COMPLETE = 2;
+  // Stopped: no more old containers are replaced.
+  ROLLOUT_STATE_FAILED = 3;
 }
 
 message DeploymentStatus {
@@ -39,12 +57,17 @@ message DeploymentStatus {
   int32 updated_replicas = 5;
   // Addresses the public ports of its running containers are reached at.
   repeated string public_addresses = 6;
+  RolloutState rollout = 7;
+  // Why the rollout failed.
+  string message = 8;
+  // The failed revision that the Hub replaced by the current one.
+  int64 rolled_back_from = 9;
 }
 
 message RollbackDeploymentRequest {
   string namespace = 1;
   string name = 2;
-  // 0 = the previous revision.
+  // 0 = the last one that worked, or the previous one if none is known to.
   int64 revision = 3;
 }
 
