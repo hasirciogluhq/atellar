@@ -136,10 +136,12 @@ jobs:
       - *modules
       - run: cargo build --locked --package atellar-cli --package atellar-e2e
       # Otherwise Docker's firewall drops what the NATed workers send to their NAT.
-      - run: sudo sysctl -e -w net.bridge.bridge-nf-call-iptables=0 net.bridge.bridge-nf-call-ip6tables=0
+      - &bridges
+        run: sudo sysctl -e -w net.bridge.bridge-nf-call-iptables=0 net.bridge.bridge-nf-call-ip6tables=0
       - run: target/debug/atellar-e2e local up --binary target/debug/atellar
       - run: target/debug/atellar-e2e local test
-      - name: Collect logs
+      - &logs
+        name: Collect logs
         if: failure()
         run: |
           mkdir logs
@@ -149,11 +151,39 @@ jobs:
             docker logs "$name" >"logs/$name.log" 2>&1
             docker cp "$name:/var/log" "logs/$name" || true
           done
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          tail -n 50 logs/*.log logs/*/atellar/atellar-agent.log
+      - &upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
-          name: e2e-logs
+          name: ${{ github.job }}-logs
           path: logs
+
+  # The topology with the last version in Go, upgraded while it runs. Prints the throughput of both.
+  upgrade:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      OLD: 773bf9e00f73fc2e3c961955d03f56be5c0dc027
+    steps:
+      - *checkout
+      - uses: ./.github/actions/rust
+      - *modules
+      - run: cargo build --release --locked --package atellar-cli --package atellar-e2e
+      - name: Build the old version
+        run: |
+          git fetch --depth 1 origin "$OLD"
+          git worktree add "$RUNNER_TEMP/old" "$OLD"
+          cd "$RUNNER_TEMP/old"
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/atellar" ./cmd/atellar
+      - *bridges
+      - run: target/release/atellar-e2e local up --binary "$RUNNER_TEMP/atellar"
+      - run: target/release/atellar-e2e local load
+      - run: target/release/atellar-e2e local upgrade --binary target/release/atellar
+      - run: target/release/atellar-e2e local load
+      - run: target/release/atellar-e2e local test
+      - *logs
+      - *upload
 
   # The release packages, each built on its own platform.
   package:

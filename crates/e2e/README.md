@@ -15,6 +15,7 @@ These commands work on every running topology, here with `local`:
 ```sh
 e2e local test                       # end-to-end checks (setup is idempotent, rerun freely)
 e2e local test --only relay          # only the checks whose name contains the text
+e2e local load                       # throughput between containers, to compare versions
 e2e local status                     # clusters and nodes
 e2e local cli containers list -n e2e # the operator CLI, run next to the Hub
 e2e local exec c1-w2 wg show
@@ -52,8 +53,12 @@ drops what NATed workers send to their NAT; `up` checks it.
 e2e local build [binaries]           # the images
 e2e local up [binaries]              # images, PostgreSQL, Hub, 3 Managers, NATs, 6 workers
 e2e local up --no-build              # the same with the images that Docker has
+e2e local upgrade [binaries]         # replaces Hub, Managers and agents while everything runs
 e2e local down
 ```
+
+`upgrade` follows the order of docs/operations.md. It fails when a container restarts or requests
+between containers pause for longer than 5 seconds. CI runs it from the last version in Go.
 
 In a CI job on Linux:
 

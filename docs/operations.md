@@ -129,7 +129,6 @@ Nothing below needs an operator, except where it says so.
   VMs of nodes: a node that is not running cannot stop its containers, and they run elsewhere, too.
 - After a power failure of a whole cluster, containers start when the Manager has the state of the Hub.
 - `--failure-policy stay` keeps a container on its node: it is neither moved nor stopped.
-- Upgrade the Managers of a cluster before its agents.
 
 ### Rollouts
 
@@ -146,6 +145,23 @@ It stays with the failed revision, and the old containers, when
 - the same template failed before and was set again: you meant it.
 
 `atellar deployments rollback` returns by hand, without `--revision` to the last revision that worked.
+
+## Upgrades
+
+Run `install.sh` (see [getting-started.md](getting-started.md#1-install-the-binary)) on every machine; it
+replaces the binary and restarts nothing. Then restart the services in this order:
+
+1. every Hub: `systemctl restart atellar-hub`. It brings its database up to date, and the `dns` and
+   `ingress` DaemonSets roll to its version;
+2. the Managers of a cluster: `atellar-manager`;
+3. its nodes, one after the other: `atellar-agent`. Wait until `atellar nodes list` shows the node `ready`
+   with the new version.
+
+Containers go on and keep their addresses. Back up the Hub's database first: going
+back to an older version means going back to that backup.
+
+This is also the way from the versions before 2.0.0, which were written in Go: flags, credentials,
+databases and the containers on the nodes stay as they are. CI upgrades the last of them under traffic.
 
 ## Users and access
 

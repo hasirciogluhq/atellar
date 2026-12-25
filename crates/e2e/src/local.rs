@@ -19,10 +19,13 @@ use crate::Operation;
 use crate::deploy::{Access, ControlPlane, LABEL, NatMode, container, remove_containers, run_container};
 use crate::images::{Binaries, Images};
 use crate::process::{Output, Timeouts, check, run};
-use crate::suite::WEB_IMAGE;
+use crate::suite::{self, WEB_IMAGE};
 use crate::topology::{Node, Role, TOPOLOGY};
 
 const DIR: &str = ".e2e/local";
+/// The images of `up` and of `upgrade`.
+const TAG: &str = "e2e";
+const NEXT_TAG: &str = "e2e-next";
 /// The first three octets of the public network and of each segment.
 const PUBLIC: &str = "10.91.0";
 const SEGMENTS: [(&str, &str); 2] = [("seg-a", "10.91.1"), ("seg-b", "10.91.2")];
@@ -44,6 +47,9 @@ pub enum LocalCommand {
         #[command(flatten)]
         binaries: Binaries,
     },
+    /// replace the Hub, the Managers and the agents of the running topology by other binaries, in this
+    /// order, and check that no container restarts and traffic goes on
+    Upgrade(Binaries),
     /// remove the containers and networks of the topology
     Down,
     #[command(flatten)]
@@ -52,14 +58,18 @@ pub enum LocalCommand {
 
 pub async fn main(command: LocalCommand, timeouts: Timeouts) -> Result<()> {
     match command {
-        LocalCommand::Build(binaries) => build(&binaries).await,
+        LocalCommand::Build(binaries) => build(TAG, &binaries).await,
         LocalCommand::Up { no_build, binaries } => {
             if !no_build {
-                build(&binaries).await?;
+                build(TAG, &binaries).await?;
             }
             bridges_do_not_filter().await?;
             down().await?;
             up(timeouts).await
+        }
+        LocalCommand::Upgrade(binaries) => {
+            build(NEXT_TAG, &binaries).await?;
+            suite::undisturbed(&Local, timeouts, async || upgrade(timeouts).await).await
         }
         LocalCommand::Down => down().await,
         LocalCommand::Operation(operation) => operation.run(&Local, timeouts).await,
@@ -121,10 +131,10 @@ fn attach(network: &str, ip: &str) -> Vec<String> {
     vec!["--network".into(), container(network), "--ip".into(), ip.into()]
 }
 
-fn control_plane() -> Result<ControlPlane> {
+fn control_plane(tag: &str) -> Result<ControlPlane> {
     let manager = |cluster| Ok((cluster, format!("{}:7441", public_ip(&format!("manager-{cluster}"))?)));
     Ok(ControlPlane {
-        images: Images::new("e2e"),
+        images: Images::new(tag),
         network: |name| attach("public", &public_ip(name).expect("every part has a host number")),
         postgres: public_ip("postgres")?,
         hub: format!("{}:7440", public_ip("hub")?),
@@ -136,9 +146,9 @@ async fn docker(args: &[&str]) -> Result<String> {
     Ok(check(&mut Local.docker(args)?).await?.out)
 }
 
-async fn build(binaries: &Binaries) -> Result<()> {
+async fn build(tag: &str, binaries: &Binaries) -> Result<()> {
     let platform = format!("linux/{}", crate::docker_arch());
-    Images::new("e2e").build(Path::new(DIR), binaries, "node", &platform).await
+    Images::new(tag).build(Path::new(DIR), binaries, "node", &platform).await
 }
 
 /// Fails where Docker's firewall sees the packets within a bridge: it drops what
@@ -170,7 +180,7 @@ async fn up(timeouts: Timeouts) -> Result<()> {
     for (segment, prefix) in SEGMENTS {
         network(segment, prefix, &["--internal"]).await?;
     }
-    let control_plane = control_plane()?;
+    let control_plane = control_plane(TAG)?;
     internet(&control_plane.images, timeouts).await?;
     control_plane.start(&Local, timeouts).await?;
 
@@ -181,6 +191,35 @@ async fn up(timeouts: Timeouts) -> Result<()> {
     }
     try_join_all(TOPOLOGY.workers().map(|n| worker(n, &control_plane.images))).await?;
     control_plane.join_workers(&Local, timeouts, "").await
+}
+
+/// Upgrades in the documented order, one node after the other.
+async fn upgrade(timeouts: Timeouts) -> Result<()> {
+    let control_plane = control_plane(NEXT_TAG)?;
+    let images = &control_plane.images;
+    publish(&[&images.system], timeouts).await?;
+    control_plane.upgrade(&Local, timeouts).await?;
+
+    let binary = "/usr/local/bin/atellar";
+    let next = docker(&["create", "--label", LABEL, &images.agent]).await?;
+    let file = std::path::absolute(DIR)?.join("atellar-next").display().to_string();
+    docker(&["cp", &format!("{next}:{binary}"), &file]).await?;
+    docker(&["rm", &next]).await?;
+    for worker in TOPOLOGY.workers() {
+        docker(&["cp", &file, &format!("{}:{binary}", container(&worker.name))]).await?;
+        let version = Local.must(&worker.name, "atellar version").await?;
+        Local.must(&worker.name, "busybox pkill -f '[a]tellar agent run'").await?;
+        let runs = async || {
+            let nodes = Local.objects(&["nodes", "get", &worker.name]).await?;
+            let status = &nodes.first().context("no node")?["status"];
+            let new = status["agentVersion"].as_str().is_some_and(|v| version.contains(v));
+            ensure!(new && status["state"] == "NODE_STATE_READY", "{} is not {version}: {status}", worker.name);
+            Ok(Some(()))
+        };
+        timeouts.until("the new agent", 60, runs).await?;
+    }
+    println!("agents upgraded");
+    Ok(())
 }
 
 /// Runs the container of a node on the networks that the topology gives it;
@@ -276,10 +315,15 @@ async fn internet(images: &Images, timeouts: Timeouts) -> Result<()> {
     if !run(&mut Local.docker(&["image", "inspect", WEB_IMAGE])?, "").await?.ok() {
         docker(&["pull", "-q", WEB_IMAGE]).await?;
     }
+    publish(&[&images.system, WEB_IMAGE], timeouts).await
+}
+
+/// Pushes images to the stand-in for Docker Hub.
+async fn publish(images: &[&str], timeouts: Timeouts) -> Result<()> {
     // Docker accepts any certificate from a registry on a loopback address.
     let address = docker(&["port", &container("registry"), "443"]).await?;
     let platform = format!("linux/{}", crate::docker_arch());
-    for image in [images.system.as_str(), WEB_IMAGE] {
+    for image in images {
         let pushed = format!("{address}/library/{image}");
         docker(&["tag", image, &pushed]).await?;
         let push = ["push", "-q", "--platform", &platform, &pushed];
@@ -298,7 +342,7 @@ mod tests {
     #[test]
     fn networks_match_the_topology() {
         assert!(SEGMENTS.iter().map(|s| s.0).eq(TOPOLOGY.segments.keys()));
-        let plane = control_plane().unwrap();
+        let plane = control_plane(TAG).unwrap();
         let names = ["hub", "postgres", "pebble", "internet", "registry", "manager-c1", "manager-c2", "manager-c3"];
         let names: Vec<&str> = names.into_iter().chain(TOPOLOGY.nodes.iter().map(|n| n.name.as_str())).collect();
         let addresses: BTreeSet<String> = names.iter().map(|n| public_ip(n).unwrap()).collect();

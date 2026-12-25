@@ -62,6 +62,8 @@ enum Operation {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// measure the traffic between containers, to compare versions on one machine
+    Load,
     /// run the end-to-end checks; they can be rerun freely
     Test {
         /// run only the checks whose name contains this text
@@ -90,6 +92,7 @@ impl Operation {
                 println!("{}", access.cli(&args).await?);
                 Ok(())
             }
+            Self::Load => suite::load(access, timeouts).await,
             Self::Test { only } => suite::run(access, timeouts, &only).await,
         }
     }
@@ -127,6 +130,7 @@ mod tests {
         for line in [
             "e2e local up --no-build",
             "e2e local up --binary a --agent b",
+            "e2e local upgrade --binary a",
             "e2e local test --timeout-factor 8 --only relay",
             "e2e lima control-plane",
             "e2e aws exec c1-w2 wg show",

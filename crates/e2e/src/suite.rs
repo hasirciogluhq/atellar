@@ -4,6 +4,9 @@
 //! cluster) carries real traffic.
 
 mod failures;
+mod traffic;
+
+pub use traffic::{load, undisturbed};
 
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
@@ -41,9 +44,8 @@ const PROXIED: [&str; 2] = ["web.e2e.atellar.internal", "web.e2e-private.atellar
 /// Runs the checks whose name contains `only`, one after the other, and fails
 /// if any of them failed. The setup is idempotent, so the suite can be rerun.
 pub async fn run(access: &impl Access, timeouts: Timeouts, only: &str) -> Result<()> {
-    let mut suite = Suite { access, timeouts, ips: HashMap::new(), execs: Cell::new(0) };
     let start = Instant::now();
-    suite.setup().await.context("setup")?;
+    let suite = Suite::new(access, timeouts).await?;
     println!("ok    {:7.1}s  setup", start.elapsed().as_secs_f64());
 
     let mut failed = 0;
@@ -112,7 +114,13 @@ fn from_web(output: &Output) -> bool {
     output.ok() && output.out.starts_with("web-")
 }
 
-impl<A: Access> Suite<'_, A> {
+impl<'a, A: Access> Suite<'a, A> {
+    async fn new(access: &'a A, timeouts: Timeouts) -> Result<Self> {
+        let mut suite = Self { access, timeouts, ips: HashMap::new(), execs: Cell::new(0) };
+        suite.setup().await.context("setup")?;
+        Ok(suite)
+    }
+
     async fn setup(&mut self) -> Result<()> {
         for node in TOPOLOGY.workers() {
             self.access.cli(&["nodes", "label", &node.name, &format!("e2e/node={}", node.name)]).await?;
@@ -171,12 +179,16 @@ impl<A: Access> Suite<'_, A> {
 
     /// Runs wget in the test server of a worker.
     async fn fetch(&self, namespace: &str, node: &str, url: &str) -> Result<Output> {
+        self.in_web(namespace, node, "", &format!("wget -qO- -T {} {url}", self.seconds(5))).await
+    }
+
+    /// Runs a command in the test server of a worker.
+    async fn in_web(&self, namespace: &str, node: &str, options: &str, command: &str) -> Result<Output> {
         self.execs.set(self.execs.get() + 1);
         let id = format!("t{}-{}", std::process::id(), self.execs.get());
-        let timeout = self.seconds(5);
         let container = format!("{namespace}_{}", web(node));
-        let command = format!("ctr -n atellar tasks exec --exec-id {id} {container} wget -qO- -T {timeout} {url}");
-        self.access.exec(node, &command).await
+        let exec = format!("ctr -n atellar tasks exec {options} --exec-id {id} {container} {command}");
+        self.access.exec(node, &exec).await
     }
 
     /// Runs curl on a client of the public network.

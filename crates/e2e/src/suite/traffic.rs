@@ -1,0 +1,97 @@
+//! How traffic between containers fares: while something changes, and how much
+//! of it fits through.
+
+use std::collections::BTreeSet;
+
+use anyhow::{Result, ensure};
+use futures::future::try_join_all;
+use tokio::time::Instant;
+
+use super::{NS, OTHER, Suite, web};
+use crate::deploy::Access;
+use crate::process::{Timeouts, quote};
+
+/// One pair of workers for each kind of path between nodes.
+const PATHS: [(&str, &str, &str); 3] =
+    [("same segment", "c1-w1", "c3-w1"), ("public addresses", "c1-w1", "c2-w1"), ("hole punched", "c1-w2", "c2-w2")];
+/// The longest pause of traffic while something is upgraded.
+const PAUSE: u64 = 5;
+
+/// Fails unless the containers go on and traffic pauses for a moment at most
+/// while `change` runs.
+pub async fn undisturbed(
+    access: &impl Access,
+    timeouts: Timeouts,
+    change: impl AsyncFnOnce() -> Result<()>,
+) -> Result<()> {
+    let suite = Suite::new(access, timeouts).await?;
+    suite.every_path().await?;
+    suite.service_balances().await?;
+    let users = |tasks: BTreeSet<String>| tasks.into_iter().filter(|t| !t.starts_with("atellar-system_"));
+    let before: Vec<_> = suite.all_tasks().await?.into_iter().flat_map(users).collect();
+    let to = |node: &str| format!("http://{}:8080/", suite.ips[node]);
+    let mut probes: Vec<_> = PATHS.iter().map(|(what, a, b)| (*what, *a, to(b))).collect();
+    probes.push(("a Service", "c3-w2", "http://web/".to_owned()));
+    // Each successful request leaves its time in a file.
+    try_join_all(probes.iter().map(async |(what, node, url)| {
+        let ask = format!("while wget -qO /dev/null -T 1 {url} && cat /proc/uptime; do :; done");
+        let ask = format!("rm -f /stop; until [ -e /stop ]; do {ask}; sleep 0.1; done >'/{what}'");
+        let r = suite.in_web(NS, node, "-d", &format!("sh -c {}", quote(&ask))).await?;
+        ensure!(r.ok(), "{}", r.err);
+        Ok(())
+    }))
+    .await?;
+
+    let changed = change().await;
+    let longest = "NR > 1 && $1 - last > max { max = $1 - last } { last = $1 } END { print NR, max + 0 }";
+    let mut pauses = Vec::new();
+    for (what, node, _) in &probes {
+        let read = format!("touch /stop; awk {} '/{what}'", quote(longest));
+        let r = suite.in_web(NS, node, "", &format!("sh -c {}", quote(&read))).await?;
+        println!("      {what}: requests and longest pause in seconds: {}", r.out);
+        let pause = r.out.split_once(' ').and_then(|(_, max)| max.parse::<f64>().ok());
+        pauses.push((what, pause));
+    }
+    changed?;
+    let after: BTreeSet<_> = suite.all_tasks().await?.into_iter().flat_map(users).collect();
+    let gone: Vec<_> = before.iter().filter(|t| !after.contains(*t)).collect();
+    ensure!(gone.is_empty(), "these containers did not go on: {gone:?}");
+    let limit = suite.seconds(PAUSE) as f64;
+    ensure!(pauses.iter().all(|(_, pause)| pause.is_some_and(|p| p < limit)), "too long: {pauses:?}");
+    suite.every_path().await
+}
+
+/// Prints how fast containers reach each other.
+pub async fn load(access: &impl Access, timeouts: Timeouts) -> Result<()> {
+    const MIB: u32 = 1024;
+    const REQUESTS: u32 = 300;
+    let suite = Suite::new(access, timeouts).await?;
+    suite.every_path().await?;
+    suite.service_balances().await?;
+    let run = async |namespace: &str, node: &str, script: &str| {
+        let r = suite.in_web(namespace, node, "", &format!("sh -c {}", quote(script))).await?;
+        ensure!(r.ok(), "{node}: {script}: {}{}", r.out, r.err);
+        anyhow::Ok(())
+    };
+    let same = ("same node", "c1-w1", "c1-w1");
+    for (what, from, to) in [same].into_iter().chain(PATHS) {
+        // Another container, also on the same node.
+        let (namespace, ip) = match from == to {
+            true => (OTHER, suite.running(OTHER, &web(to), 60).await?),
+            false => (NS, suite.ips[to].clone()),
+        };
+        run(namespace, to, &format!("truncate -s {MIB}M /www/big")).await?;
+        let start = Instant::now();
+        run(NS, from, &format!("wget -qO /dev/null http://{ip}:8080/big")).await?;
+        let gbit = f64::from(MIB) * 8.0 * 1.048_576 / 1000.0 / start.elapsed().as_secs_f64();
+        run(namespace, to, "rm /www/big").await?;
+        println!("{what}: {gbit:.2} Gbit/s");
+    }
+    let start = Instant::now();
+    run(NS, "c3-w2", &format!("for i in $(seq {REQUESTS}); do wget -qO /dev/null http://web/ || exit 1; done")).await?;
+    println!(
+        "requests to a Service by name, one after another: {:.0}/s",
+        f64::from(REQUESTS) / start.elapsed().as_secs_f64()
+    );
+    Ok(())
+}

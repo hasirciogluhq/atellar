@@ -30,7 +30,7 @@ impl<A: Access> Suite<'_, A> {
         Ok(tasks.lines().filter(|l| l.contains("RUNNING")).map(str::to_owned).collect())
     }
 
-    async fn all_tasks(&self) -> Result<Vec<BTreeSet<String>>> {
+    pub(super) async fn all_tasks(&self) -> Result<Vec<BTreeSet<String>>> {
         let mut all = Vec::new();
         for node in TOPOLOGY.workers() {
             all.push(self.tasks(&node.name).await?);

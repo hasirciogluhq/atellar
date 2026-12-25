@@ -48,6 +48,11 @@ impl Images {
         }
     }
 
+    /// The name under which the nodes pull the system image.
+    pub fn system_name(&self) -> String {
+        format!("docker.io/library/{}", self.system)
+    }
+
     /// Builds all images. The agent's is the `agent_target` stage of the
     /// Dockerfile, the others are release images.
     pub async fn build(&self, dir: &Path, binaries: &Binaries, agent_target: &str, platform: &str) -> Result<()> {

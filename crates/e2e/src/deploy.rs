@@ -182,7 +182,7 @@ impl ControlPlane {
                 "--secret-key",
                 &secret_key,
                 "--system-image",
-                &format!("docker.io/library/{}", self.images.system),
+                &self.images.system_name(),
                 "--acme-directory",
                 "https://pebble:14000/dir",
                 "--acme-ca",
@@ -190,9 +190,7 @@ impl ControlPlane {
             ],
         )
         .await?;
-        let ca = timeouts.until("the Hub's CA", 180, async || ca_hash(access).await.map(Some)).await?;
-        let login = ["login", "--hub", "127.0.0.1:7440", "--token", &admin, "--ca-cert-hash", &ca, "--name", "e2e"];
-        timeouts.until("login", 180, async || access.cli(&login).await.map(Some)).await?;
+        let ca = log_in(access, timeouts, &admin).await?;
 
         for (i, (cluster, address)) in self.managers.iter().enumerate() {
             access.cli(&["clusters", "create", cluster, "--label", &format!("name={cluster}")]).await?;
@@ -201,7 +199,7 @@ impl ControlPlane {
             let store = if i == 0 { format!(" --database-url '{}'", database("c1")) } else { String::new() };
             run(
                 &format!("manager-{cluster}"),
-                &["--restart", "unless-stopped", "--entrypoint", "sh"],
+                &["--restart", "unless-stopped", "--entrypoint", "sh", "-v", "/etc/atellar"],
                 &[
                     &self.images.manager,
                     "-c",
@@ -216,6 +214,40 @@ impl ControlPlane {
         }
         println!("control plane runs");
         Ok(())
+    }
+
+    /// Replaces the Hub, then the Managers, by those of `images`. They go on with
+    /// the flags, credentials and databases of the old ones.
+    pub async fn upgrade(&self, access: &impl Access, timeouts: Timeouts) -> Result<()> {
+        let flags = self.replace(access, "hub", &self.images.hub).await?;
+        let admin = flags.iter().skip_while(|f| *f != "--admin-token").nth(1).context("no admin token")?;
+        log_in(access, timeouts, admin).await?;
+        for (cluster, _) in &self.managers {
+            self.replace(access, &format!("manager-{cluster}"), &self.images.manager).await?;
+        }
+        println!("control plane upgraded");
+        Ok(())
+    }
+
+    /// Runs `image` in place of a part's container and returns its command.
+    async fn replace(&self, access: &impl Access, name: &str, image: &str) -> Result<Vec<String>> {
+        let docker = async |args: &[&str]| anyhow::Ok(check(&mut access.docker(args)?).await?.out);
+        let (new, old) = (container(name), container(&format!("{name}-old")));
+        let get = "[{{json .Config.Entrypoint}},{{json .Config.Cmd}}]";
+        let found = docker(&["inspect", "-f", get, &new]).await?;
+        let [entrypoint, mut command]: [Vec<String>; 2] = serde_json::from_str(&found)?;
+        if let Some(flag) = command.iter().position(|f| f == "--system-image") {
+            command[flag + 1] = self.images.system_name();
+        }
+        docker(&["stop", &new]).await?;
+        docker(&["rename", &new, &old]).await?;
+        let network = (self.network)(name);
+        let mut options: Vec<&str> = network.iter().map(String::as_str).collect();
+        options.extend(["--restart", "unless-stopped", "--volumes-from", &old, "--entrypoint", &entrypoint[0]]);
+        let args: Vec<&str> = [image].into_iter().chain(command.iter().map(String::as_str)).collect();
+        run_container(access, name, &options, &args).await?;
+        docker(&["rm", &old]).await?;
+        Ok(command)
     }
 
     /// Admits every worker into its cluster and waits until all are ready.
@@ -253,6 +285,14 @@ async fn join_token(access: &impl Access, args: &[&str]) -> Result<String> {
     let mut words = out.split_whitespace();
     words.find(|w| *w == "--token");
     words.next().map(str::to_owned).with_context(|| format!("no token in {out}"))
+}
+
+/// Logs the operator CLI in at the Hub and returns the hash of its CA.
+async fn log_in(access: &impl Access, timeouts: Timeouts, admin: &str) -> Result<String> {
+    let ca = timeouts.until("the Hub's CA", 180, async || ca_hash(access).await.map(Some)).await?;
+    let login = ["login", "--hub", "127.0.0.1:7440", "--token", admin, "--ca-cert-hash", &ca, "--name", "e2e"];
+    timeouts.until("login", 180, async || access.cli(&login).await.map(Some)).await?;
+    Ok(ca)
 }
 
 /// The Hub logs the hash of its CA when it starts.
