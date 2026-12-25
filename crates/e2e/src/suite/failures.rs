@@ -103,9 +103,11 @@ impl<A: Access> Suite<'_, A> {
     }
 
     async fn one_copy(&self, node: &str, other: &str) -> Result<()> {
-        let one = async || Ok((!self.moving_on(node).await? && self.moving_on(other).await?).then_some(()));
-        self.timeouts.until("one copy", 30, one).await?;
-        self.access.cli(&["deployments", "delete", "moving", "-n", NS]).await.map(drop)
+        let runs = async || anyhow::Ok((self.moving_on(node).await?, self.moving_on(other).await?));
+        self.timeouts.until("one copy", 30, async || Ok((runs().await? == (false, true)).then_some(()))).await?;
+        self.access.cli(&["deployments", "delete", "moving", "-n", NS]).await?;
+        // The next check must not take it for its own.
+        self.timeouts.until("its end", 30, async || Ok((runs().await? == (false, false)).then_some(()))).await
     }
 
     pub(super) async fn node_dies(&self) -> Result<()> {
@@ -227,7 +229,8 @@ impl<A: Access> Suite<'_, A> {
 
     pub(super) async fn network_repaired(&self) -> Result<()> {
         let table = ("nft delete table inet atellar", "nft list table inet atellar");
-        let veth = "$(ip -o link show type veth | sed 's/^[0-9]*: //; s/[@:].*//' | head -n 1)";
+        // On Docker the node's own interfaces are veths, too.
+        let veth = "$(ip -o link show type veth | sed -n 's/^[0-9]*: \\(atl[^@:]*\\).*/\\1/p' | head -n 1)";
         let veth = (format!("v={veth}; ip link del $v"), "ip link show $v");
         for (delete, there) in [table, (&veth.0, veth.1)] {
             let took = self
