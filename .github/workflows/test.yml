@@ -185,6 +185,16 @@ jobs:
       - *logs
       - *upload
 
+  # The operator commands.
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - uses: ./.github/actions/rust
+      - run: cargo clippy --locked --package atellar-cli --all-targets -- -D warnings
+      - run: cargo test --locked --package atellar-cli
+
   # The release packages, each built on its own platform.
   package:
     name: package (${{ matrix.os }})
@@ -198,6 +208,10 @@ jobs:
             target: x86_64-unknown-linux-musl
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
     steps:
       - *checkout
       - uses: ./.github/actions/rust
