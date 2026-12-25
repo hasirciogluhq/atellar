@@ -44,7 +44,7 @@ pub(crate) trait Api: Object {
         async { Ok(()) }
     }
 
-    /// The containers it runs; whoever sets their role needs its scopes.
+    /// The containers it runs, which must be admissible in its namespace.
     fn spec(&self) -> Option<&v1::ContainerSpec> {
         None
     }
@@ -54,7 +54,7 @@ pub(crate) trait Api: Object {
         async move {
             match self.spec() {
                 Some(spec) if old.and_then(Api::spec) != Some(spec) => {
-                    hub.check_role(access, &self.meta().namespace, &spec.role).await
+                    hub.check_spec(access, &self.meta().namespace, spec).await
                 }
                 _ => Ok(()),
             }
@@ -300,7 +300,22 @@ impl Hub {
         }
     }
 
-    /// Refuses to run containers with rights the caller does not have.
+    /// Refuses containers with rights the caller does not have, and with public
+    /// ports that their namespace may not open.
+    pub(crate) async fn check_spec(&self, access: &Access, namespace: &str, spec: &v1::ContainerSpec) -> Result {
+        if !spec.public_ports.is_empty() {
+            let ns = self.table::<v1::Namespace>().get("", namespace).await?;
+            if let Some(port) = spec.public_ports.iter().find(|p| !ns.may_open(p)) {
+                return Err(ConnectError::permission_denied(format!(
+                    "namespace {namespace} may not open public port {port}: an administrator allows ports with \
+                     `atellar namespaces allow-ports`"
+                )));
+            }
+        }
+        self.check_role(access, namespace, &spec.role).await
+    }
+
+    /// Refuses to hand out a role with rights the caller does not have.
     pub(crate) async fn check_role(&self, access: &Access, namespace: &str, role: &str) -> Result {
         if role.is_empty() {
             return Ok(());

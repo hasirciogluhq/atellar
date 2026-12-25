@@ -53,8 +53,9 @@ pub const BUILTIN_ROLES: &[(&str, &[&str])] = &[
     ("viewer", &["read"]),
 ];
 
-/// Kinds bundled under one scope prefix. `access_grants` is in none: a grant
-/// opens an isolated namespace, which takes its own scope.
+/// Kinds bundled under one scope prefix. `access_grants` and `public_ports` are
+/// in none: a grant opens an isolated namespace and a public port a node to the
+/// internet, which takes scopes of their own.
 const GROUPS: &[(&str, &[&str])] = &[
     ("workloads", &["containers", "deployments", "daemon_sets", "jobs", "cron_jobs"]),
     ("network", &["services", "ingresses", "network_policies"]),
@@ -63,10 +64,12 @@ const GROUPS: &[(&str, &[&str])] = &[
 /// The kinds that the `read` scope does not cover.
 const SENSITIVE: &[&str] = &["secrets", "api_keys"];
 
-/// The tables whose actions exist; read-only views count as kinds too. The
+/// The tables whose actions exist; read-only views count as kinds too, and so do
+/// the public ports a namespace may open, which not all who write it decide. The
 /// objects of one custom kind are `objects/<kind>`.
 const KINDS: &[&str] = &[
     "namespaces",
+    "public_ports",
     "clusters",
     "nodes",
     "containers",
@@ -171,6 +174,7 @@ mod tests {
             (&["workloads:write"], Action::Kind("services", Read), false),
             (&["network:write"], Action::Kind("ingresses", Write), true),
             (&["network:write", "workloads:write"], Action::Kind("access_grants", Write), false),
+            (&["namespaces:write", "workloads:write"], Action::Kind("public_ports", Write), false),
             (&["read"], Action::Kind("access_grants", Read), true),
             (&["access_grants:write"], Action::Kind("access_grants", Write), true),
             (&["access_grants:write"], Action::Kind("services", Read), false),

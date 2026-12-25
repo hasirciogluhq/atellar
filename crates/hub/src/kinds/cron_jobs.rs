@@ -9,7 +9,7 @@ use crate::api::{Api, api};
 impl Api for v1::CronJob {
     async fn prepare(&mut self, hub: &Hub) -> Result<(), ConnectError> {
         validate(self)?;
-        let cluster = hub.place(&self.job.placement).await?;
+        let cluster = hub.place(&self.job.placement, &self.job.template.spec).await?;
         self.status = v1::CronJobStatus { cluster, ..Default::default() }.into();
         Ok(())
     }

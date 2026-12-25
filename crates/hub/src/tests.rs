@@ -2,6 +2,7 @@
 
 mod access_grants;
 mod custom_kinds;
+mod public_ports;
 
 use std::panic::{AssertUnwindSafe, resume_unwind};
 use std::sync::Arc;
@@ -25,6 +26,7 @@ use access_grants::access_grants;
 use custom_kinds::{
     custom_objects, objects_become_resources_fast, roles_never_give_more_rights, templates, versions, workload_identity,
 };
+use public_ports::public_ports;
 
 use crate::Config;
 use crate::testing::{ADMIN_TOKEN, TestHub, config};
@@ -55,6 +57,7 @@ macro_rules! on_every_store {
 on_every_store!(
     namespaces,
     access_grants,
+    public_ports,
     authorization,
     no_escalation,
     revoked_watches,

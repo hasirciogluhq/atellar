@@ -10,7 +10,7 @@ impl Api for v1::Job {
         validate_job_spec(&self.meta.namespace, self.spec.get_or_insert_default())?;
         self.owner.clear();
         self.status = v1::JobStatus {
-            cluster: hub.place(&self.spec.placement).await?,
+            cluster: hub.place(&self.spec.placement, &self.spec.template.spec).await?,
             phase: JobPhase::Running.into(),
             ..Default::default()
         }

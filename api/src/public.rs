@@ -55,6 +55,12 @@ impl Node {
         self.meta.labels.get(Self::PUBLIC_LABEL).is_some_and(|v| v == "true")
     }
 
+    /// Whether it runs containers with public ports: it has the label, and is not
+    /// behind NAT.
+    pub fn is_public(&self) -> bool {
+        self.has_public_label() && !self.status.public_ip.is_empty()
+    }
+
     /// The addresses its public ports are reached at: the one its Manager has
     /// reached and its global IPv6 addresses. Empty behind NAT.
     pub fn public_addresses(&self) -> Vec<String> {

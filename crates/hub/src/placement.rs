@@ -28,17 +28,27 @@ fn pick_cluster<'a>(
 }
 
 impl Hub {
-    /// Picks the cluster of a new workload that runs in one cluster.
-    pub(crate) async fn place(&self, placement: &v1::Placement) -> Result<String, ConnectError> {
+    /// Picks the cluster of a new workload that runs in one cluster. With public
+    /// ports, one with a node for them is preferred.
+    pub(crate) async fn place(
+        &self,
+        placement: &v1::Placement,
+        spec: &v1::ContainerSpec,
+    ) -> Result<String, ConnectError> {
+        let public = !spec.public_ports.is_empty();
         let clusters = self.table::<v1::Cluster>().list(&ListOptions::default()).await?;
         let nodes = self.table::<v1::Node>().list(&ListOptions::default()).await?;
         // CPU millis over the Ready nodes of each cluster.
         let mut free = HashMap::new();
-        for node in nodes.iter().filter(|n| n.status.state == NodeState::Ready && !n.unschedulable) {
+        let schedulable = nodes.iter().filter(|n| n.status.state == NodeState::Ready && !n.unschedulable);
+        for node in schedulable.filter(|n| !public || n.is_public()) {
             let millis = node.status.capacity.cpu_millis - node.status.allocated.cpu_millis;
             *free.entry(node.cluster.as_str()).or_default() += millis;
         }
-        pick_cluster(clusters.iter().map(|c| &**c), &free, &placement.cluster_selector)
+        let clusters = || clusters.iter().map(|c| &**c);
+        let with_public_nodes = clusters().filter(|c| public && free.contains_key(c.meta.name.as_str()));
+        pick_cluster(with_public_nodes, &free, &placement.cluster_selector)
+            .or_else(|| pick_cluster(clusters(), &free, &placement.cluster_selector))
             .map(ToOwned::to_owned)
             .ok_or_else(|| {
                 ConnectError::failed_precondition("placement: no connected cluster matches the cluster selector")

@@ -15,7 +15,7 @@ impl Api for v1::Deployment {
     async fn prepare(&mut self, hub: &Hub) -> Result<(), ConnectError> {
         validate(self)?;
         self.history.clear();
-        let cluster = hub.place(&self.placement).await?;
+        let cluster = hub.place(&self.placement, &self.template.spec).await?;
         self.status = v1::DeploymentStatus { cluster, ..Default::default() }.into();
         record(self);
         Ok(())
@@ -107,7 +107,7 @@ api! { DeploymentService for Deployment {
                     return Err(ConnectError::not_found("no such revision"));
                 };
                 let template = revision.template.clone();
-                hub.check_role(&access, &req.namespace, &template.spec.role).await?;
+                hub.check_spec(&access, &req.namespace, &template.spec).await?;
                 let rolled_back = deployments.mutate(&req.namespace, &req.name, |d| {
                     d.template.clone_from(&template);
                     record(d);

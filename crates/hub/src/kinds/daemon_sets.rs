@@ -59,7 +59,10 @@ impl Hub {
             sum.clusters.push(key[prefix.len()..].to_owned());
             sum.desired += status.desired;
             sum.ready += status.ready;
+            sum.public_addresses.extend(status.public_addresses);
         }
+        sum.public_addresses.sort_unstable();
+        sum.public_addresses.dedup();
         self.change(&reported.meta, |stored: &mut v1::DaemonSet| {
             let status = sum.clone().into();
             let changed = stored.status != status;

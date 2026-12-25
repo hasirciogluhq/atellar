@@ -1,11 +1,13 @@
 use atellar_api::v1::{self, NetworkType, RuntimeClass};
-use atellar_auth::SYSTEM_NAMESPACE;
+use atellar_auth::{SYSTEM_NAMESPACE, Verb};
 use atellar_store::{Kind, ListOptions};
 use connectrpc::ConnectError;
 use ipnet::IpNet;
 
+use super::containers::validate_public_ports;
 use super::system_object;
 use crate::Hub;
+use crate::access::Access;
 use crate::api::{Api, api};
 
 impl Api for v1::Namespace {
@@ -24,6 +26,7 @@ impl Api for v1::Namespace {
                 "Default namespaces use the global pools; CIDRs are only for Private namespaces",
             ));
         }
+        allowed_ports(&mut self.public_ports)?;
         self.namespace_id = hub.next_namespace_id().await?;
         Ok(())
     }
@@ -36,11 +39,20 @@ impl Api for v1::Namespace {
         {
             return Err(ConnectError::invalid_argument("network type, ID and CIDRs of a namespace never change"));
         }
+        allowed_ports(&mut self.public_ports)?;
         self.network_type = old.network_type;
         self.namespace_id = old.namespace_id;
         self.cidrs.clone_from(&old.cidrs);
         self.service_cidrs.clone_from(&old.service_cidrs);
         Ok(())
+    }
+
+    /// Who else writes namespaces does not open the nodes to the internet.
+    async fn authorize(&self, old: Option<&Self>, access: &Access, _: &Hub) -> Result<(), ConnectError> {
+        if self.public_ports == old.map_or(&[][..], |old| &old.public_ports) {
+            return Ok(());
+        }
+        access.check("public_ports", Verb::Write, "")
     }
 
     /// Deletes everything inside the namespace first.
@@ -60,6 +72,14 @@ impl Api for v1::Namespace {
         }
         Ok(())
     }
+}
+
+/// Checks the public ports that a namespace may open.
+fn allowed_ports(ports: &mut [v1::PublicPort]) -> Result<(), ConnectError> {
+    if ports.iter().any(|p| p.target_port != 0) {
+        return Err(ConnectError::invalid_argument("only containers say which of their ports a public port leads to"));
+    }
+    validate_public_ports(ports).map_err(ConnectError::invalid_argument)
 }
 
 /// Requires exactly one IPv4 and one IPv6 prefix.
