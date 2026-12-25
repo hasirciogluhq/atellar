@@ -2,6 +2,7 @@
 
 use std::{fs::File, os::unix::fs::MetadataExt, path::PathBuf, process::Command};
 
+use containerd_client::services::v1::{CreateImageRequest, GetImageRequest};
 use nix::{
     mount::{MntFlags, MsFlags, mount, umount2},
     sched::{CloneFlags, unshare},
@@ -242,9 +243,13 @@ until [ -e /config/go ]; do sleep 0.1; done; exit 3"#;
     let task = node.run(&spec).await;
     let cgroup = Path::new("/sys/fs/cgroup/atellar/runs");
     assert_eq!(task.cgroup_id, fs::metadata(cgroup).unwrap().ino());
-    for (file, want) in
-        [("memory.max", "33554432"), ("memory.swap.max", "0"), ("pids.max", "50"), ("cpu.max", "50000 100000")]
-    {
+    for (file, want) in [
+        ("memory.max", "33554432"),
+        ("memory.swap.max", "0"),
+        ("memory.oom.group", "1"),
+        ("pids.max", "50"),
+        ("cpu.max", "50000 100000"),
+    ] {
         assert_eq!(fs::read_to_string(cgroup.join(file)).unwrap().trim(), want, "{file}");
     }
     let info = node.info(&spec.id).await;
@@ -287,6 +292,37 @@ async fn restart_appends_to_the_log() {
     node.client.delete(&spec.id).await.unwrap();
 }
 
+/// A container that runs out of memory ends as a whole, so that it restarts.
+#[tokio::test]
+#[ignore = "needs root"]
+async fn out_of_memory() {
+    let mut node = Node::new().await;
+    let spec = Spec { memory_limit_bytes: 16 << 20, ..node.spec("greedy", "tail /dev/zero; sleep 1000") };
+    node.run(&spec).await;
+    assert_eq!(node.exit(&spec.id).await.code, 137);
+    node.client.delete(&spec.id).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs root"]
+async fn removes_unused_images() {
+    let node = Node::new().await;
+    let spec = node.spec("user", "sleep 1000");
+    node.run(&spec).await;
+    let mut images = ImagesClient::new(node.client.channel.clone());
+    let name = image::full_name(IMAGE).unwrap();
+    let get = |name: &str| request(GetImageRequest { name: name.to_owned() });
+    let mut image = images.get(get(&name)).await.unwrap().into_inner().image.unwrap();
+    image.name = "example.com/unused:1".into();
+    images.create(request(CreateImageRequest { image: Some(image), ..Default::default() })).await.unwrap();
+    let hour = Duration::from_secs(3600);
+    assert_eq!(node.client.remove_unused_images(SystemTime::now() - hour).await.unwrap(), 0);
+    assert!(node.client.remove_unused_images(SystemTime::now()).await.unwrap() > 0);
+    assert!(images.get(get("example.com/unused:1")).await.is_err());
+    assert!(images.get(get(&name)).await.is_ok());
+    node.client.delete(&spec.id).await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "needs root"]
 async fn stops_and_kills() {
@@ -326,11 +362,12 @@ async fn deletes_everything() {
     assert!(node.client.list().await.unwrap().iter().all(|i| i.id != spec.id));
     assert!(!fifo_dir(&spec.id).exists());
     // Nothing is left that a new one with the same ID could trip over, even when
-    // creating fails halfway: here the log path is a directory.
-    let broken = Spec { log_path: node.dir.path().into(), ..spec.clone() };
-    node.client.create(&broken).await.unwrap_err();
+    // creating fails halfway.
+    let missing = Mount { source: "/no/such".into(), target: "/data".into(), read_only: true };
+    node.client.create(&Spec { mounts: vec![missing], ..spec.clone() }).await.unwrap_err();
     assert!(node.client.list().await.unwrap().iter().all(|i| i.id != spec.id));
-    node.run(&spec).await;
+    // It runs even where no log can be written: here its path is a directory.
+    node.run(&Spec { log_path: node.dir.path().into(), ..spec.clone() }).await;
     node.client.delete(&spec.id).await.unwrap();
 }
 

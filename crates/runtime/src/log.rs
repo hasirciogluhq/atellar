@@ -41,16 +41,19 @@ struct Entry<'a> {
 
 pub(crate) struct LogFile {
     path: PathBuf,
-    /// `None` after a failed rotation, until the file can be opened again.
+    /// `None` until the file can be opened, for example when the disk is full.
     file: Option<File>,
     size: u64,
 }
 
 impl LogFile {
-    pub fn open(path: &Path) -> io::Result<LogFile> {
+    /// A container runs without its log rather than not at all.
+    pub fn open(path: &Path) -> LogFile {
         let mut log = LogFile { path: path.to_owned(), file: None, size: 0 };
-        log.reopen()?;
-        Ok(log)
+        if let Err(e) = log.reopen() {
+            tracing::warn!("open log {}: {e}", path.display());
+        }
+        log
     }
 
     fn reopen(&mut self) -> io::Result<()> {
@@ -228,7 +231,7 @@ pub(crate) mod tests {
         let dir = tempdir().unwrap();
         let path = dir.path().join("logs/c.log");
         let at = UNIX_EPOCH + Duration::new(1_767_323_045, 6);
-        let mut log = LogFile::open(&path).unwrap();
+        let mut log = LogFile::open(&path);
         log.append("stderr", &mut b"hi \"there\"\n".to_vec(), false, at).unwrap();
         log.append("stdout", &mut b"\xff\n".to_vec(), false, UNIX_EPOCH).unwrap();
         let want = concat!(
@@ -255,7 +258,7 @@ pub(crate) mod tests {
             for size in [input.len().max(1), 7] {
                 let dir = tempdir().unwrap();
                 let path = dir.path().join("c.log");
-                let mut log = LogFile::open(&path).unwrap();
+                let mut log = LogFile::open(&path);
                 let mut data = Vec::new();
                 for chunk in input.as_bytes().chunks(size) {
                     data.extend(chunk);
@@ -276,10 +279,10 @@ pub(crate) mod tests {
         let dir = tempdir().unwrap();
         let path = dir.path().join("c.log");
         let at = UNIX_EPOCH + Duration::new(1_767_323_045, 6);
-        let mut log = LogFile::open(&path).unwrap();
+        let mut log = LogFile::open(&path);
         for i in 0..700 {
             if i == 350 {
-                log = LogFile::open(&path).unwrap(); // as after an agent restart
+                log = LogFile::open(&path); // as after an agent restart
             }
             let mut lines = format!("{}\n", "y".repeat(LINE - 1)).repeat(10).into_bytes();
             log.append("stdout", &mut lines, false, at).unwrap();
@@ -298,7 +301,7 @@ pub(crate) mod tests {
     fn keeps_writing_when_rotation_fails() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("c.log");
-        let mut log = LogFile::open(&path).unwrap();
+        let mut log = LogFile::open(&path);
         // A file cannot replace a directory.
         fs::create_dir(numbered(&path, 4)).unwrap();
         fs::write(numbered(&path, 3), "").unwrap();
@@ -317,7 +320,7 @@ pub(crate) mod tests {
     async fn output_survives_the_reader() {
         let dir = tempdir().unwrap();
         let (stdout, stderr, path) = (dir.path().join("stdout"), dir.path().join("stderr"), dir.path().join("c.log"));
-        let log = Arc::new(Mutex::new(LogFile::open(&path).unwrap()));
+        let log = Arc::new(Mutex::new(LogFile::open(&path)));
         let output = Output::attach(&stdout, &stderr, &log).unwrap();
         // Like the shim, which holds both ends.
         let mut shim = OpenOptions::new().read(true).write(true).open(&stdout).unwrap();

@@ -15,7 +15,7 @@ mod tests;
 mod user;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     io::ErrorKind,
     os::unix::fs::{DirBuilderExt, MetadataExt},
@@ -31,12 +31,13 @@ use containerd_client::{
     events::TaskExit,
     services::v1::{
         Container, CreateContainerRequest, CreateRequest, CreateTaskRequest, DeleteContainerRequest,
-        DeleteProcessRequest, DeleteRequest, DeleteTaskRequest, ExecProcessRequest, GetContainerRequest, GetRequest,
-        KillRequest, ListContainersRequest, ListTasksRequest, PublishRequest, StartRequest, SubscribeRequest,
-        UpdateContainerRequest, WaitRequest,
+        DeleteImageRequest, DeleteProcessRequest, DeleteRequest, DeleteTaskRequest, ExecProcessRequest,
+        GetContainerRequest, GetRequest, KillRequest, ListContainersRequest, ListImagesRequest, ListTasksRequest,
+        PublishRequest, StartRequest, SubscribeRequest, UpdateContainerRequest, WaitRequest,
         container::Runtime,
         containers_client::ContainersClient,
         events_client::EventsClient,
+        images_client::ImagesClient,
         leases_client::LeasesClient,
         snapshots::{MountsRequest, PrepareSnapshotRequest, RemoveSnapshotRequest, snapshots_client::SnapshotsClient},
         tasks_client::TasksClient,
@@ -309,6 +310,25 @@ impl Client {
         }
     }
 
+    /// Removes the images that no container uses and that did not arrive or
+    /// change since `since`; returns how many.
+    pub async fn remove_unused_images(&self, since: SystemTime) -> Result<usize> {
+        let mut images = ImagesClient::new(self.channel.clone());
+        let mut unused = images.list(request(ListImagesRequest::default())).await?.into_inner().images;
+        // Listed after the images: a container that comes now uses a listed one.
+        let used: HashSet<String> =
+            self.containers().await?.into_iter().map(|(container, _)| container.image).collect();
+        unused.retain(|image| {
+            let changed = image.updated_at.and_then(|at| SystemTime::try_from(at).ok());
+            !used.contains(&image.name) && changed.is_none_or(|at| at < since)
+        });
+        for image in &unused {
+            let delete = DeleteImageRequest { name: image.name.clone(), sync: true, ..Default::default() };
+            found(images.delete(request(delete)).await)?;
+        }
+        Ok(unused.len())
+    }
+
     /// Every container of the namespace.
     pub async fn list(&self) -> Result<Vec<Info>> {
         let mut infos = Vec::new();
@@ -448,7 +468,7 @@ impl Client {
             Some(logs) => logs.file.clone(),
             None => {
                 let path = container.labels.get(LOG_LABEL).context("the container has no log path")?;
-                Arc::new(Mutex::new(LogFile::open(path.as_ref()).with_context(|| format!("open log {path}"))?))
+                Arc::new(Mutex::new(LogFile::open(path.as_ref())))
             }
         };
         let task = Some(Output::attach(stdout, stderr, &file)?);

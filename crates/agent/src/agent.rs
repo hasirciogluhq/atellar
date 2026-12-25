@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::container::{Dirs, Node};
 use crate::credentials::Credentials;
+use crate::leftovers;
 use crate::manager::Manager;
 use crate::network::NodeNetwork;
 use crate::reconcile::Reconciler;
@@ -76,6 +77,8 @@ pub async fn run(config: Config, shutdown: CancellationToken) -> Result<()> {
     tasks.spawn(async move { runtime.watch(on_event).await });
     let (keeper, node) = (manager.clone(), reconciler.node.clone());
     tasks.spawn(async move { keeper.keep_lease(&node).await });
+    let (runtime, node) = (client.clone(), reconciler.node.clone());
+    tasks.spawn(async move { leftovers::collect(&node.dirs, &runtime).await });
     let (state, node) = (manager.state.clone(), name.clone());
     tasks.spawn(async move { node::heartbeat(&state, &node, wireguard_key.public_key()).await });
     let origin = network.clone();

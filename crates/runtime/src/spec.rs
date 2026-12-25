@@ -130,6 +130,11 @@ pub(crate) fn oci_spec(spec: &Spec, image: &Config, user: &User) -> Result<Value
     if spec.memory_limit_bytes > 0 {
         // Swap equal to the limit means no swap: the limit is a hard memory cap.
         resources["memory"] = json!({"limit": spec.memory_limit_bytes, "swap": spec.memory_limit_bytes});
+        if spec.runtime != RuntimeClass::Gvisor {
+            // Out of memory the container ends and restarts, instead of going on
+            // without the one process that the kernel picks.
+            resources["unified"] = json!({"memory.oom.group": "1"});
+        }
     }
     if spec.pids_limit > 0 {
         resources["pids"] = json!({"limit": spec.pids_limit});
@@ -488,6 +493,7 @@ mod tests {
         let resources = generate(&spec, json!({}))["linux"]["resources"].clone();
         assert_eq!(resources["cpu"], json!({"shares": 512, "quota": 150_000, "period": 100_000}));
         assert_eq!(resources["memory"], json!({"limit": 64 << 20, "swap": 64 << 20}));
+        assert_eq!(resources["unified"], json!({"memory.oom.group": "1"}));
         assert_eq!(resources["pids"], json!({"limit": 100}));
 
         let tiny = generate(&Spec { cpu_request_millis: 1, cpu_limit_millis: 1, ..Default::default() }, json!({}));
