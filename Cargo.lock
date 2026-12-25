@@ -186,7 +186,7 @@ dependencies = [
  "hyper-util",
  "ipnet",
  "netlink-sys 0.8.8",
- "nix",
+ "nix 0.32.0",
  "rtnetlink",
  "serde",
  "serde_json",
@@ -245,7 +245,7 @@ dependencies = [
  "netlink-packet-core",
  "netlink-packet-generic",
  "netlink-packet-wireguard",
- "nix",
+ "nix 0.32.0",
  "rand 0.9.5",
  "rtnetlink",
  "tokio",
@@ -318,7 +318,7 @@ dependencies = [
  "aya-build",
  "aya-obj",
  "ipnet",
- "nix",
+ "nix 0.32.0",
  "tempfile",
  "tokio",
 ]
@@ -342,7 +342,7 @@ dependencies = [
  "atellar-stream",
  "futures",
  "hickory-proto",
- "nix",
+ "nix 0.32.0",
  "rtnetlink",
  "socket2",
  "tempfile",
@@ -374,7 +374,7 @@ dependencies = [
  "atellar-datapath-abi",
  "futures",
  "ipnet",
- "nix",
+ "nix 0.32.0",
  "rtnetlink",
  "tokio",
 ]
@@ -523,7 +523,7 @@ dependencies = [
  "atellar-endpoint",
  "ipnet",
  "netlink-sys 0.8.8",
- "nix",
+ "nix 0.32.0",
  "tokio",
 ]
 
@@ -555,7 +555,7 @@ dependencies = [
  "bytes",
  "h2",
  "http",
- "nix",
+ "nix 0.32.0",
  "rustls-pki-types",
  "socket2",
  "thiserror",
@@ -607,7 +607,7 @@ dependencies = [
  "anyhow",
  "atellar-api",
  "containerd-client",
- "nix",
+ "nix 0.32.0",
  "oci-spec",
  "prost",
  "prost-types",
@@ -2619,6 +2619,18 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+]
+
+[[package]]
+name = "nix"
+version = "0.32.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
+dependencies = [
+ "bitflags",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
  "memoffset",
 ]
 
@@ -3129,7 +3141,7 @@ dependencies = [
  "netlink-packet-route",
  "netlink-proto",
  "netlink-sys 0.9.0",
- "nix",
+ "nix 0.31.4",
  "tokio",
 ]
 
