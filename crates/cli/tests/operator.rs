@@ -250,7 +250,7 @@ async fn keeps_api_keys_and_their_file() {
     let hub = Hub::start().await;
     let mode = |path: &Path| path.metadata().unwrap().permissions().mode() & 0o777;
     for (token, renewed, want) in [
-        // What the Go CLI writes, in local time.
+        // A context saved by version 1, in local time.
         ("ops", json!("2020-01-02T03:04:05.123456789+03:00"), "ops-renewed"),
         // A context saved before there was a renewal time.
         ("dev", Value::Null, "dev-renewed"),

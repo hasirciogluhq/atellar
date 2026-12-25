@@ -229,7 +229,7 @@ mod tests {
         for name in ["c1-w1--c1-w2".to_owned(), "a".repeat(63)] {
             assert_eq!(label(name.clone()), name);
         }
-        // Computed by the Go implementation.
+        // Stored labels must not change.
         assert_eq!(label("a".repeat(64)), format!("{}-ffe054fe", "a".repeat(54)));
         assert_ne!(label("a".repeat(64)), label("a".repeat(65)));
     }

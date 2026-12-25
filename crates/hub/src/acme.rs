@@ -133,7 +133,7 @@ mod tests {
         for host in ["example.com", "a-b.c", "a.b-c", &long, &format!("{}io", "ab.".repeat(80))] {
             assert_eq!(valid_name(&certificate_name(host)), Ok(()), "{host}");
         }
-        // Names the Go Hub stored.
+        // Stored names must not change: an upgrade would order every certificate again.
         assert_eq!(certificate_name("example.com"), "tls-example-com-a379a6f6");
         assert_eq!(challenge_name("tok"), "acme-1a7674eb4ee78df7");
         assert_ne!(certificate_name("a-b.c"), certificate_name("a.b-c"));

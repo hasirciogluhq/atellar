@@ -155,7 +155,7 @@ async fn tunnel(lookup: Arc<Lookup>, request: Request<RecvStream>, mut response:
         }
     };
     tokio::select! {
-        // The container's FIN ends the whole stream, as HTTP/2 servers in Go do.
+        // The container's FIN ends the whole stream, also while the client still sends.
         result = download(from_container, &mut to_client) => if result.is_err() {
             to_client.send_reset(Reason::CONNECT_ERROR);
         },

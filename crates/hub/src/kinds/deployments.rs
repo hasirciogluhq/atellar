@@ -126,8 +126,8 @@ mod tests {
 
     use super::*;
 
-    /// The Go Hub put oneofs last when it hashed. An upgrade must not roll out
-    /// every Deployment again because of that.
+    /// Version 1 hashed the fields in another order (oneofs last). An upgrade
+    /// must not roll out every Deployment again because of that.
     #[test]
     fn the_same_template_is_no_new_revision() {
         let mount = v1::Mount {

@@ -94,7 +94,7 @@ pub async fn join(
 mod tests {
     use super::*;
 
-    /// What the Go implementation writes.
+    /// The format of existing installations.
     const FILE: &str = r#"{
   "managers": [
     "10.0.0.1:7443",

@@ -223,10 +223,10 @@ fn bytecode() -> String {
     out.join("\n") + "\n"
 }
 
-/// testdata/ruleset.txt is the listing of the Go agent's table for this state.
+/// testdata/ruleset.txt is the expected listing of the table for this state.
 #[tokio::test]
 #[ignore = "needs root"]
-async fn matches_the_go_ruleset() {
+async fn matches_the_listing() {
     let _node = Node::new().await;
     let policy = v1::PolicySet {
         egress_restricted: strings(&["10.1.0.3", "10.1.0.4", "fd11::3", "fd11::4"]),

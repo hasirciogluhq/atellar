@@ -237,9 +237,9 @@ mod tests {
         assert_eq!(saved_namespaces(dir.path()), [namespace()]);
         fs::rename(spec_path(dir.path(), "web_api"), spec_path(dir.path(), "web_db")).unwrap();
         assert!(Assignment::load(dir.path(), "web_db").is_err(), "a spec of another container");
-        // What the Go agent wrote.
-        let go = r#"{"container":{"meta":{"name":"api","namespace":"web","resourceVersion":"7","createTime":"2026-01-02T03:04:05.123Z"},"spec":{"image":"nginx","restartPolicy":"RESTART_POLICY_NO","env":[{"name":"A","value":"1"}],"resources":{"memoryLimitBytes":"67108864"}},"status":{"phase":"CONTAINER_PHASE_CREATING","ipv4":"10.128.0.5","ipv6":"fd00::5"}},"namespace":{"meta":{"name":"web"},"networkType":"NETWORK_TYPE_PRIVATE","namespaceId":7}}"#;
-        fs::write(spec_path(dir.path(), "web_api"), go).unwrap();
+        // What version 1 wrote.
+        let json = r#"{"container":{"meta":{"name":"api","namespace":"web","resourceVersion":"7","createTime":"2026-01-02T03:04:05.123Z"},"spec":{"image":"nginx","restartPolicy":"RESTART_POLICY_NO","env":[{"name":"A","value":"1"}],"resources":{"memoryLimitBytes":"67108864"}},"status":{"phase":"CONTAINER_PHASE_CREATING","ipv4":"10.128.0.5","ipv6":"fd00::5"}},"namespace":{"meta":{"name":"web"},"networkType":"NETWORK_TYPE_PRIVATE","namespaceId":7}}"#;
+        fs::write(spec_path(dir.path(), "web_api"), json).unwrap();
         let old = Assignment::load(dir.path(), "web_api").unwrap();
         assert_eq!((old.domain(), old.container.spec.resources.memory_limit_bytes), (Some(7), 64 << 20));
         assert_eq!((old.container.spec.env.len(), old.container.meta.resource_version), (1, 7));
@@ -247,7 +247,7 @@ mod tests {
 
     #[test]
     fn interface_names() {
-        // As the Go agent names them, so running containers keep theirs.
+        // The names must not change, so that running containers keep theirs.
         assert_eq!(veth_name("web_api"), "atl70f1e97bc20f");
     }
 }

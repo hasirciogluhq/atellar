@@ -231,7 +231,7 @@ mod tests {
         assert_ne!(token, identity_token(b"k1", "shop", "deployment/op", "eu", now + Duration::from_secs(3600)));
     }
 
-    // Made by the Go implementation.
+    // Made by version 1.
     const WORKLOAD: &str =
         "atl.eyJ0Ijo1LCJuIjoiZG5zIiwiYyI6ImV1IiwiZSI6MTcxMzEzOTIwMH0.Vqq0TiWLdf_vujSchUgy3IPQ-_DnmM6jkaYRACLh0ug";
     const NODE: &str = "atl.eyJ0Ijo0LCJuIjoibjEiLCJjIjoiZXUiLCJlIjoxNzAyNTkyMDAwLCJyIjoiYjg0ZjRkZTZkNzM3ZDZiNCJ9.JoFYpScLHnWxOH7S5AyP5kEHfTmM_nwCyzmfExGPfJM";

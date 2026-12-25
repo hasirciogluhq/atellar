@@ -75,7 +75,7 @@ mod tests {
 
     use super::*;
 
-    /// What the Go implementation writes.
+    /// The format of existing installations.
     const FILE: &str = r#"{
   "hub": "hub:7440",
   "cluster": "eu",
