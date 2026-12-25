@@ -72,11 +72,11 @@ impl Assignment {
     }
 }
 
-/// The namespaces of all saved containers.
-pub fn saved_namespaces(state_dir: &Path) -> Vec<v1::Namespace> {
+/// All saved containers.
+pub fn saved_assignments(state_dir: &Path) -> Vec<Assignment> {
     let files = fs::read_dir(state_dir.join("containers")).into_iter().flatten().flatten();
     let ids = files.filter_map(|f| Some(f.file_name().to_str()?.strip_suffix(".json")?.to_owned()));
-    ids.filter_map(|id| Some(Assignment::load(state_dir, &id).ok()?.namespace)).collect()
+    ids.filter_map(|id| Assignment::load(state_dir, &id).ok()).collect()
 }
 
 /// The containerd ID of a container: names are unique per namespace, and both
@@ -118,6 +118,8 @@ pub struct Network {
     pub services: Vec<v1::ServiceEntry>,
     /// The containers that AccessGrants open to the Default domain.
     pub exports: Vec<v1::Export>,
+    /// The containers with public ports, by runtime ID.
+    pub public: BTreeMap<String, Assignment>,
     pub peers: Vec<v1::Peer>,
     pub relays: Vec<v1::RelaySession>,
     pub policy: Option<v1::PolicySet>,
@@ -129,6 +131,9 @@ impl Network {
         self.veths.insert(veth_name(id));
         if let Some(a) = assignment.filter(|a| a.domain().is_some()) {
             self.namespaces.entry(a.namespace.namespace_id).or_insert_with(|| a.namespace.clone());
+            if !a.container.spec.public_ports.is_empty() {
+                self.public.insert(id.to_owned(), a.clone());
+            }
         }
     }
 }
@@ -242,7 +247,7 @@ mod tests {
         api.save(dir.path()).unwrap();
         assert_eq!(Assignment::load(dir.path(), "web_api").unwrap(), api);
         assert!(Assignment::load(dir.path(), "web_db").is_err());
-        assert_eq!(saved_namespaces(dir.path()), [namespace()]);
+        assert_eq!(saved_assignments(dir.path()), [api]);
         fs::rename(spec_path(dir.path(), "web_api"), spec_path(dir.path(), "web_db")).unwrap();
         assert!(Assignment::load(dir.path(), "web_db").is_err(), "a spec of another container");
         // What version 1 wrote.

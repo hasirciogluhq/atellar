@@ -29,7 +29,7 @@ pub async fn heartbeat(state: &Feed, node: &str, wireguard_public_key: String) -
     loop {
         tick.tick().await;
         let status = v1::NodeStatus {
-            addresses: addresses(),
+            addresses: addresses().iter().map(IpNet::to_string).collect(),
             last_heartbeat: timestamp(SystemTime::now()).into(),
             ..facts.clone()
         };
@@ -82,7 +82,7 @@ fn total_memory(meminfo: &str) -> i64 {
 
 /// The node's own interface addresses with prefix, the candidates for underlay
 /// segments.
-fn addresses() -> Vec<String> {
+pub fn addresses() -> Vec<IpNet> {
     let Ok(all) = getifaddrs() else { return Vec::new() };
     all.filter(|i| {
         i.flags.contains(InterfaceFlags::IFF_UP)
@@ -96,7 +96,6 @@ fn addresses() -> Vec<String> {
         let (addr, mask) = (ip(i.address?)?, ip(i.netmask?)?);
         global(addr).then(|| IpNet::with_netmask(addr, mask).ok())?
     })
-    .map(|net| net.to_string())
     .collect()
 }
 

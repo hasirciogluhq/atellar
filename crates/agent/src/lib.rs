@@ -15,6 +15,7 @@ mod mounts;
 mod network;
 mod node;
 mod probe;
+mod public;
 mod reconcile;
 mod restart;
 #[cfg(test)]

@@ -27,13 +27,15 @@ use nix::net::if_::{if_indextoname, if_nametoindex};
 use tokio::net::TcpListener;
 use tokio::time::sleep;
 
-use crate::desired::{self, Assignment, saved_namespaces, veth_name};
+use crate::desired::{self, Assignment, saved_assignments, veth_name};
+use crate::node::addresses;
+use crate::public;
 
 const RETRY_AFTER: Duration = Duration::from_secs(5);
-
-/// The network of a container.
 /// A peer that asked within this time is spoken for.
 const ASKED_WITHIN: Duration = Duration::from_secs(2);
+
+/// The network of a container.
 pub struct Attachment {
     pub netns: PathBuf,
     /// How the node reaches the container.
@@ -80,6 +82,10 @@ struct State {
     /// The namespaces with containers on the node, and one for the Default domain
     /// where an AccessGrant needs it.
     namespaces: HashMap<u32, v1::Namespace>,
+    /// The domains with public ports on the node.
+    public: HashSet<u32>,
+    /// The containers that connections to public ports may lead to, by zone.
+    servers: Option<HashSet<(u16, IpAddr)>>,
     routes: HashMap<(u32, IpNet), atellar_datapath::Route>,
     nodes: HashMap<Ipv4Addr, atellar_datapath::Node>,
     services: HashMap<atellar_datapath::Service, Backends>,
@@ -160,10 +166,14 @@ impl NodeNetwork {
         // under running containers.
         let zones = endpoints.list().await?.zones;
         let domains = zones.into_iter().filter_map(|(id, zone)| Some((id, Domain { zone: zone?, links: None })));
+        let assignments = saved_assignments(state_dir);
+        let public = assignments.iter().filter(|a| !a.container.spec.public_ports.is_empty());
         let state = State {
             datapath,
             domains: domains.collect(),
-            namespaces: saved_namespaces(state_dir).into_iter().map(|ns| (ns.namespace_id, ns)).collect(),
+            public: public.filter_map(Assignment::domain).collect(),
+            servers: None,
+            namespaces: assignments.into_iter().map(|a| (a.namespace.namespace_id, a.namespace)).collect(),
             routes: HashMap::new(),
             nodes: HashMap::new(),
             services: HashMap::new(),
@@ -226,6 +236,7 @@ impl NodeNetwork {
             let ns = || v1::Namespace { namespace_id: DEFAULT_DOMAIN, ..Default::default() };
             state.namespaces.entry(DEFAULT_DOMAIN).or_insert_with(ns);
         }
+        state.public = wanted.public.values().filter_map(Assignment::domain).collect();
         for id in state.domain_ids() {
             errors.note(state.ensure_domain(&self.endpoints, id).await);
         }
@@ -328,7 +339,7 @@ impl State {
                 (1..=u16::MAX).find(|zone| !used.contains(zone)).context("no free conntrack zone")?
             }
         };
-        let domain = atellar_endpoint::Domain { id, zone, egress: self.egress(id), public: false };
+        let domain = atellar_endpoint::Domain { id, zone, egress: self.egress(id), public: self.public.contains(&id) };
         let links = endpoints.ensure_domain(domain).await.with_context(|| format!("domain {id}"))?;
         let domain = self.domains.entry(id).or_insert(Domain { zone, links: None });
         if domain.links != Some(links) {
@@ -362,7 +373,7 @@ impl State {
         self.domains.iter().map(|(&id, domain)| (id, domain.zone)).collect()
     }
 
-    fn sync_nftables(&self, Dnat { services, grants }: Dnat, wanted: &desired::Network) -> Result<()> {
+    fn sync_nftables(&mut self, Dnat { services, grants }: Dnat, wanted: &desired::Network) -> Result<()> {
         let zones = self.domains.iter().filter(|(_, d)| d.links.is_some());
         let default_zone = self.domains.get(&DEFAULT_DOMAIN).filter(|d| d.links.is_some()).map(|d| d.zone);
         let mut backbone: Vec<_> = self.backbone.values().cloned().collect();
@@ -373,12 +384,19 @@ impl State {
                 .collect(),
             services,
             grants,
+            public: public::ports(wanted.public.values(), &self.zones()),
+            addresses: addresses().iter().map(IpNet::addr).collect(),
             default_zone,
             policy: wanted.policy.as_ref(),
             backbone,
-            ..Default::default()
         })
-        .context("nftables")
+        .context("nftables")?;
+        let servers = public::servers(wanted.public.values(), &self.zones());
+        if self.servers.as_ref() != Some(&servers) {
+            atellar_nft::end_others(&servers).context("connections to public ports")?;
+            self.servers = Some(servers);
+        }
+        Ok(())
     }
 }
 
@@ -568,7 +586,7 @@ fn grant(proto: u8, addr: SocketAddr, zone: u16, targets: &[&Exported]) -> atell
     }
 }
 
-fn protocol(protocol: EnumValue<v1::Protocol>) -> u8 {
+pub fn protocol(protocol: EnumValue<v1::Protocol>) -> u8 {
     (if protocol == v1::Protocol::Udp { IPPROTO_UDP } else { IPPROTO_TCP }) as u8
 }
 
@@ -781,7 +799,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "needs root"]
     async fn a_restart_cuts_nothing() {
-        let node = Node::new().await;
+        let mut node = Node::new().await;
         let pin_dir = PathBuf::from(format!("/sys/fs/bpf/atltest-{}", std::process::id()));
         let key = PrivateKey::generate();
         let state = tempfile::tempdir().unwrap();
@@ -795,7 +813,10 @@ mod tests {
         };
         let client = assignment("client", 5, 7, v1::NetworkType::Default);
         let server = assignment("server", 6, 7, v1::NetworkType::Default);
-        let private = assignment("private", 7, 9, v1::NetworkType::Private);
+        let mut private = assignment("private", 7, 9, v1::NetworkType::Private);
+        let public_port = v1::PublicPort { port: 9001, target_port: 9000, ..Default::default() };
+        private.namespace.public_ports = vec![v1::PublicPort { target_port: 0, ..public_port.clone() }];
+        private.container.spec.get_or_insert_default().public_ports = vec![public_port];
         let all = [&client, &server, &private];
         let port = v1::ServicePort { port: 80, target_port: 8080, ..Default::default() };
         let backend = v1::Backend { ipv4: "10.128.0.6".into(), local: true, ..Default::default() };
@@ -815,6 +836,19 @@ mod tests {
             wanted.include(&a.id(), Some(a));
         }
 
+        // A client outside of the cluster.
+        let inet = node.netns("inet").await;
+        let ip =
+            |args: String| assert!(std::process::Command::new("ip").args(args.split(' ')).status().unwrap().success());
+        ip(format!("link add up0 type veth peer name eth0 netns {}", inet.display()));
+        ip("addr add 192.0.2.1/24 dev up0".into());
+        ip("link set up0 up".into());
+        let inside = format!("--net={}", inet.display());
+        for args in ["addr add 192.0.2.2/24 dev eth0", "link set eth0 up"] {
+            let mut command = std::process::Command::new("nsenter");
+            assert!(command.arg(&inside).arg("ip").args(args.split(' ')).status().unwrap().success());
+        }
+
         let network = open().await.unwrap();
         let mut namespaces = Vec::new();
         for a in all {
@@ -830,15 +864,24 @@ mod tests {
         };
         assert_eq!(reachable().await, [true, true, true, false]);
 
-        let listener = in_netns(to, || Ok(std::net::TcpListener::bind("10.128.0.6:9000")?)).await.unwrap();
-        let mut stream = in_netns(from, || Ok(std::net::TcpStream::connect("10.128.0.6:9000")?)).await.unwrap();
-        let (mut accepted, _) = listener.accept().unwrap();
-        accepted.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut connections = Vec::new();
+        for (server, client, addr, client_ip) in
+            [(to, from, "10.128.0.6:9000", "10.128.0.5"), (other, &inet, "192.0.2.1:9001", "192.0.2.2")]
+        {
+            let listener = in_netns(server, || Ok(std::net::TcpListener::bind("0.0.0.0:9000")?)).await.unwrap();
+            let stream = in_netns(client, move || Ok(std::net::TcpStream::connect(addr)?)).await.unwrap();
+            let (accepted, peer) = listener.accept().unwrap();
+            assert_eq!(peer.ip().to_string(), client_ip);
+            accepted.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            connections.push((stream, accepted));
+        }
         let mut passes = |text: &[u8]| {
-            let mut buf = vec![0; text.len()];
-            stream.write_all(text).unwrap();
-            accepted.read_exact(&mut buf).unwrap();
-            assert_eq!(buf, text);
+            for (stream, accepted) in &mut connections {
+                let mut buf = vec![0; text.len()];
+                stream.write_all(text).unwrap();
+                accepted.read_exact(&mut buf).unwrap();
+                assert_eq!(buf, text);
+            }
         };
         passes(b"before");
         let links = || {
@@ -872,6 +915,7 @@ mod tests {
         wanted.include(&server.id(), Some(&server));
         network.apply(&wanted).await.unwrap();
         assert!(!relaying());
+        assert!(!dial_tcp(&inet, "192.0.2.1:9001").await, "the public port of a removed container is open");
         let inventory = node.endpoints.list().await.unwrap();
         assert_eq!(inventory.veths, [veth_name(&server.id())]);
         assert_eq!(inventory.zones.into_keys().collect::<Vec<_>>(), [DEFAULT_DOMAIN]);
