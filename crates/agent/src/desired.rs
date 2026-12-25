@@ -114,6 +114,8 @@ pub struct Network {
     pub veths: HashSet<String>,
     pub routes: Vec<v1::Route>,
     pub services: Vec<v1::ServiceEntry>,
+    /// The containers that AccessGrants open to the Default domain.
+    pub exports: Vec<v1::Export>,
     pub peers: Vec<v1::Peer>,
     pub relays: Vec<v1::RelaySession>,
     pub policy: Option<v1::PolicySet>,
@@ -147,6 +149,7 @@ impl Desired {
                 Some(ResourceKind::Container(c)) => containers.push(c),
                 Some(ResourceKind::Route(r)) => network.routes.push((**r).clone()),
                 Some(ResourceKind::ServiceEntry(s)) => network.services.push((**s).clone()),
+                Some(ResourceKind::Export(e)) => network.exports.push((**e).clone()),
                 Some(ResourceKind::Peer(p)) => network.peers.push((**p).clone()),
                 Some(ResourceKind::RelaySession(r)) => network.relays.push((**r).clone()),
                 Some(ResourceKind::PolicySet(p)) => network.policy = Some((**p).clone()),
@@ -202,11 +205,13 @@ mod tests {
             ("containers/unknown/x".into(), resource(other).into()),
             ("configs/web/app".into(), resource(config).into()),
             ("routes/r".into(), resource(v1::Route { domain_id: 1, ..Default::default() }).into()),
+            ("exports/e".into(), resource(v1::Export { domain_id: 7, ..Default::default() }).into()),
             ("peers/n2".into(), resource(v1::Peer { node: "n2".into(), ..Default::default() }).into()),
         ]));
         assert_eq!(desired.containers.keys().collect::<Vec<_>>(), ["web_api"]);
         assert_eq!(desired.data.keys().collect::<Vec<_>>(), ["configs/web/app"]);
-        assert_eq!((desired.network.routes.len(), desired.network.peers.len()), (1, 1));
+        let network = &desired.network;
+        assert_eq!((network.routes.len(), network.exports.len(), network.peers.len()), (1, 1, 1));
     }
 
     #[test]

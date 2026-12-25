@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
-use atellar_api::{DEFAULT_DOMAIN, domain_id, v1};
+use atellar_api::{DEFAULT_DOMAIN, EnumValue, domain_id, v1};
 use atellar_backbone::{Backbone, PrivateKey};
 use atellar_datapath::{Datapath, Flows};
 use atellar_endpoint::{Endpoints, Links, delete_netns, mac, new_netns, vrf_name};
@@ -70,7 +70,8 @@ pub struct NodeNetwork {
 struct State {
     datapath: Datapath,
     domains: HashMap<u32, Domain>,
-    /// The namespaces with containers on the node.
+    /// The namespaces with containers on the node, and one for the Default domain
+    /// where an AccessGrant needs it.
     namespaces: HashMap<u32, v1::Namespace>,
     routes: HashMap<(u32, IpNet), atellar_datapath::Route>,
     nodes: HashMap<Ipv4Addr, atellar_datapath::Node>,
@@ -101,6 +102,21 @@ struct Local {
 struct Backends {
     local: Vec<SocketAddr>,
     remote: Vec<SocketAddr>,
+}
+
+/// What nftables translates.
+#[derive(Default)]
+struct Dnat {
+    services: Vec<atellar_nft::Service>,
+    grants: Vec<atellar_nft::Grant>,
+}
+
+/// A port of a container of the node that AccessGrants open.
+#[derive(Debug, PartialEq)]
+struct Exported {
+    domain: u32,
+    addr: SocketAddr,
+    sources: Vec<IpAddr>,
 }
 
 /// Collects errors, so that work goes on.
@@ -198,10 +214,15 @@ impl NodeNetwork {
 
     async fn sync_domains(&self, state: &mut State, wanted: &desired::Network, errors: &mut Errors) {
         state.namespaces.clone_from(&wanted.namespaces);
+        if !wanted.exports.is_empty() {
+            // The aliases are addresses of the Default domain, under its own ID.
+            let ns = || v1::Namespace { namespace_id: DEFAULT_DOMAIN, ..Default::default() };
+            state.namespaces.entry(DEFAULT_DOMAIN).or_insert_with(ns);
+        }
         for id in state.domain_ids() {
             errors.note(state.ensure_domain(&self.endpoints, id).await);
         }
-        for ns in wanted.namespaces.values() {
+        for ns in state.namespaces.clone().values() {
             errors.note(state.set_namespace(ns));
         }
 
@@ -300,7 +321,7 @@ impl State {
                 (1..=u16::MAX).find(|zone| !used.contains(zone)).context("no free conntrack zone")?
             }
         };
-        let domain = atellar_endpoint::Domain { id, zone, egress: self.egress(id) };
+        let domain = atellar_endpoint::Domain { id, zone, egress: self.egress(id), public: false };
         let links = endpoints.ensure_domain(domain).await.with_context(|| format!("domain {id}"))?;
         let domain = self.domains.entry(id).or_insert(Domain { zone, links: None });
         if domain.links != Some(links) {
@@ -320,23 +341,8 @@ impl State {
     }
 
     /// Services: the socket load balancer's maps and the DNAT fallback.
-    fn sync_services(&mut self, wanted: &[v1::ServiceEntry], errors: &mut Errors) -> Vec<atellar_nft::Service> {
-        let mut services = HashMap::new();
-        let mut dnat = Vec::new();
-        for entry in wanted {
-            let Some(domain) = self.domains.get(&entry.domain_id) else { continue };
-            for (service, backends) in service_addresses(entry) {
-                let Backends { local, remote } = &backends;
-                dnat.push(atellar_nft::Service {
-                    zone: domain.zone,
-                    proto: service.proto,
-                    addr: service.addr,
-                    // Those of the same cluster unless there are none.
-                    backends: if local.is_empty() { remote } else { local }.clone(),
-                });
-                services.insert(service, backends);
-            }
-        }
+    fn sync_services(&mut self, wanted: &desired::Network, errors: &mut Errors) -> Dnat {
+        let (services, dnat) = services(wanted, &self.zones());
         let datapath = &mut self.datapath;
         sync(&mut self.services, services, errors, |service, backends| match backends {
             Some(b) => datapath.set_service(service, &b.local, &b.remote),
@@ -345,7 +351,11 @@ impl State {
         dnat
     }
 
-    fn sync_nftables(&self, services: Vec<atellar_nft::Service>, policy: Option<&v1::PolicySet>) -> Result<()> {
+    fn zones(&self) -> HashMap<u32, u16> {
+        self.domains.iter().map(|(&id, domain)| (id, domain.zone)).collect()
+    }
+
+    fn sync_nftables(&self, Dnat { services, grants }: Dnat, wanted: &desired::Network) -> Result<()> {
         let zones = self.domains.iter().filter(|(_, d)| d.links.is_some());
         let default_zone = self.domains.get(&DEFAULT_DOMAIN).filter(|d| d.links.is_some()).map(|d| d.zone);
         let mut backbone: Vec<_> = self.backbone.values().cloned().collect();
@@ -355,10 +365,11 @@ impl State {
                 .map(|(&id, d)| atellar_nft::Zone { zone: d.zone, vrf: vrf_name(id), egress: self.egress(id) })
                 .collect(),
             services,
-            grants: Vec::new(),
+            grants,
             default_zone,
-            policy,
+            policy: wanted.policy.as_ref(),
             backbone,
+            ..Default::default()
         })
         .context("nftables")
     }
@@ -427,8 +438,8 @@ impl Network for NodeNetwork {
         self.sync_domains(state, wanted, &mut errors).await;
         self.sync_routes(state, &wanted.routes, &mut errors).await;
         self.sync_backbone(state, wanted, &mut errors).await;
-        let services = state.sync_services(&wanted.services, &mut errors);
-        errors.note(state.sync_nftables(services, wanted.policy.as_ref()));
+        let services = state.sync_services(wanted, &mut errors);
+        errors.note(state.sync_nftables(services, wanted));
         errors.result()
     }
 
@@ -454,6 +465,40 @@ fn sync<K: Eq + Hash, V: PartialEq>(
     }
 }
 
+/// The Services of the domains in `zones`. A backend that is exported here is
+/// reached straight in its own domain: a connection is translated only once.
+fn services(
+    wanted: &desired::Network,
+    zones: &HashMap<u32, u16>,
+) -> (HashMap<atellar_datapath::Service, Backends>, Dnat) {
+    let exported = exported(&wanted.exports);
+    let (mut services, mut dnat) = (HashMap::new(), Dnat::default());
+    for (&(proto, alias), target) in &exported {
+        let Some(&zone) = zones.get(&target.domain) else { continue };
+        dnat.grants.push(grant(proto, alias, zone, &[target]));
+    }
+    for entry in &wanted.services {
+        let Some(&zone) = zones.get(&entry.domain_id) else { continue };
+        for (service, backends) in service_addresses(entry) {
+            let Backends { local, remote } = &backends;
+            let here = local.iter().filter_map(|b| exported.get(&(service.proto, *b)));
+            let here: Vec<_> = here.filter(|_| entry.domain_id == DEFAULT_DOMAIN).collect();
+            match here.first().and_then(|target| zones.get(&target.domain)) {
+                Some(&zone) => dnat.grants.push(grant(service.proto, service.addr, zone, &here)),
+                None => dnat.services.push(atellar_nft::Service {
+                    zone,
+                    proto: service.proto,
+                    addr: service.addr,
+                    // Those of the same cluster unless there are none.
+                    backends: if local.is_empty() { remote } else { local }.clone(),
+                }),
+            }
+            services.insert(service, backends);
+        }
+    }
+    (services, dnat)
+}
+
 /// Expands a Service into one entry per address family and port, with the
 /// backends of the same family on the target port.
 fn service_addresses(entry: &v1::ServiceEntry) -> Vec<(atellar_datapath::Service, Backends)> {
@@ -468,13 +513,47 @@ fn service_addresses(entry: &v1::ServiceEntry) -> Vec<(atellar_datapath::Service
                 let list = if b.local { &mut backends.local } else { &mut backends.remote };
                 list.push((backend, target as u16).into());
             }
-            let proto = if p.protocol == v1::Protocol::Udp { IPPROTO_UDP } else { IPPROTO_TCP };
             let addr = (ip, p.port as u16).into();
-            let service = atellar_datapath::Service { domain_id: entry.domain_id, proto: proto as u8, addr };
+            let service = atellar_datapath::Service { domain_id: entry.domain_id, proto: protocol(p.protocol), addr };
             services.push((service, backends));
         }
     }
     services
+}
+
+/// The open ports by protocol and alias address.
+fn exported(exports: &[v1::Export]) -> HashMap<(u8, SocketAddr), Exported> {
+    let mut exported = HashMap::new();
+    for export in exports {
+        for (ip, alias) in [(&export.ipv4, &export.alias_ipv4), (&export.ipv6, &export.alias_ipv6)] {
+            let (Ok(ip), Ok(alias)) = (ip.parse::<IpAddr>(), alias.parse::<IpAddr>()) else { continue };
+            for rule in &export.rules {
+                let port = rule.port as u16;
+                let sources = rule.sources.iter().filter_map(|s| s.parse().ok());
+                let target = Exported {
+                    domain: export.domain_id,
+                    addr: (ip, port).into(),
+                    sources: sources.filter(|s: &IpAddr| s.is_ipv4() == ip.is_ipv4()).collect(),
+                };
+                exported.insert((protocol(rule.protocol), (alias, port).into()), target);
+            }
+        }
+    }
+    exported
+}
+
+/// Leads `addr` to `targets`, for those that may connect to all of them.
+fn grant(proto: u8, addr: SocketAddr, zone: u16, targets: &[&Exported]) -> atellar_nft::Grant {
+    let (first, rest) = targets.split_first().expect("a target");
+    let everywhere = |s: &&IpAddr| rest.iter().all(|t| t.sources.contains(s));
+    atellar_nft::Grant {
+        sources: first.sources.iter().filter(everywhere).copied().collect(),
+        service: atellar_nft::Service { zone, proto, addr, backends: targets.iter().map(|t| t.addr).collect() },
+    }
+}
+
+fn protocol(protocol: EnumValue<v1::Protocol>) -> u8 {
+    (if protocol == v1::Protocol::Udp { IPPROTO_UDP } else { IPPROTO_TCP }) as u8
 }
 
 #[cfg(test)]
@@ -525,6 +604,160 @@ mod tests {
         );
         let headless = v1::ServiceEntry { ipv4: String::new(), ipv6: String::new(), ..entry };
         assert!(service_addresses(&headless).is_empty());
+    }
+
+    #[test]
+    fn exports_lead_into_their_domain() {
+        let export = |host: u8, domain_id, sources: &[&str]| v1::Export {
+            domain_id,
+            ipv4: "10.128.0.2".into(),
+            ipv6: "fd00::2".into(),
+            alias_ipv4: format!("10.128.9.{host}"),
+            alias_ipv6: format!("fd00:9::{host}"),
+            rules: vec![v1::ExportRule {
+                port: 8080,
+                sources: sources.iter().map(|s| (*s).to_owned()).collect(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let backend = |host: u8, local| v1::Backend { ipv4: format!("10.128.9.{host}"), local, ..Default::default() };
+        let service = |domain_id, host: u8, backends| v1::ServiceEntry {
+            domain_id,
+            ipv4: format!("10.96.0.{host}"),
+            ports: vec![v1::ServicePort { port: 80, target_port: 8080, ..Default::default() }],
+            backends,
+            ..Default::default()
+        };
+        let wanted = desired::Network {
+            exports: vec![
+                export(1, 7, &["10.128.0.5", "10.128.0.6", "fd00::5"]),
+                export(2, 7, &["10.128.0.6"]),
+                export(3, 8, &[]),
+                export(4, 99, &["10.128.0.5"]),
+            ],
+            services: vec![
+                service(DEFAULT_DOMAIN, 1, vec![backend(1, true), backend(2, true), backend(50, true)]),
+                service(DEFAULT_DOMAIN, 2, vec![backend(50, true)]),
+                // A Private domain that happens to use the address of an alias.
+                service(7, 3, vec![backend(1, true)]),
+            ],
+            ..Default::default()
+        };
+        let (services, dnat) = services(&wanted, &HashMap::from([(DEFAULT_DOMAIN, 1), (7, 2), (8, 3)]));
+        assert_eq!(services.len(), 3);
+        let show = |s: &atellar_nft::Service| {
+            let backends: Vec<_> = s.backends.iter().map(ToString::to_string).collect();
+            format!("{} {} > {}", s.zone, s.addr, backends.join(" "))
+        };
+        let mut grants: Vec<_> = dnat.grants.iter().map(|g| format!("{} {:?}", show(&g.service), g.sources)).collect();
+        grants.sort();
+        assert_eq!(
+            grants,
+            [
+                "2 10.128.9.1:8080 > 10.128.0.2:8080 [10.128.0.5, 10.128.0.6]",
+                "2 10.128.9.2:8080 > 10.128.0.2:8080 [10.128.0.6]",
+                "2 10.96.0.1:80 > 10.128.0.2:8080 10.128.0.2:8080 [10.128.0.6]",
+                "2 [fd00:9::1]:8080 > [fd00::2]:8080 [fd00::5]",
+                "2 [fd00:9::2]:8080 > [fd00::2]:8080 []",
+                "3 10.128.9.3:8080 > 10.128.0.2:8080 []",
+                "3 [fd00:9::3]:8080 > [fd00::2]:8080 []",
+            ]
+        );
+        assert_eq!(
+            dnat.services.iter().map(show).collect::<Vec<_>>(),
+            ["1 10.96.0.2:80 > 10.128.9.50:8080", "2 10.96.0.3:80 > 10.128.9.1:8080"]
+        );
+    }
+
+    /// A grant opens a Private container of the node to the containers it names,
+    /// by the alias and by a Service, until it is taken back.
+    #[tokio::test]
+    #[ignore = "needs root"]
+    async fn grants_open_a_private_container() {
+        let _node = Node::new().await;
+        let pin_dir = PathBuf::from(format!("/sys/fs/bpf/atltest-{}", std::process::id()));
+        let state = tempfile::tempdir().unwrap();
+        let key = PrivateKey::generate();
+        let network = NodeNetwork::open(&pin_dir, state.path(), "100.64.0.1".parse().unwrap(), &key).await.unwrap();
+        let assignment = |name: &str, host: u8, namespace_id, network_type: v1::NetworkType| {
+            let mut a = assignment(container(name));
+            let status = a.container.status.get_or_insert_default();
+            (status.ipv4, status.ipv6) = (format!("10.128.0.{host}"), format!("fd00::{host}"));
+            (a.namespace.namespace_id, a.namespace.network_type) = (namespace_id, network_type.into());
+            a
+        };
+        // The Private container has the address of the one that may connect.
+        let all = [
+            assignment("friend", 5, 7, v1::NetworkType::Default),
+            assignment("stranger", 6, 7, v1::NetworkType::Default),
+            assignment("server", 5, 9, v1::NetworkType::Private),
+        ];
+        let mut wanted = desired::Network::default();
+        let mut namespaces = Vec::new();
+        for a in &all {
+            wanted.include(&a.id(), Some(a));
+            namespaces.push(network.attach(a).await.unwrap().netns);
+        }
+        let [friend, stranger, server] = &namespaces[..] else { unreachable!() };
+        serve_tcp(server, 8080).await;
+        serve_tcp(server, 8081).await;
+        let udp = in_netns(server, || Ok(std::net::UdpSocket::bind("10.128.0.5:8080")?)).await.unwrap();
+        udp.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+
+        let rule = |protocol: v1::Protocol| v1::ExportRule {
+            protocol: protocol.into(),
+            port: 8080,
+            sources: vec!["10.128.0.5".into(), "fd00::5".into()],
+            ..Default::default()
+        };
+        let export = v1::Export {
+            domain_id: 9,
+            ipv4: "10.128.0.5".into(),
+            ipv6: "fd00::5".into(),
+            alias_ipv4: "10.128.9.1".into(),
+            alias_ipv6: "fd00:9::1".into(),
+            rules: vec![rule(v1::Protocol::Tcp), rule(v1::Protocol::Udp)],
+            ..Default::default()
+        };
+        let service = v1::ServiceEntry {
+            domain_id: DEFAULT_DOMAIN,
+            ipv4: "10.96.0.1".into(),
+            ports: vec![v1::ServicePort { port: 80, target_port: 8080, ..Default::default() }],
+            backends: vec![v1::Backend { ipv4: "10.128.9.1".into(), local: true, ..Default::default() }],
+            ..Default::default()
+        };
+        let targets = ["10.128.9.1:8080", "[fd00:9::1]:8080", "10.96.0.1:80", "10.128.9.1:8081"];
+        let reaches = async |from: &Path| futures::future::join_all(targets.map(|to| dial_tcp(from, to))).await;
+        // Whether a datagram that claims to be from the friend arrives.
+        let arrives = async |from: &Path, text: &'static [u8]| {
+            let send = || {
+                let socket = std::net::UdpSocket::bind("10.128.0.5:0")?;
+                Ok(socket.send_to(text, "10.128.9.1:8080").map(|_| ())?)
+            };
+            in_netns(from, send).await.unwrap();
+            let mut buf = [0; 16];
+            udp.recv(&mut buf).is_ok_and(|len| &buf[..len] == text)
+        };
+
+        let open = desired::Network { exports: vec![export], services: vec![service], ..wanted.clone() };
+        network.apply(&open).await.unwrap();
+        assert_eq!(reaches(friend).await, [true, true, true, false]);
+        assert_eq!(reaches(stranger).await, [false; 4]);
+        assert!(!dial_tcp(server, "10.128.0.6:8080").await && !dial_tcp(server, "10.128.9.1:8080").await);
+        assert!(arrives(friend, b"friend").await);
+        let add =
+            ["-n", stranger.file_name().unwrap().to_str().unwrap(), "addr", "add", "10.128.0.5/32", "dev", "eth0"];
+        assert!(std::process::Command::new("ip").args(add).status().unwrap().success());
+        assert!(!arrives(stranger, b"stranger").await, "a stolen address opens nothing");
+
+        network.apply(&wanted).await.unwrap();
+        assert_eq!(reaches(friend).await, [false; 4]);
+        assert!(!arrives(friend, b"late").await);
+        for a in &all {
+            network.detach(&a.id()).await.unwrap();
+        }
+        fs::remove_dir_all(pin_dir).unwrap();
     }
 
     /// An agent that restarts finds everything as the last one left it, and
