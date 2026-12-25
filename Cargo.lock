@@ -185,7 +185,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "ipnet",
- "netlink-sys 0.8.8",
+ "netlink-sys",
  "nix",
  "rtnetlink",
  "serde",
@@ -522,7 +522,7 @@ dependencies = [
  "atellar-datapath-abi",
  "atellar-endpoint",
  "ipnet",
- "netlink-sys 0.8.8",
+ "netlink-sys",
  "nix",
  "tokio",
 ]
@@ -1535,7 +1535,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2580,20 +2580,7 @@ dependencies = [
  "futures-util",
  "log",
  "netlink-packet-core",
- "netlink-sys 0.9.0",
-]
-
-[[package]]
-name = "netlink-sys"
-version = "0.8.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd6c30ed10fa69cc491d491b85cc971f6bdeb8e7367b7cde2ee6cc878d583fae"
-dependencies = [
- "bytes",
- "futures-util",
- "libc",
- "log",
- "tokio",
+ "netlink-sys",
 ]
 
 [[package]]
@@ -3128,7 +3115,7 @@ dependencies = [
  "netlink-packet-core",
  "netlink-packet-route",
  "netlink-proto",
- "netlink-sys 0.9.0",
+ "netlink-sys",
  "nix",
  "tokio",
 ]
@@ -3218,7 +3205,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3798,7 +3785,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
