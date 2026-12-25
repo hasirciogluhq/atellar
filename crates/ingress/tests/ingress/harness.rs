@@ -1,7 +1,8 @@
 //! Everything around an ingress: a Manager, nodes with origin servers, and
 //! clients.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -181,8 +182,16 @@ pub fn backend(node: IpAddr, addr: SocketAddr) -> v1::IngressBackend {
     }
 }
 
+/// An address for the ingress to listen on. Its port is below those that the
+/// kernel hands out: other tests run meanwhile and would get it before.
 pub async fn free_addr() -> SocketAddr {
-    TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap()
+    static NEXT: AtomicU16 = AtomicU16::new(20_000);
+    loop {
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, NEXT.fetch_add(1, Ordering::Relaxed)));
+        if TcpListener::bind(addr).await.is_ok() {
+            return addr;
+        }
+    }
 }
 
 /// Repeats `check` until it returns something.
