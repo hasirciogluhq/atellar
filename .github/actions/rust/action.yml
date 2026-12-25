@@ -13,10 +13,12 @@ runs:
         sudo scripts/bpf-linker.sh
         command -v rustup || sudo apt-get install -y --no-install-recommends rustup
 
-    - name: Install packages (macOS)
+    # Not from Homebrew, which has no binaries for Intel and compiles for half an hour.
+    - name: Install protoc (macOS)
       if: runner.os == 'macOS'
-      shell: bash
-      run: brew install protobuf
+      uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+      with:
+        tool: protoc
 
     # The first use of a toolchain installs what its rust-toolchain.toml names.
     - name: Install Rust
