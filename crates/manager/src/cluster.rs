@@ -105,7 +105,10 @@ enum Change {
 fn change(old: Option<&AnyObject>, new: &AnyObject) -> Change {
     match (old, new) {
         (Some(AnyObject::Containers(old)), AnyObject::Containers(new)) => {
-            let seen_by_others = |s: &v1::ContainerStatus| (s.node.clone(), s.ipv4.clone(), s.ipv6.clone(), s.ready);
+            let seen_by_others = |s: &v1::ContainerStatus| {
+                let addresses = [&s.node, &s.ipv4, &s.ipv6, &s.alias_ipv4, &s.alias_ipv6].map(String::clone);
+                (addresses, s.ready)
+            };
             if seen_by_others(&old.status) == seen_by_others(&new.status)
                 && old.spec == new.spec
                 && old.meta.labels == new.meta.labels
@@ -249,7 +252,7 @@ impl Cluster {
         let deleted = self.store.delete(Kind::Containers, namespace, name).await;
         if let Ok(AnyObject::Containers(c)) = &deleted {
             let until = (SystemTime::now() + COOLDOWN).duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-            for addr in addresses(c) {
+            for addr in addresses(c).chain(aliases(c)) {
                 self.store.set_key(&format!("{COOLING}{addr}"), &until.to_be_bytes(), Some(COOLDOWN)).await?;
             }
         }
@@ -315,6 +318,11 @@ pub fn addresses(c: &v1::Container) -> impl Iterator<Item = IpAddr> {
     [&c.status.ipv4, &c.status.ipv6].into_iter().filter_map(|a| a.parse().ok())
 }
 
+/// The addresses in the Default domain that lead to a Private container.
+pub fn aliases(c: &v1::Container) -> impl Iterator<Item = IpAddr> {
+    [&c.status.alias_ipv4, &c.status.alias_ipv6].into_iter().filter_map(|a| a.parse().ok())
+}
+
 #[cfg(test)]
 mod tests {
     use atellar_store::Memory;
@@ -350,6 +358,7 @@ mod tests {
         let changes = set(|s| s.restarts += 1).await;
         assert_eq!((changes.wide, changes.containers.len()), (false, 1));
         assert!(set(|s| s.ready = true).await.wide);
+        assert!(set(|s| s.alias_ipv4 = "10.128.0.2".into()).await.wide);
 
         // Another writer: the change is made on top of its version.
         let mut other = v1::Container::clone(&cluster.get("web", "a").unwrap());
@@ -368,7 +377,9 @@ mod tests {
     #[tokio::test]
     async fn deleted_containers() {
         let cluster = Cluster::new(Arc::new(Memory::default()), Arc::default());
-        cluster.create(container("a")).await.unwrap();
+        let mut granted = container("a");
+        granted.status.get_or_insert_default().alias_ipv4 = "10.128.0.2".into();
+        cluster.create(granted).await.unwrap();
         let late = cluster.get::<v1::Container>("web", "a").unwrap();
         cluster.delete_container("web", "a").await.unwrap();
         cluster.delete_container("web", "a").await.unwrap();
@@ -376,7 +387,9 @@ mod tests {
         assert!(!cluster.was_deleted("web", "a-longer-name").await.unwrap());
         assert!(!cluster.was_deleted("web", "").await.unwrap());
         let cooling = cluster.cooling().await.unwrap();
-        assert!(cooling[&"10.128.0.1".parse::<IpAddr>().unwrap()] > SystemTime::now());
+        for address in ["10.128.0.1", "10.128.0.2"] {
+            assert!(cooling[&address.parse::<IpAddr>().unwrap()] > SystemTime::now());
+        }
         // A write that ends after the delete.
         cluster.cache().put(AnyObject::Containers(late));
         assert!(cluster.list::<v1::Container>().is_empty());

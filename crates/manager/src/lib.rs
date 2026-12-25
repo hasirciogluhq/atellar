@@ -17,6 +17,7 @@ mod control;
 mod controller;
 mod credentials;
 mod feeds;
+mod grants;
 mod hub;
 mod manager;
 mod paths;

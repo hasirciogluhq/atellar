@@ -1,6 +1,6 @@
 //! What every agent, system workload and the Hub get (pure).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -14,7 +14,8 @@ use atellar_topology::Output;
 use ipnet::IpNet;
 
 use crate::controller::{owner, split_owner};
-use crate::view::{View, named};
+use crate::grants::{self, Open};
+use crate::view::{Backend, View, named};
 
 /// What workloads need to dial their Manager or the Hub.
 pub struct Access {
@@ -40,6 +41,9 @@ pub struct Feeds<'a> {
     /// By routing domain.
     services: HashMap<u32, Vec<(String, Arc<v1::Resource>)>>,
     policies: Compiled,
+    grants: Vec<Open<'a>>,
+    /// The Private containers that grants open, by node.
+    exports: HashMap<&'a str, Vec<(String, Arc<v1::Resource>)>>,
 }
 
 struct Route<'a> {
@@ -75,33 +79,41 @@ impl<'a> Feeds<'a> {
         let mut services: HashMap<u32, Vec<_>> = HashMap::new();
         for s in view.hub.services.values().filter(|s| s.mode == v1::ServiceMode::Vip) {
             let Some(ns) = view.hub.namespaces.get(s.meta.namespace.as_str()) else { continue };
-            let backends = view.backends(s).map(|b| v1::Backend {
-                ipv4: b.ipv4.to_owned(),
-                ipv6: b.ipv6.to_owned(),
-                local: b.local,
-                ..Default::default()
-            });
+            let backends = view.backends(s).map(|b| backend(b.ipv4, b.ipv6, b.local));
             let entry = v1::ServiceEntry {
-                namespace: ns.meta.name.clone(),
                 namespace_id: ns.namespace_id,
-                name: s.meta.name.clone(),
-                mode: s.mode,
+                domain_id: domain_id(ns),
                 ipv4: s.status.ipv4.clone(),
                 ipv6: s.status.ipv6.clone(),
-                ports: s.ports.clone(),
                 backends: backends.collect(),
-                domain_id: domain_id(ns),
-                ..Default::default()
+                ..service_entry(s)
             };
             let key = object_key("service_entries", &s.meta);
             services.entry(entry.domain_id).or_default().push((key, resource(entry).into()));
+        }
+        // A granted Service is one of the Default domain, too, where its
+        // containers have their aliases.
+        let grants = grants::open(view);
+        for s in grants.iter().map(|g| g.service).filter(|s| !s.status.granted_ipv4.is_empty()) {
+            let backends = view.backends(s).filter(|b| !b.alias_ipv4.is_empty());
+            let entry = v1::ServiceEntry {
+                namespace_id: DEFAULT_DOMAIN,
+                domain_id: DEFAULT_DOMAIN,
+                ipv4: s.status.granted_ipv4.clone(),
+                ipv6: s.status.granted_ipv6.clone(),
+                backends: backends.map(|b| backend(b.alias_ipv4, b.alias_ipv6, b.local)).collect(),
+                ..service_entry(s)
+            };
+            let key = granted_key("service_entries", &s.meta);
+            services.entry(DEFAULT_DOMAIN).or_default().push((key, resource(entry).into()));
         }
         let policies = compile(
             view.hub.policies.iter().copied(),
             view.hub.namespaces.values().map(|ns| &**ns),
             &policy_endpoints(view),
         );
-        Self { view, containers, plan, access, now, routes, services, policies }
+        let exports = grants::exports(view, &grants, &policies);
+        Self { view, containers, plan, access, now, routes, services, policies, grants, exports }
     }
 
     /// The desired state of one node.
@@ -135,6 +147,11 @@ impl<'a> Feeds<'a> {
                 let secret = self.identity_secret(c);
                 out.insert(object_key("secrets", &secret.meta), resource(secret).into());
             }
+        }
+
+        if let Some(exports) = self.exports.get(node) {
+            domains.insert(DEFAULT_DOMAIN);
+            out.extend(exports.iter().cloned());
         }
 
         for p in self.plan.peers.get(node).into_iter().flatten() {
@@ -232,7 +249,36 @@ impl<'a> Feeds<'a> {
             };
             Some((key("dns_records", &format!("{namespace}/{name}")), resource(record).into()))
         });
-        records.collect()
+        records.chain(self.granted_records()).collect()
+    }
+
+    /// The names of granted Services for the containers of this cluster that
+    /// may connect to them.
+    fn granted_records(&self) -> impl Iterator<Item = (String, Arc<v1::Resource>)> {
+        self.grants.iter().filter_map(|open| {
+            let (s, status) = (open.service, &open.service.status);
+            let sources = open.sources().filter(|c| c.local).flat_map(|c| [c.ipv4, c.ipv6]);
+            let sources: BTreeSet<_> = sources.filter(|ip| !ip.is_empty()).collect();
+            // Without sources it would be a record for everyone.
+            if sources.is_empty() {
+                return None;
+            }
+            let (ipv4, ipv6) = if status.granted_ipv4.is_empty() {
+                self.view.backends(s).map(|b| (b.alias_ipv4.to_owned(), b.alias_ipv6.to_owned())).unzip()
+            } else {
+                (vec![status.granted_ipv4.clone()], vec![status.granted_ipv6.clone()])
+            };
+            let record = v1::DNSRecord {
+                namespace: s.meta.namespace.clone(),
+                namespace_id: self.view.hub.namespaces.get(s.meta.namespace.as_str())?.namespace_id,
+                name: s.meta.name.clone(),
+                ipv4,
+                ipv6,
+                sources: sources.into_iter().map(str::to_owned).collect(),
+                ..Default::default()
+            };
+            Some((granted_key("dns_records", &s.meta), resource(record).into()))
+        })
     }
 
     fn ingress_routes(&self) -> Items {
@@ -410,28 +456,44 @@ fn in_system(meta: &v1::Meta, prefix: &str) -> bool {
     meta.namespace == SYSTEM_NAMESPACE && meta.name.starts_with(prefix)
 }
 
-/// Namespace, node and address of every container of every cluster.
-fn addresses<'a>(view: &View<'a>) -> impl Iterator<Item = (&'a str, &'a str, &'a str)> {
-    let local =
-        view.containers.iter().map(|c| (&*c.meta.namespace, &*c.status.node, [&*c.status.ipv4, &*c.status.ipv6]));
-    let remote = view.hub.endpoints.iter().map(|e| (&*e.namespace, &*e.node, [&*e.ipv4, &*e.ipv6]));
-    local.chain(remote).flat_map(|(namespace, node, ips)| ips.map(|ip| (namespace, node, ip)))
+/// What a Service is in every domain.
+fn service_entry(s: &v1::Service) -> v1::ServiceEntry {
+    v1::ServiceEntry {
+        namespace: s.meta.namespace.clone(),
+        name: s.meta.name.clone(),
+        mode: s.mode,
+        ports: s.ports.clone(),
+        ..Default::default()
+    }
 }
 
+fn backend(ipv4: &str, ipv6: &str, local: bool) -> v1::Backend {
+    v1::Backend { ipv4: ipv4.to_owned(), ipv6: ipv6.to_owned(), local, ..Default::default() }
+}
+
+/// The key of what a granted Service is in the Default domain.
+fn granted_key(kind: &str, meta: &v1::Meta) -> String {
+    format!("{}/granted", object_key(kind, meta))
+}
+
+/// Namespace, node and address of every container of every cluster. Aliases
+/// belong to the system namespace, whose blocks they are from.
+fn addresses<'a>(view: &View<'a>) -> impl Iterator<Item = (&'a str, &'a str, &'a str)> {
+    view.reachable().flat_map(|(namespace, c)| {
+        let own = [c.ipv4, c.ipv6].map(|ip| (namespace, c.node, ip));
+        own.into_iter().chain([c.alias_ipv4, c.alias_ipv6].map(|ip| (SYSTEM_NAMESPACE, c.node, ip)))
+    })
+}
+
+/// The containers as the Default domain sees them: Private ones by alias.
 fn policy_endpoints<'a>(view: &View<'a>) -> Vec<atellar_policy::Endpoint<'a>> {
-    let endpoint = |namespace, labels, node, ipv4: &str, ipv6: &str| atellar_policy::Endpoint {
-        namespace,
-        labels,
-        node,
-        ipv4: ipv4.parse().ok(),
-        ipv6: ipv6.parse().ok(),
+    let endpoint = |(namespace, c): (&'a str, &Backend<'a>)| {
+        let private = view.hub.namespaces.get(namespace)?.network_type == v1::NetworkType::Private;
+        let (ipv4, ipv6) = if private { (c.alias_ipv4, c.alias_ipv6) } else { (c.ipv4, c.ipv6) };
+        let (ipv4, ipv6) = (Some(ipv4.parse().ok()?), ipv6.parse().ok());
+        Some(atellar_policy::Endpoint { namespace, labels: c.labels, node: c.node, ipv4, ipv6 })
     };
-    let local = view
-        .containers
-        .iter()
-        .map(|c| endpoint(&c.meta.namespace, &c.meta.labels, &c.status.node, &c.status.ipv4, &c.status.ipv6));
-    let remote = view.hub.endpoints.iter().map(|e| endpoint(&e.namespace, &e.labels, &e.node, &e.ipv4, &e.ipv6));
-    local.chain(remote).filter(|e| e.ipv4.is_some()).collect()
+    view.reachable().filter_map(endpoint).collect()
 }
 
 /// Kind and name of the Configs and Secrets a container uses.
@@ -615,6 +677,93 @@ mod tests {
             assert!(!keys(&n2).iter().any(|k| k.starts_with("routes/") && k.contains("10.9.")), "{:?}", keys(&n2));
             assert_eq!(keys(&feeds.agent("empty")), ["cluster_config/eu"]);
         });
+    }
+
+    #[test]
+    fn a_grant_leads_into_a_private_namespace() {
+        let ports = vec![v1::ServicePort { port: 5432, target_port: 15432, ..Default::default() }];
+        let status = v1::ServiceStatus {
+            ipv4: "10.97.0.1".into(),
+            granted_ipv4: "10.96.0.9".into(),
+            granted_ipv6: "fd96::9".into(),
+            ..Default::default()
+        };
+        let db = v1::Service {
+            meta: meta("vault", "db").into(),
+            selector: labels(),
+            mode: ServiceMode::Vip.into(),
+            ports,
+            status: status.into(),
+            ..Default::default()
+        };
+        let grant = |from: &str, port| v1::AccessGrant {
+            meta: meta("vault", "edge").into(),
+            from_namespace: from.into(),
+            services: vec![v1::GrantedService { service: "db".into(), port, ..Default::default() }],
+            ..Default::default()
+        };
+        let egress = |peers| v1::NetworkPolicy {
+            meta: meta("web", "out").into(),
+            restrict_egress: true,
+            egress: vec![v1::PolicyRule { peers, ..Default::default() }],
+            ..Default::default()
+        };
+        let peer = |cidr: &str| vec![v1::PolicyPeer { cidr: cidr.into(), ..Default::default() }];
+        let mut target = container("vault", "db-1", "n2", "10.1.0.1");
+        let aliases = target.status.get_or_insert_default();
+        (aliases.alias_ipv4, aliases.alias_ipv6) = ("10.3.0.1".into(), "fd03::1".into());
+        let containers = [container("web", "api-1", "n1", "10.1.0.1"), target].map(Arc::new);
+        let forms = containers.each_ref().map(|c| Arc::new(resource(v1::Container::clone(c))));
+        let feeds = |extra: Vec<v1::Resource>| {
+            let resources: Vec<_> = hub().into_iter().chain(extra.into_iter().map(Arc::new)).collect();
+            let hub = Hub::new(&resources);
+            let view = View::new("eu", &hub, &[], &containers);
+            let (plan, access) = (Output::default(), access());
+            let feeds = Feeds::new(&view, &forms, &plan, &access, UNIX_EPOCH);
+            (feeds.agent("n1"), feeds.agent("n2"), feeds.workload(&["dns_records".to_owned()]))
+        };
+        let sources = |n2: &Items| match &n2["exports/10.3.0.1"].kind {
+            Some(ResourceKind::Export(e)) => {
+                assert_eq!((e.domain_id, e.ipv4.as_str(), e.alias_ipv6.as_str()), (3, "10.1.0.1", "fd03::1"));
+                assert_eq!((e.rules.len(), e.rules[0].port), (1, 15432));
+                e.rules[0].sources.clone()
+            }
+            other => panic!("{other:?}"),
+        };
+
+        let (n1, n2, dns) = feeds(vec![resource(db.clone()), resource(grant("web", 0))]);
+        let Some(ResourceKind::ServiceEntry(entry)) = &n1["service_entries/vault/db/granted"].kind else { panic!() };
+        assert_eq!((entry.domain_id, entry.ipv4.as_str(), entry.ipv6.as_str()), (1, "10.96.0.9", "fd96::9"));
+        let backends: Vec<_> = entry.backends.iter().map(|b| (b.ipv4.as_str(), b.ipv6.as_str(), b.local)).collect();
+        assert_eq!(backends, [("10.3.0.1", "fd03::1", true)]);
+        let Some(ResourceKind::Route(route)) = &n1["routes/1/10.3.0.1/32"].kind else { panic!() };
+        assert_eq!((route.node_backbone_ip.as_str(), route.namespace_id), ("100.64.0.2", 1));
+        assert!(!n1.contains_key("exports/10.3.0.1"));
+        // Its node needs the way back, also into another cluster.
+        assert!(n2.contains_key("routes/1/10.1.0.1/32") && n2.contains_key("routes/1/10.1.9.1/32"), "{:?}", keys(&n2));
+        assert_eq!(sources(&n2), ["10.1.0.1", "10.1.9.1"]);
+        let Some(ResourceKind::DnsRecord(record)) = &dns["dns_records/vault/db/granted"].kind else { panic!() };
+        assert_eq!(
+            (record.namespace_id, &record.ipv4[..], &record.sources[..]),
+            (3, &["10.96.0.9".to_owned()][..], &["10.1.0.1".to_owned()][..])
+        );
+
+        for (name, extra, want) in [
+            ("egress elsewhere", vec![grant("web", 0).into(), egress(peer("192.0.2.0/24")).into()], Some(0)),
+            ("egress to the alias", vec![grant("web", 0).into(), egress(peer("10.3.0.1/32")).into()], Some(2)),
+            ("no grant", vec![], None),
+            ("another port", vec![grant("web", 80).into()], None),
+            ("a Private source", vec![grant("vault", 0).into()], None),
+        ] {
+            let extra: Vec<atellar_api::ResourceKind> = extra;
+            let extra = extra.into_iter().map(|kind| v1::Resource { kind: Some(kind), ..Default::default() });
+            let (n1, n2, dns) = feeds(extra.chain([resource(db.clone())]).collect());
+            let got = n2.keys().any(|k| k.starts_with("exports/")).then(|| sources(&n2).len());
+            assert_eq!(got, want, "{name}");
+            if want.is_none() {
+                assert!(!n1.keys().chain(dns.keys()).any(|k| k.ends_with("/granted")), "{name}");
+            }
+        }
     }
 
     #[test]

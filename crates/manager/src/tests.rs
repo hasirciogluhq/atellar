@@ -387,6 +387,110 @@ async fn runs_a_cluster() {
     .await;
 }
 
+/// An AccessGrant reaches the nodes at once, and its end does, too.
+#[tokio::test]
+async fn grants_access_to_a_private_namespace() {
+    let fixture = Fixture::start().await;
+    let replica = fixture.replica(Arc::new(Memory::default())).await;
+    let on = |node: &str| [("on".to_owned(), node.to_owned())].into_iter().collect::<buffa::Map<_, _>>();
+    let mut agents = Vec::new();
+    for node in ["n1", "n2"] {
+        let joined = fixture.join_node(&replica, node).await;
+        agents.push(replica.agent(node, &joined.api_key, &[]));
+        eventually("the node to get its label", async || {
+            let mut found = fixture.admin.nodes.get_node(get("", node)).await.ok()?.into_owned();
+            found.meta.get_or_insert_default().labels = on(node);
+            fixture.admin.nodes.update_node(found).await.ok()
+        })
+        .await;
+    }
+    let [source, target] = &mut agents[..] else { unreachable!() };
+    fixture.connected().await;
+    let admin = &fixture.admin;
+    let private = v1::Namespace {
+        meta: meta("", "cust").into(),
+        network_type: v1::NetworkType::Private.into(),
+        cidrs: vec!["10.128.0.0/16".into(), "fd12::/64".into()],
+        service_cidrs: vec!["10.96.0.0/16".into(), "fd13::/112".into()],
+        ..Default::default()
+    };
+    let request = v1::CreateNamespaceRequest { namespace: private.into(), ..Default::default() };
+    admin.namespaces.create_namespace(request).await.unwrap();
+    let labels = || [("app".to_owned(), "db".to_owned())].into_iter().collect::<buffa::Map<_, _>>();
+    for (namespace, name, node) in [("web", "proxy", "n1"), ("cust", "db", "n2")] {
+        let container = v1::Container {
+            meta: v1::Meta { labels: labels(), ..meta(namespace, name) }.into(),
+            spec: v1::ContainerSpec { image: "nginx".into(), ..Default::default() }.into(),
+            placement: v1::Placement { node_selector: on(node), ..Default::default() }.into(),
+            ..Default::default()
+        };
+        let request = v1::CreateContainerRequest { container: container.into(), ..Default::default() };
+        admin.containers.create_container(request).await.unwrap();
+    }
+    let service = v1::Service {
+        meta: meta("cust", "db").into(),
+        selector: labels(),
+        mode: v1::ServiceMode::Vip.into(),
+        ports: vec![v1::ServicePort { port: 5432, ..Default::default() }],
+        ..Default::default()
+    };
+    let request = v1::CreateServiceRequest { service: service.into(), ..Default::default() };
+    admin.services.create_service(request).await.unwrap();
+    for (agent, name) in [(&mut *source, "containers/web/proxy"), (&mut *target, "containers/cust/db")] {
+        let placed = |a: &Agent| match &a.wanted.items().get(name)?.kind {
+            Some(ResourceKind::Container(c)) if !c.status.ipv4.is_empty() => Some((**c).clone()),
+            _ => None,
+        };
+        let c = agent.until("a container", placed).await;
+        agent.report(&c, ContainerPhase::Running);
+    }
+    let mut dns = replica.workload("dns", &["dns_records"]);
+    dns.until("the records", |w| w.has(|r| matches!(r, ResourceKind::DnsRecord(r) if r.name == "proxy"))).await;
+
+    fn export(agent: &Agent) -> Option<v1::Export> {
+        agent.wanted.items().values().find_map(|r| match &r.kind {
+            Some(ResourceKind::Export(e)) => Some((**e).clone()),
+            _ => None,
+        })
+    }
+    fn granted(agent: &Agent) -> Option<v1::ServiceEntry> {
+        match &agent.wanted.items().get("service_entries/cust/db/granted")?.kind {
+            Some(ResourceKind::ServiceEntry(e)) => Some((**e).clone()),
+            _ => None,
+        }
+    }
+    let record = |r: &ResourceKind| matches!(r, ResourceKind::DnsRecord(r) if !r.sources.is_empty());
+    assert!(export(target).is_none() && granted(source).is_none() && !dns.has(record));
+
+    let grant = v1::AccessGrant {
+        meta: meta("cust", "edge").into(),
+        from_namespace: "web".into(),
+        services: vec![v1::GrantedService { service: "db".into(), ..Default::default() }],
+        ..Default::default()
+    };
+    let request = v1::CreateAccessGrantRequest { access_grant: grant.into(), ..Default::default() };
+    let start = Instant::now();
+    admin.access_grants.create_access_grant(request).await.unwrap();
+    let export_at = target.until("the export", export).await;
+    let ready = |a: &Agent| granted(a).filter(|e| !e.backends.is_empty());
+    let entry = source.until("the Service", ready).await;
+    let created = start.elapsed();
+    dns.until("the granted name", |w| w.has(record)).await;
+    let proxy = source.container().await;
+    assert_eq!((entry.domain_id, &entry.backends[0].ipv4), (1, &export_at.alias_ipv4));
+    assert_eq!(export_at.rules[0].sources, [proxy.status.ipv4.clone(), proxy.status.ipv6.clone()]);
+
+    let request = v1::DeleteRequest { namespace: "cust".into(), name: "edge".into(), ..Default::default() };
+    let start = Instant::now();
+    admin.access_grants.delete_access_grant(request).await.unwrap();
+    target.until("the export to go", |a| export(a).is_none().then_some(())).await;
+    source.until("the Service to go", |a| granted(a).is_none().then_some(())).await;
+    let deleted = start.elapsed();
+    dns.until("the granted name to go", |w| !w.has(record)).await;
+    println!("grant to nodes: created {created:?}, deleted {deleted:?}");
+    assert!(created.max(deleted) < Duration::from_secs(1), "{created:?} {deleted:?}");
+}
+
 /// Log requests go to the agent of the container's node and the lines back.
 async fn logs(fixture: &Fixture, agent: &mut Agent, name: &str) {
     let follow =
@@ -645,6 +749,15 @@ async fn refuses_strangers() {
 }
 
 #[tokio::test]
+async fn strangers_cannot_fill_the_memory() {
+    let fixture = Fixture::start().await;
+    let replica = fixture.replica(Arc::new(Memory::default())).await;
+    let request = v1::RegisterNodeRequest { token: "x".repeat(1 << 20), ..Default::default() };
+    let err = replica.client("").register_node(request).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::ResourceExhausted);
+}
+
+#[tokio::test]
 async fn standbys_name_the_leader() {
     let fixture = Fixture::start().await;
     let store: Arc<dyn Store> = Arc::new(Memory::default());
@@ -698,12 +811,3 @@ async fn stops_at_once() {
     let stopped = timeout(Duration::from_secs(4), &mut replica.task).await;
     stopped.expect("the streams were not closed").unwrap().unwrap();
 }
-#[tokio::test]
-async fn strangers_cannot_fill_the_memory() {
-    let fixture = Fixture::start().await;
-    let replica = fixture.replica(Arc::new(Memory::default())).await;
-    let request = v1::RegisterNodeRequest { token: "x".repeat(1 << 20), ..Default::default() };
-    let err = replica.client("").register_node(request).await.unwrap_err();
-    assert_eq!(err.code, ErrorCode::ResourceExhausted);
-}
-

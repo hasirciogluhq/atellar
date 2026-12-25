@@ -54,6 +54,8 @@ pub fn adopt(cluster: &str, hub: &Hub<'_>, node: &v1::Node, reported: &v1::Conta
     } else if !own(&status.ipv4) || !own(&status.ipv6) {
         return None;
     }
+    // The Manager gives new ones.
+    (status.alias_ipv4, status.alias_ipv6) = Default::default();
     cluster.clone_into(&mut status.cluster);
     node.meta.name.clone_into(&mut status.node);
     let labels = std::mem::take(&mut container.meta.get_or_insert_default().labels);

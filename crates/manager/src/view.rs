@@ -8,6 +8,8 @@ use std::sync::Arc;
 use atellar_api::{ResourceKind, v1};
 use atellar_store::matches;
 
+type Labels = buffa::Map<String, String>;
+
 /// A namespace and a name in it.
 pub type Named<'a> = (&'a str, &'a str);
 
@@ -38,6 +40,7 @@ pub struct Hub<'a> {
     pub services: HashMap<Named<'a>, &'a v1::Service>,
     pub ingresses: Vec<&'a v1::Ingress>,
     pub policies: Vec<&'a v1::NetworkPolicy>,
+    pub grants: Vec<&'a v1::AccessGrant>,
     pub deployments: Vec<&'a v1::Deployment>,
     pub daemon_sets: Vec<&'a v1::DaemonSet>,
     pub jobs: Vec<&'a v1::Job>,
@@ -71,6 +74,7 @@ impl<'a> Hub<'a> {
                 Some(ResourceKind::Service(o)) => drop(hub.services.insert(named(&o.meta), o)),
                 Some(ResourceKind::Ingress(o)) => hub.ingresses.push(o),
                 Some(ResourceKind::NetworkPolicy(o)) => hub.policies.push(o),
+                Some(ResourceKind::AccessGrant(o)) => hub.grants.push(o),
                 Some(ResourceKind::Deployment(o)) => hub.deployments.push(o),
                 Some(ResourceKind::DaemonSet(o)) => hub.daemon_sets.push(o),
                 Some(ResourceKind::Job(o)) => hub.jobs.push(o),
@@ -96,17 +100,21 @@ pub struct View<'a> {
     pub containers: &'a [Arc<v1::Container>],
     /// Backbone IPs by node, of every cluster.
     backbone: HashMap<&'a str, &'a str>,
-    /// The containers that can be behind a Service, by namespace.
-    ready: HashMap<&'a str, Vec<Backend<'a>>>,
+    /// The containers with an address by namespace, local ones first.
+    reachable: HashMap<&'a str, Vec<Backend<'a>>>,
 }
 
-/// A ready container.
+/// A container that can be behind a Service.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Backend<'a> {
-    pub labels: &'a buffa::Map<String, String>,
+    pub labels: &'a Labels,
     pub node: &'a str,
     pub ipv4: &'a str,
     pub ipv6: &'a str,
+    /// In the Default domain, of a Private container that grants open.
+    pub alias_ipv4: &'a str,
+    pub alias_ipv6: &'a str,
+    pub ready: bool,
     /// In this cluster.
     pub local: bool,
 }
@@ -127,32 +135,59 @@ impl<'a> View<'a> {
         nodes: &'a [Arc<v1::Node>],
         containers: &'a [Arc<v1::Container>],
     ) -> Self {
-        let mut ready: HashMap<&str, Vec<_>> = HashMap::new();
-        for c in containers.iter().filter(|c| c.status.ready && !c.status.ipv4.is_empty()) {
+        let mut reachable: HashMap<&str, Vec<_>> = HashMap::new();
+        for c in containers.iter().filter(|c| !c.status.ipv4.is_empty()) {
             let backend = Backend {
                 labels: &c.meta.labels,
                 node: &c.status.node,
                 ipv4: &c.status.ipv4,
                 ipv6: &c.status.ipv6,
+                alias_ipv4: &c.status.alias_ipv4,
+                alias_ipv6: &c.status.alias_ipv6,
+                ready: c.status.ready,
                 local: c.status.cluster == cluster,
             };
-            ready.entry(&c.meta.namespace).or_default().push(backend);
+            reachable.entry(&c.meta.namespace).or_default().push(backend);
         }
-        for e in hub.endpoints.iter().filter(|e| e.ready) {
-            let backend = Backend { labels: &e.labels, node: &e.node, ipv4: &e.ipv4, ipv6: &e.ipv6, local: false };
-            ready.entry(&e.namespace).or_default().push(backend);
+        for e in &hub.endpoints {
+            let backend = Backend {
+                labels: &e.labels,
+                node: &e.node,
+                ipv4: &e.ipv4,
+                ipv6: &e.ipv6,
+                alias_ipv4: &e.alias_ipv4,
+                alias_ipv6: &e.alias_ipv6,
+                ready: e.ready,
+                local: false,
+            };
+            reachable.entry(&e.namespace).or_default().push(backend);
         }
         // A node that just joined is not in the Hub's feed yet.
         let known = nodes.iter().map(|n| &**n).chain(hub.nodes.values().copied());
         let backbone = known.map(|n| (n.meta.name.as_str(), n.status.backbone_ip.as_str())).collect();
-        Self { cluster, hub, nodes, containers, backbone, ready }
+        Self { cluster, hub, nodes, containers, backbone, reachable }
     }
 
-    /// The ready containers matching a Service's selector in its namespace, in
-    /// every cluster; local ones first.
-    pub fn backends(&self, service: &'a v1::Service) -> impl Iterator<Item = &Backend<'a>> {
-        let ready = self.ready.get(service.meta.namespace.as_str()).into_iter().flatten();
-        ready.filter(|b| matches(&service.selector, b.labels))
+    /// Every container with an address, in every cluster, with its namespace.
+    pub fn reachable(&self) -> impl Iterator<Item = (&'a str, &Backend<'a>)> {
+        self.reachable.iter().flat_map(|(namespace, containers)| containers.iter().map(|c| (*namespace, c)))
+    }
+
+    /// The containers of a namespace matching a selector, in every cluster;
+    /// local ones first.
+    pub fn selected(&self, namespace: &str, selector: &Labels) -> impl Iterator<Item = &Backend<'a>> {
+        let containers = self.reachable.get(namespace).into_iter().flatten();
+        containers.filter(move |b| matches(selector, b.labels))
+    }
+
+    /// The containers of a Service, ready or not.
+    pub fn behind(&self, service: &v1::Service) -> impl Iterator<Item = &Backend<'a>> {
+        self.selected(&service.meta.namespace, &service.selector)
+    }
+
+    /// The ready containers of a Service.
+    pub fn backends(&self, service: &v1::Service) -> impl Iterator<Item = &Backend<'a>> {
+        self.behind(service).filter(|b| b.ready)
     }
 
     /// The backbone IP of a node of any cluster; empty when unknown.

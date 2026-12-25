@@ -21,6 +21,7 @@ use crate::cluster::addresses;
 use crate::control::{control, job_key, run_cron_jobs};
 use crate::controller::{adopt, movable, node_state};
 use crate::feeds::{self, Feeds, up};
+use crate::grants::Granted;
 use crate::hub::allocate_block;
 use crate::manager::Manager;
 use crate::paths::plan_input;
@@ -374,12 +375,28 @@ async fn place(
     let (waiting, placed): (Vec<_>, Vec<_>) = containers.iter().cloned().partition(|c| pending(c));
     let mut next: Vec<_> = waiting.iter().map(|c| v1::Container::clone(c)).chain(created).collect();
     schedule(hub, nodes, &placed, &mut next);
-    if next.iter().any(|c| !c.status.node.is_empty() && pending(c)) {
+    let exposed = Granted::new(hub);
+    let mut without_alias: Vec<_> =
+        placed.iter().filter(|c| exposed.needs_alias(c)).map(|c| v1::Container::clone(c)).collect();
+    if !without_alias.is_empty() || next.iter().any(|c| !c.status.node.is_empty() && pending(c)) {
         let cooling = manager.cluster.cooling().await?;
         let mut pools = Pools::new(&manager.name, hub, granted, &placed, cooling);
+        let grow = |namespace, family| allocate_block(manager, namespace, family);
         for c in &mut next {
-            pools.assign(c, now, |namespace, family| allocate_block(manager, namespace, family)).await;
+            pools.assign(c, now, grow).await;
         }
+        for c in without_alias.iter_mut().chain(next.iter_mut().filter(|c| exposed.needs_alias(c))) {
+            pools.assign_alias(c, now, grow).await;
+        }
+    }
+    for c in &without_alias {
+        let set = |old: &mut v1::Container| {
+            let status = old.status.get_or_insert_default();
+            status.alias_ipv4.clone_from(&c.status.alias_ipv4);
+            status.alias_ipv6.clone_from(&c.status.alias_ipv6);
+            !c.status.alias_ipv4.is_empty()
+        };
+        manager.cluster.mutate(&c.meta.namespace, &c.meta.name, set).await?;
     }
     // What changed or was taken meanwhile is left to the next pass.
     let writes = next.into_iter().enumerate().map(|(i, c)| {

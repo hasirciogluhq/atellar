@@ -6,17 +6,23 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use atellar_api::v1::{self, ContainerPhase, NodeState};
+use atellar_auth::SYSTEM_NAMESPACE;
 use atellar_ipam::{Allocator, Error};
 use atellar_scheduler::{Node, Request, pick};
 use ipnet::IpNet;
 
-use crate::cluster::addresses;
+use crate::cluster::{addresses, aliases};
 use crate::controller::finished;
 use crate::view::Hub;
 
 /// Whether a container still has no node or not all its addresses.
 pub fn pending(c: &v1::Container) -> bool {
     c.status.node.is_empty() || (!c.spec.host_network && c.status.ipv4.is_empty())
+}
+
+/// Namespace and name of a container.
+fn id(c: &v1::Container) -> String {
+    format!("{}/{}", c.meta.namespace, c.meta.name)
 }
 
 /// Picks nodes for the containers of `pending` without one, spreading those of
@@ -120,19 +126,46 @@ impl<'a> Pools<'a> {
         if c.status.node.is_empty() || !pending(c) {
             return;
         }
-        let pair = async {
-            let v4 = self.allocate(ns, 4, &c.meta, now, &grow).await?;
-            Ok((v4, self.allocate(ns, 6, &c.meta, now, &grow).await?))
-        };
-        let pair = pair.await;
+        let pair = self.pair(ns, &c.meta, now, grow).await;
         let status = c.status.get_or_insert_default();
         match pair {
-            Ok((v4, v6)) => {
-                (status.ipv4, status.ipv6) = (v4.to_string(), v6.to_string());
+            Ok(pair) => {
+                (status.ipv4, status.ipv6) = pair;
                 status.message.clear();
             }
             Err(e) => status.message = e,
         }
+    }
+
+    /// Gives a container its alias pair, from the blocks of the system
+    /// namespace: they are of the Default pool.
+    pub async fn assign_alias<Fut>(&mut self, c: &mut v1::Container, now: SystemTime, grow: impl Fn(u32, i32) -> Fut)
+    where
+        Fut: Future<Output = Result<v1::IPBlock, String>>,
+    {
+        let hub = self.hub;
+        let Some(system) = hub.namespaces.get(SYSTEM_NAMESPACE) else { return };
+        match self.pair(system, &c.meta, now, grow).await {
+            Ok(pair) => {
+                let status = c.status.get_or_insert_default();
+                (status.alias_ipv4, status.alias_ipv6) = pair;
+            }
+            Err(e) => tracing::warn!(container = id(c), "alias addresses: {e}"),
+        }
+    }
+
+    async fn pair<Fut>(
+        &mut self,
+        ns: &v1::Namespace,
+        owner: &v1::Meta,
+        now: SystemTime,
+        grow: impl Fn(u32, i32) -> Fut,
+    ) -> Result<(String, String), String>
+    where
+        Fut: Future<Output = Result<v1::IPBlock, String>>,
+    {
+        let v4 = self.allocate(ns, 4, owner, now, &grow).await?;
+        Ok((v4.to_string(), self.allocate(ns, 6, owner, now, &grow).await?.to_string()))
     }
 
     async fn allocate<Fut>(
@@ -184,9 +217,10 @@ impl<'a> Pools<'a> {
                 pool.add_block(cidr);
             }
         }
-        for c in self.containers.iter().filter(|c| c.meta.namespace == ns.meta.name) {
-            for addr in addresses(c).filter(wanted) {
-                pool.take(addr, &c.meta.name);
+        for c in self.containers {
+            let own = addresses(c).filter(|_| c.meta.namespace == ns.meta.name);
+            for addr in own.chain(aliases(c).filter(|_| ns.meta.name == SYSTEM_NAMESPACE)).filter(wanted) {
+                pool.take(addr, id(c));
             }
         }
         pool
@@ -215,7 +249,7 @@ mod tests {
             namespace_id: id,
             ..Default::default()
         };
-        let mut resources = vec![resource(ns(7, "web")), resource(ns(8, "other"))];
+        let mut resources = vec![resource(ns(7, "web")), resource(ns(8, "other")), resource(ns(1, SYSTEM_NAMESPACE))];
         resources.extend([block(7, "10.1.0.0/30"), block(7, "fd00::/126"), block(8, "10.9.0.0/30")].map(resource));
         resources.into_iter().map(Arc::new).collect()
     }
@@ -336,5 +370,41 @@ mod tests {
             assert_eq!((c.status.ipv4.as_str(), c.status.message.as_str()), ("", ""));
         }
         assert_eq!(granted.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn assigns_aliases_of_the_default_pool() {
+        let block = |namespace_id, cidr: &str| {
+            Arc::new(resource(v1::IPBlock {
+                cluster: "eu".into(),
+                namespace_id,
+                cidr: cidr.into(),
+                ..Default::default()
+            }))
+        };
+        let mut resources = namespaces();
+        resources.extend([block(1, "10.3.0.0/30"), block(1, "fd03::/126"), block(7, "10.1.0.0/24")]);
+        let hub = Hub::new(&resources);
+        // The alias of a Private container and the address of a system one.
+        let taken = |namespace: &str, change: fn(&mut v1::ContainerStatus)| {
+            let mut c = container(namespace, "old", "n1");
+            change(c.status.get_or_insert_default());
+            Arc::new(c)
+        };
+        let containers = [
+            taken("private", |s| (s.alias_ipv4, s.alias_ipv6) = ("10.3.0.1".into(), "fd03::1".into())),
+            taken(SYSTEM_NAMESPACE, |s| (s.ipv4, s.ipv6) = ("10.3.0.2".into(), "fd03::2".into())),
+        ];
+        let mut granted = Vec::new();
+        let mut pools = Pools::new("eu", &hub, &mut granted, &containers, HashMap::new());
+        let mut c = container("private", "new", "n1");
+        pools.assign_alias(&mut c, SystemTime::now(), async |_, _| Err("no Hub".to_owned())).await;
+        let status = &c.status;
+        assert!(status.alias_ipv4.starts_with("10.3.0.") && status.alias_ipv6.starts_with("fd03::"), "{status:?}");
+        assert!(!containers.iter().any(|c| {
+            [&c.status.ipv4, &c.status.alias_ipv4].contains(&&status.alias_ipv4)
+                || [&c.status.ipv6, &c.status.alias_ipv6].contains(&&status.alias_ipv6)
+        }));
+        assert_eq!(status.ipv4, "");
     }
 }

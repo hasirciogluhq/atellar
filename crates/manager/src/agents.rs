@@ -215,6 +215,8 @@ impl Manager {
                 node: old.status.node.clone(),
                 ipv4: old.status.ipv4.clone(),
                 ipv6: old.status.ipv6.clone(),
+                alias_ipv4: old.status.alias_ipv4.clone(),
+                alias_ipv6: old.status.alias_ipv6.clone(),
                 ..v1::ContainerStatus::clone(&c.status)
             };
             let changed = old.status.node == node && new != *old.status;

@@ -9,6 +9,7 @@ use atellar_api::{domain_id, v1};
 use atellar_topology::{Health, Input, Node, Reach};
 use ipnet::IpNet;
 
+use crate::grants;
 use crate::view::View;
 
 // Node labels with a meaning.
@@ -144,7 +145,8 @@ pub fn plan_input<'a>(view: &'a View<'a>, facts: &Facts, now: SystemTime) -> Inp
 }
 
 /// The pairs with a node of another cluster that need a path: both host
-/// containers of one routing domain, or one is an ingress node and the other
+/// containers of one routing domain, one hosts a container that an AccessGrant
+/// lets connect to one on the other, or one is an ingress node and the other
 /// hosts a backend of an Ingress.
 fn cross_pairs(view: &View<'_>) -> Vec<(String, String)> {
     let mut domains: HashMap<&str, HashSet<u32>> = HashMap::new();
@@ -158,10 +160,12 @@ fn cross_pairs(view: &View<'_>) -> Vec<(String, String)> {
     }
     let backends = view.ingress_backends();
     let backends: HashSet<&str> = backends.iter().map(|b| b.node).collect();
+    let grants = grants::pairs(view);
     let ingress = |node: &str| view.hub.nodes.get(node).is_some_and(|n| labeled(n, INGRESS_LABEL));
     let needed = |a: &str, b: &str| {
         let share = || domains.get(a).zip(domains.get(b)).is_some_and(|(a, b)| !a.is_disjoint(b));
-        (ingress(a) && backends.contains(b)) || (ingress(b) && backends.contains(a)) || share()
+        let granted = || grants.contains(&(a, b)) || grants.contains(&(b, a));
+        (ingress(a) && backends.contains(b)) || (ingress(b) && backends.contains(a)) || share() || granted()
     };
     let remote: Vec<_> = view.hub.nodes.values().filter(|n| n.cluster != view.cluster).collect();
     let mut pairs = Vec::new();
@@ -283,7 +287,11 @@ mod tests {
         let segment = |name: &str, trusted| v1::Segment { meta: meta("", name), trusted, ..Default::default() };
         let port = v1::ServicePort { port: 80, target_port: 8080, ..Default::default() };
         let resources: Vec<_> = [
-            resource(v1::Namespace { meta: meta("", "web"), ..Default::default() }),
+            resource(v1::Namespace {
+                meta: meta("", "web"),
+                network_type: v1::NetworkType::Default.into(),
+                ..Default::default()
+            }),
             resource(v1::Namespace {
                 meta: meta("", "vault"),
                 namespace_id: 9,
@@ -306,6 +314,12 @@ mod tests {
             resource(node("us-idle", "us", "", &[])),
             resource(endpoint("us-web", "web")),
             resource(endpoint("us-vault", "vault")),
+            resource(v1::AccessGrant {
+                meta: meta("vault", "from-web"),
+                from_namespace: "web".into(),
+                services: vec![v1::GrantedService { service: "db".into(), ..Default::default() }],
+                ..Default::default()
+            }),
         ]
         .into_iter()
         .map(Arc::new)
@@ -313,7 +327,7 @@ mod tests {
         let hub = Hub::new(&resources);
         let local = ["10.0.1.5/24", "192.168.7.7/24", "100.64.0.1/32", "203.0.113.5/24", "fd12::1/64", "10.9.9.9/24"];
         let nodes = [node("edge", "eu", "", &[]), node("worker", "eu", RELAY_LABEL, &local)].map(Arc::new);
-        let status = v1::ContainerStatus { node: "worker".into(), ..Default::default() };
+        let status = v1::ContainerStatus { node: "worker".into(), ipv4: "10.1.0.5".into(), ..Default::default() };
         let containers =
             [Arc::new(v1::Container { meta: meta("web", "x"), status: status.into(), ..Default::default() })];
         let view = View::new("eu", &hub, &nodes, &containers);
@@ -324,7 +338,7 @@ mod tests {
         let input = plan_input(&view, &facts, SystemTime::now());
         let mut pairs = input.pairs.clone();
         pairs.sort_unstable();
-        let want = [("edge", "us-vault"), ("edge", "worker"), ("worker", "us-web")];
+        let want = [("edge", "us-vault"), ("edge", "worker"), ("worker", "us-vault"), ("worker", "us-web")];
         assert_eq!(pairs, want.map(|(a, b)| (a.to_owned(), b.to_owned())));
         assert_eq!(input.trusted, HashSet::from(["trusted".to_owned()]));
         let worker = input.nodes.iter().find(|n| n.name == "worker").unwrap();
