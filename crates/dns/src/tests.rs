@@ -18,7 +18,7 @@ use tokio_util::task::AbortOnDropHandle;
 
 use crate::records::{Asker, Records};
 use crate::resolver::{Resolver, Transport, read_message, write_message};
-use crate::server::Server;
+use crate::server::{MAX_QUERIES, Server, Shares};
 use crate::socket::Sockets;
 use crate::upstreams;
 
@@ -261,6 +261,17 @@ async fn odd_messages() {
         let got = resolver.resolve(&message, asker(A), Transport::Udp).await;
         assert_eq!(got.map(|m| Message::from_vec(&m).unwrap().metadata.response_code), want, "{desc}");
     }
+}
+
+/// A container that floods the server leaves room for the others.
+#[test]
+fn shares() {
+    let shares = Shares::default();
+    let mut flood: Vec<_> = (0..2 * MAX_QUERIES).filter_map(|_| shares.take(1)).collect();
+    assert_eq!(flood.len(), MAX_QUERIES);
+    assert!(shares.take(2).is_some());
+    flood.pop();
+    assert!(shares.take(1).is_some());
 }
 
 #[tokio::test]
