@@ -13,7 +13,7 @@ use http::{Request, header};
 use http_body_util::Empty;
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 use tokio_util::task::AbortOnDropHandle;
 use v1::__buffa::oneof::probe::Handler;
 
@@ -62,6 +62,23 @@ impl Prober {
         Ok(())
     }
 
+    /// The next attempt of a probe that never succeeded: a period later, but a
+    /// success counts as soon as extra attempts see it, so a container that
+    /// starts in a moment does not wait for the period.
+    async fn soon(&self, probe: &v1::Probe) -> bool {
+        let next = Instant::now() + period(probe);
+        let mut pause = Duration::from_millis(100);
+        while Instant::now() + pause < next {
+            sleep(pause).await;
+            if self.check(probe).await.is_ok() {
+                return true;
+            }
+            pause *= 2;
+        }
+        sleep_until(next).await;
+        self.check(probe).await.is_ok()
+    }
+
     /// Probes a container whose task started at `started`: the startup probe
     /// until it succeeds, then liveness and readiness, each on its own period.
     /// It returns why the task must stop, and only then. `ready` gets every
@@ -70,12 +87,12 @@ impl Prober {
         if let Some(probe) = spec.startup_probe.as_option() {
             let mut tracker = Tracker::new(probe);
             delay(probe, started).await;
-            loop {
-                match tracker.observe(self.check(probe).await.is_ok()) {
-                    Outcome::Ok => break,
-                    Outcome::Failed => return "startup probe failed",
-                    Outcome::Pending => sleep(period(probe)).await,
+            let mut ok = self.check(probe).await.is_ok();
+            while tracker.observe(ok) != Outcome::Ok {
+                if tracker.outcome == Outcome::Failed {
+                    return "startup probe failed";
                 }
+                ok = self.soon(probe).await;
             }
         }
         let live = async {
@@ -90,9 +107,15 @@ impl Prober {
             let Some(probe) = spec.readiness_probe.as_option() else { return pending::<()>().await };
             let mut tracker = Tracker::new(probe);
             delay(probe, started).await;
+            let mut ok = self.check(probe).await.is_ok();
             loop {
-                ready(tracker.observe(self.check(probe).await.is_ok()) == Outcome::Ok);
-                sleep(period(probe)).await;
+                ready(tracker.observe(ok) == Outcome::Ok);
+                if tracker.outcome == Outcome::Pending {
+                    ok = self.soon(probe).await;
+                } else {
+                    sleep(period(probe)).await;
+                    ok = self.check(probe).await.is_ok();
+                }
             }
         };
         tokio::select! {
@@ -161,7 +184,6 @@ mod tests {
     use axum::response::Redirect;
     use axum::routing::get;
     use tokio::net::TcpListener;
-    use tokio::time::Instant;
 
     use super::*;
     use crate::tests::FakeRuntime;
@@ -275,15 +297,15 @@ mod tests {
             (Some(("startup probe failed", 4)), vec![]),
             "startup fails, nothing else runs"
         );
-        assert_eq!(run(all(), &[("startup", 0..3)], 100).await, (None, vec![(4, true)]), "slow start");
+        assert_eq!(run(all(), &[("startup", 0..3)], 100).await, (None, vec![(3, true)]), "slow start");
         assert_eq!(
             run(all(), &[("live", 20..100)], 100).await,
             (Some(("liveness probe failed", 27)), vec![(0, true)]),
             "liveness fails three times"
         );
         assert_eq!(
-            run(all(), &[("ready", 0..8), ("ready", 20..32)], 100).await,
-            (None, vec![(0, false), (10, true), (30, false), (35, true)]),
+            run(all(), &[("ready", 0..8), ("ready", 20..37)], 100).await,
+            (None, vec![(0, false), (8, true), (33, false), (38, true)]),
             "readiness follows"
         );
         let delayed = v1::ContainerSpec {
