@@ -102,6 +102,8 @@ pub struct Desired {
     pub containers: HashMap<String, Arc<Assignment>>,
     /// The Configs and Secrets, by stream key.
     pub data: Items,
+    /// The nodes of the cluster.
+    pub nodes: Vec<String>,
     pub network: Network,
 }
 
@@ -152,6 +154,7 @@ impl Desired {
                 Some(ResourceKind::Export(e)) => network.exports.push((**e).clone()),
                 Some(ResourceKind::Peer(p)) => network.peers.push((**p).clone()),
                 Some(ResourceKind::RelaySession(r)) => network.relays.push((**r).clone()),
+                Some(ResourceKind::ClusterConfig(c)) => desired.nodes.clone_from(&c.nodes),
                 Some(ResourceKind::PolicySet(p)) => network.policy = Some((**p).clone()),
                 _ => {}
             }

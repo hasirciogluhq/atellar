@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::ops::Deref;
 use std::sync::Arc;
+use std::time::Duration;
 
 use atellar_api::{ResourceKind, v1};
 use atellar_store::matches;
@@ -54,6 +55,8 @@ pub struct Hub<'a> {
     pub containers: Vec<&'a v1::Container>,
     /// Containers of other clusters.
     pub endpoints: Vec<&'a v1::Endpoint>,
+    /// The time after which a node of the cluster is lost, if one is set.
+    pub lease: Option<Duration>,
 }
 
 impl<'a> Hub<'a> {
@@ -85,6 +88,10 @@ impl<'a> Hub<'a> {
                 Some(ResourceKind::Node(o)) => drop(hub.nodes.insert(&o.meta.name, o)),
                 Some(ResourceKind::Container(o)) => hub.containers.push(o),
                 Some(ResourceKind::Endpoint(o)) => hub.endpoints.push(o),
+                Some(ResourceKind::ClusterConfig(o)) => {
+                    let seconds = u64::try_from(o.node_lost_seconds).ok().filter(|s| *s > 0);
+                    hub.lease = seconds.map(Duration::from_secs);
+                }
                 _ => {}
             }
         }
@@ -135,6 +142,11 @@ impl<'a> View<'a> {
         nodes: &'a [Arc<v1::Node>],
         containers: &'a [Arc<v1::Container>],
     ) -> Self {
+        // A node that just joined is not in the Hub's feed yet, and what this
+        // Manager knows about its own is newer.
+        let known: HashMap<&str, &v1::Node> =
+            hub.nodes.values().copied().chain(nodes.iter().map(|n| &**n)).map(|n| (n.meta.name.as_str(), n)).collect();
+        let reached = |node: &str| known.get(node).is_none_or(|n| !n.status.unreachable);
         let mut reachable: HashMap<&str, Vec<_>> = HashMap::new();
         for c in containers.iter().filter(|c| !c.status.ipv4.is_empty()) {
             let backend = Backend {
@@ -144,7 +156,7 @@ impl<'a> View<'a> {
                 ipv6: &c.status.ipv6,
                 alias_ipv4: &c.status.alias_ipv4,
                 alias_ipv6: &c.status.alias_ipv6,
-                ready: c.status.ready,
+                ready: c.status.ready && reached(&c.status.node),
                 local: c.status.cluster == cluster,
             };
             reachable.entry(&c.meta.namespace).or_default().push(backend);
@@ -157,14 +169,12 @@ impl<'a> View<'a> {
                 ipv6: &e.ipv6,
                 alias_ipv4: &e.alias_ipv4,
                 alias_ipv6: &e.alias_ipv6,
-                ready: e.ready,
+                ready: e.ready && reached(&e.node),
                 local: false,
             };
             reachable.entry(&e.namespace).or_default().push(backend);
         }
-        // A node that just joined is not in the Hub's feed yet.
-        let known = nodes.iter().map(|n| &**n).chain(hub.nodes.values().copied());
-        let backbone = known.map(|n| (n.meta.name.as_str(), n.status.backbone_ip.as_str())).collect();
+        let backbone = known.into_iter().map(|(name, n)| (name, n.status.backbone_ip.as_str())).collect();
         Self { cluster, hub, nodes, containers, backbone, reachable }
     }
 

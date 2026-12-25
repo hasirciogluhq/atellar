@@ -18,24 +18,20 @@ pub fn finished(policy: RestartPolicy, code: i32) -> Option<ContainerPhase> {
     }
 }
 
-/// The delays between the restarts of a container; they double.
+/// The delays between the restarts of a container: none after the first crash,
+/// then they double.
+#[derive(Default)]
 pub struct Backoff(Duration);
-
-impl Default for Backoff {
-    fn default() -> Self {
-        Self(MIN_BACKOFF)
-    }
-}
 
 impl Backoff {
     /// The delay before the next start, after a task that ran for `ran` (zero
     /// when it did not start).
     pub fn after(&mut self, ran: Duration) -> Duration {
         if ran > RESET_AFTER {
-            self.0 = MIN_BACKOFF;
+            self.0 = Duration::ZERO;
         }
         let delay = self.0;
-        self.0 = (2 * delay).min(MAX_BACKOFF);
+        self.0 = (2 * delay).clamp(MIN_BACKOFF, MAX_BACKOFF);
         delay
     }
 }
@@ -63,7 +59,7 @@ mod tests {
     #[test]
     fn backoff_doubles_and_resets() {
         let mut backoff = Backoff::default();
-        for (ran, want) in [(0, 1), (5, 2), (600, 4), (0, 8), (601, 1), (0, 2)] {
+        for (ran, want) in [(9, 0), (0, 1), (5, 2), (600, 4), (0, 8), (601, 0), (0, 1)] {
             assert_eq!(backoff.after(Duration::from_secs(ran)).as_secs(), want, "ran {ran}");
         }
         for _ in 0..10 {

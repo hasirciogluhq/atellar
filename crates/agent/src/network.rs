@@ -11,12 +11,12 @@ use std::hash::Hash;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
 use atellar_api::{DEFAULT_DOMAIN, EnumValue, domain_id, v1};
-use atellar_backbone::{Backbone, PrivateKey};
+use atellar_backbone::{Answer, Backbone, PrivateKey, Standing};
 use atellar_datapath::{Datapath, Flows};
 use atellar_endpoint::{Endpoints, Links, delete_netns, mac, new_netns, vrf_name};
 use atellar_origin::{Route, Server, Target};
@@ -32,6 +32,8 @@ use crate::desired::{self, Assignment, saved_namespaces, veth_name};
 const RETRY_AFTER: Duration = Duration::from_secs(5);
 
 /// The network of a container.
+/// A peer that asked within this time is spoken for.
+const ASKED_WITHIN: Duration = Duration::from_secs(2);
 pub struct Attachment {
     pub netns: PathBuf,
     /// How the node reaches the container.
@@ -56,6 +58,10 @@ pub trait Network: Send + Sync {
     async fn health(&self) -> Vec<v1::PeerState>;
 }
 
+    /// Sets what the node tells its peers about its contact with the Manager
+    /// and, when `ask` is given, asks them about theirs; it tells whether the
+    /// node is fenced. Returns the last answers and who asked just now.
+    fn consult(&self, standing: Standing, ask: Option<bool>) -> (HashMap<String, Answer>, Vec<String>);
 pub struct NodeNetwork {
     /// The saved relay sessions.
     relays: PathBuf,
@@ -464,6 +470,15 @@ fn sync<K: Eq + Hash, V: PartialEq>(
         }
     }
 }
+
+    fn consult(&self, standing: Standing, ask: Option<bool>) -> (HashMap<String, Answer>, Vec<String>) {
+        self.backbone.set_standing(standing);
+        if let Some(fenced) = ask {
+            self.backbone.ask_peers(fenced);
+        }
+        let askers = Instant::now().checked_sub(ASKED_WITHIN).map(|since| self.backbone.askers(since));
+        (self.backbone.answers(), askers.unwrap_or_default())
+    }
 
 /// The Services of the domains in `zones`. A backend that is exported here is
 /// reached straight in its own domain: a connection is translated only once.

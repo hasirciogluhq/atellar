@@ -128,6 +128,27 @@ message PeerState {
   repeated string reachable = 5;
 }
 
+// Ping keeps the lease of a node: the time its containers may run without word
+// from the Manager. Sent every second.
+message Ping {
+  // Counts from 1 on every stream.
+  uint64 id = 1;
+  // The last ping the Manager answered, 0 for none: tells the Manager that its
+  // answers arrive.
+  uint64 answered = 2;
+  // Nodes of the cluster that reach this node but not the Manager.
+  repeated string peers = 3;
+}
+
+message Pong {
+  // The ping it answers.
+  uint64 id = 1;
+  // The Manager replaces the containers of the node, and of the peers in the
+  // ping, no earlier than this after it got the ping. 0 grants nothing: the
+  // Manager does not know yet that its answers arrive.
+  int32 lease_seconds = 2;
+}
+
 message FlowBatch {
   repeated Flow flows = 1;
 }
@@ -149,6 +170,7 @@ message AgentMessage {
     Event event = 3;
     FlowBatch flows = 4;
     LogData log = 5;
+    Ping ping = 6;
   }
 }
 
@@ -156,6 +178,7 @@ message AgentUpdate {
   oneof msg {
     Changes changes = 1;
     LogRequest log = 2;
+    Pong pong = 3;
   }
 }
 

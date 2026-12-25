@@ -36,6 +36,7 @@ tokio-util.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+atellar-agent = { workspace = true, features = ["testing"] }
 atellar-client.workspace = true
 atellar-hub = { workspace = true, features = ["testing"] }
 atellar-operator.workspace = true

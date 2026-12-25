@@ -28,6 +28,9 @@ tokio-util.workspace = true
 tracing.workspace = true
 x25519-dalek.workspace = true
 
+[features]
+testing = []
+
 [dev-dependencies]
 atellar-endpoint = { workspace = true, features = ["testing"] }
 

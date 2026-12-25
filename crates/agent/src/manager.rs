@@ -1,31 +1,40 @@
 //! The link to the Manager. Losing it changes nothing on the node; the agent
 //! keeps the last state.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::future::pending;
 use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use atellar_api::v1;
 use atellar_auth::{Bearer, Credential};
 use atellar_pki::{Issued, KeyPair, Transport};
 use atellar_stream::{Feed, Items, Mirror};
 use futures::StreamExt;
 use tokio::sync::{Notify, mpsc, watch};
-use tokio::time::timeout;
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until, timeout};
 use tokio_util::task::AbortOnDropHandle;
 use v1::__buffa::oneof::{agent_message, agent_update};
 
+use crate::container::{Dirs, Node};
 use crate::credentials::Credentials;
+use crate::lease::Lease;
 use crate::logs::{self, log_path};
 
 /// Log messages waiting for the stream; a slow Manager slows the reading.
 const LOG_QUEUE: usize = 16;
 const RENEW_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often the Manager is asked to renew the node's lease.
+const PING_EVERY: Duration = Duration::from_secs(1);
+/// A Manager that stops answering for this long is left for another replica.
+const SILENT_AFTER: Duration = Duration::from_secs(5);
+/// How often the lease is looked at.
+const LEASE_TICK: Duration = Duration::from_millis(500);
 
 /// What the streams bring.
 #[derive(Default)]
@@ -35,6 +44,16 @@ struct Live {
     changed: bool,
     /// Whether a stream is up and has brought everything.
     up: bool,
+}
+
+/// The pings of one stream.
+#[derive(Default)]
+struct Pings {
+    /// When they were sent and for which peers they spoke, from the last
+    /// answered one on.
+    sent: VecDeque<(u64, Instant, Vec<String>)>,
+    last: u64,
+    answered: u64,
 }
 
 pub struct Manager {
@@ -51,8 +70,20 @@ pub struct Manager {
     /// What the node reports.
     pub state: Feed,
     pub health: watch::Sender<Vec<v1::PeerState>>,
+    lease: Mutex<Lease>,
+    was_fenced: AtomicBool,
+    /// The peers to speak for.
+    askers: Mutex<Vec<String>>,
     /// Never contended: one stream follows the other.
     messages: tokio::sync::Mutex<mpsc::Receiver<v1::AgentMessage>>,
+}
+
+fn lease_path(dirs: &Dirs) -> PathBuf {
+    dirs.run.join("lease.json")
+}
+
+fn nodes_path(dirs: &Dirs) -> PathBuf {
+    dirs.state.join("nodes.json")
 }
 
 fn message(msg: impl Into<agent_message::Msg>) -> v1::AgentMessage {
@@ -77,6 +108,10 @@ impl Manager {
             wake: Notify::new(),
             state: Feed::default(),
             health: watch::Sender::default(),
+            lease: Lease::new(credentials.node.clone(), Instant::now()).into(),
+            // Nothing runs until the first look at the lease.
+            was_fenced: true.into(),
+            askers: Mutex::default(),
             messages: messages.into(),
             credentials: credentials.into(),
         }
@@ -92,8 +127,71 @@ impl Manager {
         })
     }
 
-    pub fn up(&self) -> bool {
-        self.live.lock().unwrap().up
+    /// Whether the node must stop what the Manager may replace.
+    pub fn fenced(&self) -> bool {
+        self.lease.lock().unwrap().fenced(Instant::now())
+    }
+
+    /// Goes on with the lease of the last agent.
+    pub fn restore_lease(&self, dirs: &Dirs, running: bool) -> Result<()> {
+        let nodes = fs::read(nodes_path(dirs)).ok().and_then(|nodes| serde_json::from_slice(&nodes).ok());
+        let mut lease = self.lease.lock().unwrap();
+        lease.set_nodes(nodes.unwrap_or_default());
+        lease.load(&lease_path(dirs), running, Instant::now())
+    }
+
+    /// Takes the nodes of the cluster and keeps them for the next agent.
+    pub fn set_nodes(&self, nodes: Vec<String>, dirs: &Dirs) {
+        let saved = serde_json::to_vec(&nodes).map_err(anyhow::Error::from);
+        if self.lease.lock().unwrap().set_nodes(nodes)
+            && let Err(e) = saved.and_then(|saved| atellar_host::write_private(&nodes_path(dirs), &saved))
+        {
+            tracing::warn!("save the nodes of the cluster: {e:#}");
+        }
+    }
+
+    /// Changes the lease and wakes the node when that fences it or ends that.
+    fn change_lease<T>(&self, change: impl FnOnce(&mut Lease, Instant) -> T) -> T {
+        let mut lease = self.lease.lock().unwrap();
+        let now = Instant::now();
+        let result = change(&mut lease, now);
+        let fenced = lease.fenced(now);
+        drop(lease);
+        if self.was_fenced.swap(fenced, Ordering::Relaxed) != fenced {
+            tracing::warn!(fenced, "contact with the Manager and the peers");
+            self.wake.notify_one();
+        }
+        result
+    }
+
+    /// Takes the Manager's answer to a ping sent at `sent` for `peers`.
+    pub fn granted(&self, sent: Instant, peers: &[String], lease: Duration) {
+        let synced = self.live.lock().unwrap().up;
+        self.change_lease(|l, now| {
+            // What was fenced may run elsewhere: only the state from the Manager
+            // tells.
+            let lease = if l.fenced(now) && !synced { Duration::ZERO } else { lease };
+            l.granted(sent, peers, lease, now);
+        });
+    }
+
+    /// Consults the peers while the Manager is silent, and speaks for those that
+    /// lost it.
+    pub async fn keep_lease(&self, node: &Node) -> ! {
+        let mut tick = interval(LEASE_TICK);
+        tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            self.change_lease(|lease, now| {
+                let ask = lease.asks(now).then(|| lease.fenced(now));
+                let (answers, askers) = node.network.consult(lease.standing(), ask);
+                *self.askers.lock().unwrap() = askers;
+                lease.observe(&answers, now);
+                if let Err(e) = lease.save(&lease_path(&node.dirs), now) {
+                    tracing::warn!("save the lease: {e:#}");
+                }
+            });
+        }
     }
 
     fn client(&self, address: &str) -> Result<v1::ManagerServiceClient<Bearer<Transport>>> {
@@ -119,6 +217,10 @@ impl Manager {
         self.start_snapshot();
         self.address.lock().unwrap().replace_range(.., address);
         let (log_tx, mut log_rx) = mpsc::channel(LOG_QUEUE);
+        let pings = Mutex::new(Pings::default());
+        let ping_now = Notify::new();
+        // Only a Manager that answered once is known to answer.
+        let answered = watch::Sender::new(None::<Instant>);
         let write = async {
             let mut messages = self.messages.lock().await;
             let mut state = pin!(self.state.serve());
@@ -128,9 +230,13 @@ impl Manager {
             if !health.borrow().is_empty() {
                 health.mark_changed();
             }
+            let mut tick = interval(PING_EVERY);
+            tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
             loop {
                 let next = tokio::select! {
                     biased;
+                    _ = tick.tick() => self.ping(&pings),
+                    () = ping_now.notified() => self.ping(&pings),
                     Ok(()) = health.changed() => {
                         message(v1::PeerHealth { peers: health.borrow_and_update().clone(), ..Default::default() })
                     }
@@ -152,14 +258,57 @@ impl Manager {
                 match update.to_owned_message().msg {
                     Some(agent_update::Msg::Changes(changes)) => self.apply(*changes),
                     Some(agent_update::Msg::Log(request)) => self.serve_log(*request, &mut logs, &log_tx),
+                    Some(agent_update::Msg::Pong(pong)) => {
+                        answered.send_replace(Some(Instant::now()));
+                        self.pong(&pings, &pong);
+                        if pong.lease_seconds == 0 {
+                            ping_now.notify_one();
+                        }
+                    }
                     None => {}
                 }
             }
             Ok(())
         };
+        let silent = async {
+            let mut answers = answered.subscribe();
+            loop {
+                let last = *answers.borrow_and_update();
+                let end = async {
+                    match last {
+                        Some(last) => sleep_until(last + SILENT_AFTER).await,
+                        None => pending().await,
+                    }
+                };
+                tokio::select! {
+                    () = end => bail!("the Manager does not answer"),
+                    Ok(()) = answers.changed() => {}
+                }
+            }
+        };
         tokio::select! {
             ended = read => ended,
+            ended = silent => ended,
             () = write => unreachable!("the writer never ends"),
+        }
+    }
+
+    fn ping(&self, pings: &Mutex<Pings>) -> v1::AgentMessage {
+        let peers = self.askers.lock().unwrap().clone();
+        let mut pings = pings.lock().unwrap();
+        pings.last += 1;
+        let id = pings.last;
+        pings.sent.push_back((id, Instant::now(), peers.clone()));
+        message(v1::Ping { id, answered: pings.answered, peers, ..Default::default() })
+    }
+
+    fn pong(&self, pings: &Mutex<Pings>, pong: &v1::Pong) {
+        let mut pings = pings.lock().unwrap();
+        while let Some((id, sent, peers)) = pings.sent.pop_front_if(|(id, ..)| *id <= pong.id) {
+            if id == pong.id {
+                pings.answered = id;
+                self.granted(sent, &peers, Duration::from_secs(pong.lease_seconds.max(0) as u64));
+            }
         }
     }
 
@@ -332,7 +481,10 @@ mod tests {
             let sent = self.messages.clone();
             tokio::spawn(async move {
                 while let Some(Ok(message)) = messages.next().await {
-                    let _ = sent.send(message.to_owned_message());
+                    let message = message.to_owned_message();
+                    if !matches!(message.msg, Some(agent_message::Msg::Ping(_))) {
+                        let _ = sent.send(message);
+                    }
                 }
             });
             // An empty update ends the stream.
@@ -401,7 +553,7 @@ mod tests {
         // The first message is the snapshot of the node.
         let agent_message::Msg::State(state) = next().await else { panic!("no state first") };
         assert_eq!((state.changes.len(), state.changes[1].synced), (2, true));
-        assert!(!manager.up() && manager.take_desired().is_none());
+        assert!(manager.take_desired().is_none());
 
         let put = |key: &str, r| v1::Change { key: key.into(), put: r, ..Default::default() };
         let synced = || v1::Change { synced: true, ..Default::default() };
@@ -411,7 +563,6 @@ mod tests {
         change(vec![put("namespaces//web", resource(namespace()).into())]);
         change(vec![put("containers/web/api", resource(container("api")).into()), synced()]);
         timeout(Duration::from_secs(30), manager.wake.notified()).await.unwrap();
-        assert!(manager.up());
         let desired = manager.take_desired().unwrap();
         assert!(matches!(desired["containers/web/api"].kind, Some(ResourceKind::Container(_))));
         assert!(manager.take_desired().is_none(), "nothing new");
@@ -442,13 +593,17 @@ mod tests {
         assert_eq!((renewed.api_key.as_str(), manager.api_key.get().as_str()), ("new", "new"));
         assert!(renewed.cert_pem != credentials.cert_pem && renewed.wireguard_key == credentials.wireguard_key);
 
+        assert!(manager.fenced());
+        send(Some(v1::Pong { id: 1, lease_seconds: 60, ..Default::default() }.into()));
+        timeout(Duration::from_secs(30), manager.wake.notified()).await.unwrap();
+        assert!(!manager.fenced());
+
         // The stream ends; the new one starts with the health of the peers and a
         // snapshot of both sides, and what the Manager no longer sends is gone.
         send(None);
         assert!(matches!(next().await, agent_message::Msg::PeerHealth(h) if h.peers.len() == 1));
         let agent_message::Msg::State(state) = next().await else { panic!("no state first") };
         assert_eq!(state.changes.len(), 2);
-        assert!(!manager.up());
         change(vec![put("namespaces//web", resource(namespace()).into())]);
         change(vec![synced()]);
         timeout(Duration::from_secs(30), manager.wake.notified()).await.unwrap();

@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -13,6 +13,7 @@ use tokio::time::sleep;
 
 use crate::peer::{Path, Peer};
 use crate::socket::Socket;
+use crate::standing::{ANSWER, REQUEST, Standings};
 
 /// The UDP port of the probe responder.
 pub const PROBE_PORT: u16 = 7474;
@@ -34,6 +35,7 @@ pub struct Prober {
 struct Sender {
     socket: Socket,
     targets: Mutex<HashMap<SocketAddr, Target>>,
+    standings: Arc<Standings>,
 }
 
 /// One address the node probes.
@@ -53,11 +55,15 @@ impl Target {
 }
 
 impl Prober {
-    pub async fn start() -> io::Result<Self> {
+    pub async fn start(standings: Arc<Standings>) -> io::Result<Self> {
         let responder = Socket::bind(PROBE_PORT).await?;
-        let sender = Arc::new(Sender { socket: Socket::bind(0).await?, targets: Mutex::default() });
+        let sender = Arc::new(Sender {
+            socket: Socket::bind(0).await?,
+            targets: Mutex::default(),
+            standings: standings.clone(),
+        });
         let mut tasks = JoinSet::new();
-        tasks.spawn(respond(responder));
+        tasks.spawn(respond(responder, standings));
         tasks.spawn({
             let sender = sender.clone();
             async move { sender.receive().await }
@@ -84,6 +90,14 @@ impl Prober {
             .flat_map(addresses)
             .map(|addr| (addr, targets.get(&addr).cloned().unwrap_or_else(|| self.sender.probe(addr, None))))
             .collect();
+    }
+
+    /// Asks every peer for its standing.
+    pub fn ask(&self, fenced: bool) {
+        for (ip, packet) in self.sender.standings.ask(fenced, Instant::now()) {
+            // Like a lost probe, an error is a missing answer.
+            let _ = self.sender.socket.try_send(&packet, None, None, (ip, PROBE_PORT).into());
+        }
     }
 
     pub fn health(&self, peers: &[Peer], endpoints: &HashMap<[u8; 32], SocketAddr>) -> Vec<v1::PeerState> {
@@ -123,14 +137,19 @@ impl Sender {
     /// Takes the answers: the first echo of the last probe from the probed
     /// address counts.
     async fn receive(&self) {
-        let mut buf = [0; LEN + 1];
+        let mut buf = [0; ANSWER + 1];
         loop {
             let Ok(packet) = self.socket.recv(&mut buf).await else {
                 sleep(RETRY_AFTER).await;
                 continue;
             };
             let now = Instant::now();
-            let Some(content) = content(&buf[..packet.len]) else { continue };
+            let Some(content) = content(&buf[..packet.len]) else {
+                if let (IpAddr::V4(ip), PROBE_PORT) = (packet.from.ip(), packet.from.port()) {
+                    self.standings.receive(&buf[..packet.len], ip);
+                }
+                continue;
+            };
             if let Some(target) = self.targets().get_mut(&packet.from)
                 && target.pending.take_if(|p| *p == content).is_some()
             {
@@ -147,15 +166,20 @@ fn content(packet: &[u8]) -> Option<u64> {
     Some(u64::from_be_bytes(content.try_into().ok()?))
 }
 
-async fn respond(socket: Socket) {
-    let mut buf = [0; LEN + 1];
+async fn respond(socket: Socket, standings: Arc<Standings>) {
+    let mut buf = [0; REQUEST + 1];
     loop {
         match socket.recv(&mut buf).await {
+            // An answer that cannot be sent is a missing answer.
             Ok(packet) if content(&buf[..packet.len]).is_some() => {
-                // An answer that cannot be sent is a missing answer.
                 let _ = socket.send(&buf[..packet.len], None, packet.to, packet.from).await;
             }
-            Ok(_) => {}
+            Ok(packet) => {
+                let IpAddr::V4(ip) = packet.from.ip() else { continue };
+                if let Some(answer) = standings.answer(&buf[..packet.len], ip, Instant::now()) {
+                    let _ = socket.send(&answer, None, packet.to, packet.from).await;
+                }
+            }
             Err(_) => sleep(RETRY_AFTER).await,
         }
     }
@@ -248,7 +272,10 @@ mod tests {
 
     async fn responder() -> (SocketAddr, AbortOnDropHandle<()>) {
         let socket = Socket::bind(0).await.unwrap();
-        ((Ipv4Addr::LOCALHOST, socket.port()).into(), AbortOnDropHandle::new(tokio::spawn(respond(socket))))
+        (
+            (Ipv4Addr::LOCALHOST, socket.port()).into(),
+            AbortOnDropHandle::new(tokio::spawn(respond(socket, Arc::default()))),
+        )
     }
 
     #[tokio::test]
@@ -273,7 +300,8 @@ mod tests {
     #[tokio::test]
     async fn measures_the_round_trip() {
         let (addr, _responder) = responder().await;
-        let sender = Sender { socket: Socket::bind(0).await.unwrap(), targets: Mutex::default() };
+        let sender =
+            Sender { socket: Socket::bind(0).await.unwrap(), targets: Mutex::default(), standings: Arc::default() };
         let target = sender.probe(addr, None);
         sender.targets().insert(addr, target);
         let answered = async {

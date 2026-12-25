@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
 use atellar_api::v1::{self, NodeState};
-use atellar_api::{domain_id, resource, system_time};
+use atellar_api::{domain_id, resource};
 use atellar_stream::{Items, object_key};
 use atellar_topology::{Output, Planner};
 use futures::{StreamExt, TryStreamExt, stream};
@@ -19,7 +19,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval, sleep};
 use crate::agents::Agent;
 use crate::cluster::addresses;
 use crate::control::{control, job_key, run_cron_jobs};
-use crate::controller::{adopt, movable, node_state};
+use crate::controller::{DEFAULT_LEASE, adopt, movable};
 use crate::feeds::{self, Feeds, up};
 use crate::grants::Granted;
 use crate::hub::allocate_block;
@@ -28,8 +28,7 @@ use crate::paths::plan_input;
 use crate::place::{Pools, pending, schedule};
 use crate::view::{Hub, View, named};
 
-/// Passes also run without changes: node states, CronJobs and hole punching
-/// depend on time.
+/// Passes also run without changes: CronJobs and hole punching depend on time.
 const RESYNC_EVERY: Duration = Duration::from_secs(5);
 /// The pause after a pass, which coalesces the changes of a burst, is as long
 /// as the pass took, within these limits.
@@ -46,7 +45,6 @@ const WRITERS: usize = 16;
 
 pub struct Reconciler {
     manager: Arc<Manager>,
-    started: Instant,
     /// Since when the Hub's state is complete.
     synced: Option<Instant>,
     /// The next pass looks at everything, not only at what changed.
@@ -68,7 +66,6 @@ impl Reconciler {
     pub fn new(manager: Arc<Manager>) -> Self {
         Self {
             manager,
-            started: Instant::now(),
             synced: None,
             full: true,
             hub: Vec::new(),
@@ -128,7 +125,10 @@ impl Reconciler {
         if synced {
             sync_nodes(&manager, &hub).await?;
         }
-        update_node_states(&manager, self.started, now).await?;
+        if synced {
+            manager.live().lease = Some(hub.lease.unwrap_or(DEFAULT_LEASE));
+        }
+        update_nodes(&manager).await?;
         let nodes = cluster.list::<v1::Node>();
         for agent in agents.iter().filter(|_| synced) {
             let lost = manager.live().restored.remove(&agent.node).unwrap_or_default();
@@ -270,8 +270,10 @@ async fn sync_nodes(manager: &Manager, hub: &Hub<'_>) -> Result<()> {
                 agent.connection.cancel.cancel();
             }
             live.restored.remove(name);
-            live.heartbeat.remove(name);
-            live.peer_seen.remove(name);
+            live.shortened.remove(name);
+            if let Some(liveness) = &mut live.liveness {
+                liveness.forget(name);
+            }
             live.facts.forget(name);
         }
     }
@@ -311,31 +313,19 @@ async fn adopt_all(
     Ok(())
 }
 
-/// Moves nodes between Ready, NotReady and Lost.
-async fn update_node_states(manager: &Manager, started: Instant, now: SystemTime) -> Result<()> {
-    for node in manager.cluster.list::<v1::Node>() {
-        let name = &node.meta.name;
-        let (heartbeat, peers) = {
-            let live = manager.live();
-            (live.heartbeat.get(name).map(Instant::elapsed), live.peer_seen.get(name).map(Instant::elapsed))
-        };
-        // Not heard from since this replica leads: the store knows better, and
-        // every node gets the full grace period after a join or a start before
-        // it can be lost.
-        let heartbeat = heartbeat.unwrap_or_else(|| {
-            let latest = system_time(&node.status.last_heartbeat).max(system_time(&node.meta.create_time));
-            now.duration_since(latest).unwrap_or_default().min(started.elapsed())
-        });
-        let state = node_state(heartbeat, peers);
-        if node.status.state == state {
-            continue;
-        }
-        tracing::info!(node = name, ?state, "node state");
+/// Stores the states of the nodes and the leases they may hold.
+async fn update_nodes(manager: &Manager) -> Result<()> {
+    for (name, wanted) in manager.check_nodes() {
         let set = |node: &mut v1::Node| {
-            node.status.get_or_insert_default().state = state.into();
+            let status = node.status.get_or_insert_default();
+            if status.state != wanted.state {
+                tracing::info!(node = name, state = ?wanted.state, "node state");
+            }
+            (status.state, status.unreachable) = (wanted.state, wanted.unreachable);
+            status.lease_seconds = wanted.lease_seconds;
             true
         };
-        manager.cluster.mutate("", name, set).await?;
+        manager.cluster.mutate("", &name, set).await?;
     }
     Ok(())
 }

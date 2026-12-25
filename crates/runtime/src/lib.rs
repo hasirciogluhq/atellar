@@ -73,7 +73,8 @@ const STARTED_LABEL: &str = "atellar.runtime/started";
 const UNKNOWN_EXIT_CODE: i32 = 255;
 
 const EXIT_TOPIC: &str = "/tasks/exit";
-/// Published by [`Client::watch_exits`] to itself.
+const IMAGE_TOPICS: [&str; 2] = ["/images/create", "/images/update"];
+/// Published by [`Client::watch`] to itself.
 const SUBSCRIBED_TOPIC: &str = "/atellar/subscribed";
 
 /// A created task.
@@ -113,6 +114,14 @@ pub struct Exit {
     pub id: String,
     pub code: i32,
     pub at: SystemTime,
+}
+
+/// What [`Client::watch`] reports.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    Exit(Exit),
+    /// An image arrived or changed.
+    Image,
 }
 
 /// Manages the containers of the "atellar" containerd namespace. Calls for the same
@@ -320,21 +329,23 @@ impl Client {
         Ok(infos)
     }
 
-    /// Reports the exits of containers' main processes as they happen. After every
-    /// (re)connect it also reports every started container whose task has exited or is
-    /// gone, since its exit may have been missed; the caller ignores exits from before
-    /// its task started.
-    pub async fn watch_exits(&self, mut on_exit: impl FnMut(Exit)) -> ! {
+    /// Reports new images and the exits of containers' main processes as they happen.
+    /// After every (re)connect it also reports every started container whose task has
+    /// exited or is gone, since its exit may have been missed; the caller ignores exits
+    /// from before its task started.
+    pub async fn watch(&self, mut on_event: impl FnMut(Event)) -> ! {
         loop {
-            if let Err(e) = self.forward_exits(&mut on_exit).await {
+            if let Err(e) = self.forward_events(&mut on_event).await {
                 tracing::warn!("containerd events: {e:#}");
             }
             sleep(Duration::from_secs(1)).await;
         }
     }
 
-    async fn forward_exits(&self, on_exit: &mut impl FnMut(Exit)) -> Result<()> {
-        let filters = [EXIT_TOPIC, SUBSCRIBED_TOPIC].map(|t| format!(r#"topic=="{t}",namespace=="{NAMESPACE}""#));
+    async fn forward_events(&self, on_event: &mut impl FnMut(Event)) -> Result<()> {
+        let [created, updated] = IMAGE_TOPICS;
+        let filters = [EXIT_TOPIC, SUBSCRIBED_TOPIC, created, updated]
+            .map(|t| format!(r#"topic=="{t}",namespace=="{NAMESPACE}""#));
         let mut client = EventsClient::new(self.channel.clone());
         let mut publisher = client.clone();
         let mut subscribing = pin!(client.subscribe(request(SubscribeRequest { filters: filters.to_vec() })));
@@ -355,21 +366,24 @@ impl Client {
         let listed = SystemTime::now();
         for info in self.list().await? {
             match info.state {
-                State::Exited { code, at } => on_exit(Exit { id: info.id, code, at }),
+                State::Exited { code, at } => on_event(Event::Exit(Exit { id: info.id, code, at })),
                 State::NoTask if info.started_at.is_some() => {
-                    on_exit(Exit { id: info.id, code: UNKNOWN_EXIT_CODE, at: listed });
+                    on_event(Event::Exit(Exit { id: info.id, code: UNKNOWN_EXIT_CODE, at: listed }));
                 }
                 _ => {}
             }
         }
         while let Some(event) = events.message().await? {
+            if IMAGE_TOPICS.contains(&&*event.topic) {
+                on_event(Event::Image);
+            }
             if event.topic != EXIT_TOPIC {
                 continue;
             }
             let exit = TaskExit::decode(event.event.unwrap_or_default().value.as_slice())?;
             if exit.id == exit.container_id {
                 // Any other is an exec process.
-                on_exit(Exit { id: exit.id, code: exit.exit_status as i32, at: time(exit.exited_at)? });
+                on_event(Event::Exit(Exit { id: exit.id, code: exit.exit_status as i32, at: time(exit.exited_at)? }));
             }
         }
         bail!("the event stream ended")

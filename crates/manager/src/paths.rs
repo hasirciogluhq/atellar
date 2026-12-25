@@ -39,10 +39,9 @@ pub struct Link {
 }
 
 impl Facts {
-    /// Records what `node` sees of its peers. Returns whether paths may change
-    /// and the peers that are up.
-    pub fn report(&mut self, node: &str, health: v1::PeerHealth) -> (bool, Vec<String>) {
-        let (mut changed, mut up) = (false, Vec::new());
+    /// Records what `node` sees of its peers. Returns whether paths may change.
+    pub fn report(&mut self, node: &str, health: v1::PeerHealth) -> bool {
+        let mut changed = false;
         for p in health.peers {
             let link = self.links.entry((node.to_owned(), p.node.clone())).or_default();
             let new = Link {
@@ -60,11 +59,8 @@ impl Facts {
             // A new round-trip time alone waits for the next plan.
             changed |= Link { rtt: link.rtt, ..new.clone() } != *link;
             *link = new;
-            if p.up {
-                up.push(p.node);
-            }
         }
-        (changed, up)
+        changed
     }
 
     /// The public address of a node. Until it is probed, the one in its status
@@ -245,9 +241,8 @@ mod tests {
             ("mapping gone", peer(true, 20, "", &[]), true, &[]),
             ("down", peer(false, 0, "", &[]), true, &[]),
         ] {
-            let up = state.up;
             let got = facts.report("a", v1::PeerHealth { peers: vec![state], ..Default::default() });
-            assert_eq!(got, (changed, if up { vec!["b".to_owned()] } else { vec![] }), "{name}");
+            assert_eq!(got, changed, "{name}");
             assert_eq!(facts.nat_endpoints("b").unwrap(), endpoints, "{name}");
         }
         facts.forget("b");

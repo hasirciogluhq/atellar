@@ -9,7 +9,7 @@ use tokio::time::{Instant, sleep};
 const LEADER_HEADER: HeaderName = HeaderName::from_static("atellar-leader");
 
 const MIN_BACKOFF: Duration = Duration::from_secs(1);
-const MAX_BACKOFF: Duration = Duration::from_secs(30);
+const MAX_BACKOFF: Duration = Duration::from_secs(5);
 
 /// The error a Manager standby answers every call with. `leader` is empty
 /// while no replica leads.
@@ -32,7 +32,7 @@ pub fn leader(err: &ConnectError) -> Option<&str> {
 /// Keeps a stream to one of `addrs` open until dropped: `run` holds the
 /// stream to the given address and returns when it breaks. A standby's leader
 /// address is tried next at once; any other failure moves to the next address
-/// after a backoff that grows to 30s and resets once a stream lasted that
+/// after a backoff that grows to 5s and resets once a stream lasted that
 /// long.
 ///
 /// # Panics
@@ -127,7 +127,7 @@ mod tests {
             // Not a redirect: no leader yet.
             _ => Err(not_leader("").into()),
         });
-        let want = [0, 1, 3, 7, 15, 31, 61, 91];
+        let want = [0, 1, 3, 7, 12, 17, 22, 27];
         let want: Vec<_> = want.iter().enumerate().map(|(i, t)| (["a:1", "b:1"][i % 2], *t)).collect();
         assert_eq!(got.await, at(&want));
     }

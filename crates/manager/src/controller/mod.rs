@@ -14,12 +14,12 @@ use std::cmp::Reverse;
 
 use atellar_api::v1::{self, ContainerPhase};
 
-pub use cronjobs::cron_job;
 pub use adopt::adopt;
 pub use daemonsets::daemon_set;
+pub use cronjobs::cron_job;
 pub use deployments::deployment;
 pub use jobs::job;
-pub use nodes::{movable, node_state};
+pub use nodes::{DEFAULT_LEASE, Liveness, Member, movable};
 
 /// What a workload wants changed.
 #[derive(Debug, Default)]

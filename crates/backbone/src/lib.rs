@@ -20,6 +20,7 @@ mod probe;
 mod relay;
 mod routes;
 mod socket;
+mod standing;
 #[cfg(test)]
 mod tests;
 mod wireguard;
@@ -27,7 +28,8 @@ mod wireguard;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 use std::net::Ipv4Addr;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow, bail};
 use atellar_api::v1;
@@ -44,6 +46,11 @@ pub use probe::PROBE_PORT;
 use probe::Prober;
 use relay::Relays;
 use routes::Route;
+#[cfg(feature = "testing")]
+pub use standing::Standings;
+#[cfg(not(feature = "testing"))]
+use standing::Standings;
+pub use standing::{Answer, Standing};
 use wireguard::{Wireguard, changes};
 
 /// The UDP port of every node's WireGuard device.
@@ -63,6 +70,7 @@ pub struct Backbone {
     /// Index of the WireGuard device.
     device: u32,
     prober: Prober,
+    standings: Arc<Standings>,
     relays: tokio::sync::Mutex<Relays>,
     /// The peers in effect; held while they change.
     peers: tokio::sync::Mutex<Vec<Peer>>,
@@ -84,12 +92,14 @@ impl Backbone {
         let (connection, wireguard) = Wireguard::connect(WIREGUARD_DEVICE)?;
         connections.spawn(connection);
         let device = set_up(ip, key, &rtnl, &wireguard).await.context("set up backbone devices")?;
+        let standings = Arc::new(Standings::default());
         Ok(Self {
             ip,
             rtnl,
             wireguard,
             device,
-            prober: Prober::start().await.context("probing")?,
+            prober: Prober::start(standings.clone()).await.context("probing")?,
+            standings,
             relays: Default::default(),
             peers: Default::default(),
             nodes: Default::default(),
@@ -125,6 +135,7 @@ impl Backbone {
         errors.extend(self.set_wireguard(&wanted, &current).await.err());
         errors.extend(self.set_routes(&wanted).await);
         self.prober.set_targets(&wanted);
+        self.standings.set_peers(wanted.iter().map(|p| (p.ip, p.node.clone())).collect());
         *current = wanted;
         joined(errors)
     }
@@ -192,6 +203,27 @@ impl Backbone {
     /// their packets arrive on.
     pub fn nodes(&self) -> HashMap<Ipv4Addr, Node> {
         self.nodes.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Sets what the node answers its peers about its contact with the Manager.
+    pub fn set_standing(&self, standing: Standing) {
+        self.standings.set_own(standing);
+    }
+
+    /// Asks every peer about its contact with the Manager. A node that is not
+    /// `fenced` asks the peers to speak for it.
+    pub fn ask_peers(&self, fenced: bool) {
+        self.prober.ask(fenced);
+    }
+
+    /// The last answer of every peer.
+    pub fn answers(&self) -> HashMap<String, Answer> {
+        self.standings.answers()
+    }
+
+    /// The peers that asked since `since` to be spoken for.
+    pub fn askers(&self, since: Instant) -> Vec<String> {
+        self.standings.askers(since)
     }
 
     /// The state of every peer: up and round trip time from probes of its

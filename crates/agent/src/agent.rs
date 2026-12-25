@@ -5,7 +5,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use atellar_backbone::PrivateKey;
 use atellar_pki::{Issued, KeyPair};
-use atellar_runtime::Client;
+use atellar_runtime::{Client, Event};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::sleep;
@@ -53,24 +53,29 @@ pub async fn run(config: Config, shutdown: CancellationToken) -> Result<()> {
     let network = Arc::new(network);
     let (messages, queued) = mpsc::channel(MESSAGE_QUEUE);
     let manager = Arc::new(Manager::new(credentials, config.credentials, dirs.log.clone(), key_pair.clone(), queued));
-    let mut reconciler = Reconciler::new(
-        Arc::new(Node {
-            name: name.clone(),
-            dirs,
-            dns_domain: config.dns_domain,
-            runtime: client.clone(),
-            network: network.clone(),
-            state: manager.state.clone(),
-            messages: messages.clone(),
-            data: watch::Sender::default(),
-        }),
-        manager.clone(),
-    );
+    let node = Arc::new(Node {
+        name: name.clone(),
+        dirs,
+        dns_domain: config.dns_domain,
+        runtime: client.clone(),
+        network: network.clone(),
+        state: manager.state.clone(),
+        messages: messages.clone(),
+        data: watch::Sender::default(),
+        images: watch::Sender::default(),
+    });
+    let mut reconciler = Reconciler::new(node.clone(), manager.clone());
     reconciler.restore().await?;
 
     let mut tasks = JoinSet::<Result<()>>::new();
     let (runtime, containers) = (client.clone(), reconciler.containers.clone());
-    tasks.spawn(async move { runtime.watch_exits(|exit| containers.exit(exit)).await });
+    let on_event = move |event| match event {
+        Event::Exit(exit) => containers.exit(exit),
+        Event::Image => node.images.send_replace(()),
+    };
+    tasks.spawn(async move { runtime.watch(on_event).await });
+    let (keeper, node) = (manager.clone(), reconciler.node.clone());
+    tasks.spawn(async move { keeper.keep_lease(&node).await });
     let (state, node) = (manager.state.clone(), name.clone());
     tasks.spawn(async move { node::heartbeat(&state, &node, wireguard_key.public_key()).await });
     let origin = network.clone();

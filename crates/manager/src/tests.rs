@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use atellar_api::v1::{self, ContainerPhase, JoinTokenKind, SubjectType};
+use atellar_api::v1::{self, ContainerPhase, JoinTokenKind, NodeState, SubjectType};
 use atellar_api::{ResourceKind, resource, timestamp};
 use atellar_auth::{Bearer, Credential};
 use atellar_client::Client;
@@ -214,7 +214,14 @@ impl Replica {
             let _ = out.send(agent_message(changes));
             std::future::ready(())
         }));
-        Agent { state, peer, wanted: Mirror::default(), logs: Vec::new(), _reports: AbortOnDropHandle::new(task) }
+        Agent {
+            state,
+            peer,
+            wanted: Mirror::default(),
+            logs: Vec::new(),
+            pong: v1::Pong::default(),
+            _reports: AbortOnDropHandle::new(task),
+        }
     }
 
     /// A workload that sent its first message.
@@ -266,6 +273,8 @@ struct Agent {
     /// Its desired state.
     wanted: Mirror,
     logs: Vec<v1::LogRequest>,
+    /// The last answer to a ping.
+    pong: v1::Pong,
     _reports: AbortOnDropHandle<()>,
 }
 
@@ -279,6 +288,7 @@ impl Agent {
             match self.peer.next(what).await.expect("the stream ended").unwrap().msg {
                 Some(agent_update::Msg::Changes(changes)) => drop(self.wanted.apply(*changes)),
                 Some(agent_update::Msg::Log(request)) => self.logs.push(*request),
+                Some(agent_update::Msg::Pong(pong)) => self.pong = *pong,
                 None => {}
             }
         }
@@ -297,6 +307,21 @@ impl Agent {
     async fn container(&mut self) -> v1::Container {
         let placed = |a: &Self| a.containers().into_iter().find(|c| !c.status.ipv4.is_empty()).cloned();
         self.until("a container", placed).await
+    }
+
+    /// Pings until it has a lease, speaking for `peers`. Returns the seconds of
+    /// the lease.
+    async fn lease(&mut self, peers: &[&str]) -> i32 {
+        loop {
+            let id = self.pong.id + 1;
+            let peers = peers.iter().map(|p| p.to_string()).collect();
+            let ping = v1::Ping { id, answered: self.pong.id, peers, ..Default::default() };
+            self.peer.out.send(agent_message(ping)).unwrap();
+            let lease = self.until("a pong", |a| (a.pong.id == id).then_some(a.pong.lease_seconds)).await;
+            if lease > 0 {
+                return lease;
+            }
+        }
     }
 
     fn report(&self, c: &v1::Container, phase: ContainerPhase) -> v1::Container {
@@ -562,6 +587,50 @@ async fn ingress(fixture: &Fixture, replica: &Replica) {
     workload.until("the certificate", |w| w.has(stored)).await;
     let site = fixture.admin.ingresses.get_ingress(get("web", "site")).await.unwrap().into_owned();
     assert!(site.status.certificate_ready, "{site:?}");
+}
+
+/// A node that goes silent loses its traffic within seconds, keeps it while a
+/// peer speaks for it, and is back with its next ping. Its lease follows the
+/// setting of the cluster.
+#[tokio::test]
+async fn silent_nodes() {
+    let fixture = Fixture::start().await;
+    let replica = fixture.replica(Arc::new(Memory::default())).await;
+    let mut agents = Vec::new();
+    for name in ["n1", "n2"] {
+        let joined = fixture.join_node(&replica, name).await;
+        agents.push(replica.agent(name, &joined.api_key, &[]));
+    }
+    let mut n2 = agents.pop().unwrap();
+    let mut n1 = agents.pop().unwrap();
+    assert_eq!((n1.lease(&[]).await, n2.lease(&[]).await), (60, 60));
+    let mut cluster = fixture.admin.clusters.get_cluster(get("", "eu")).await.unwrap().into_owned();
+    cluster.node_lost_seconds = 90;
+    fixture.admin.clusters.update_cluster(cluster).await.unwrap();
+    eventually("the longer lease", async || (n1.lease(&[]).await == 90 && n2.lease(&[]).await == 90).then_some(()))
+        .await;
+
+    let status = || replica.manager.cluster.get::<v1::Node>("", "n1").unwrap().status.clone();
+    let start = std::time::Instant::now();
+    let mut n1_state = async |n1: Option<&mut Agent>, peers: &[&str], state: NodeState, unreachable: bool| {
+        let mut n1 = n1;
+        eventually("the state of the node", async || {
+            if let Some(n1) = &mut n1 {
+                n1.lease(&[]).await;
+            }
+            n2.lease(peers).await;
+            let now = status();
+            (now.state == state && now.unreachable == unreachable && start.elapsed() > Duration::from_secs(17))
+                .then_some(())
+        })
+        .await;
+    };
+    n1_state(Some(&mut n1), &[], NodeState::Ready, false).await;
+    let silent = std::time::Instant::now();
+    n1_state(None, &["n1"], NodeState::NotReady, false).await;
+    n1_state(None, &[], NodeState::NotReady, true).await;
+    assert!(silent.elapsed() < Duration::from_secs(12), "{:?}", silent.elapsed());
+    n1_state(Some(&mut n1), &[], NodeState::Ready, false).await;
 }
 
 /// A Manager restarted without its database learns its nodes from the Hub and

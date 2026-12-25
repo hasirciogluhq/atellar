@@ -248,4 +248,8 @@ message ClusterConfig {
   string cluster = 1;
   // Node only: this node's backbone IP.
   string backbone_ip = 2;
+  // Manager only: see Cluster.
+  int32 node_lost_seconds = 3;
+  // Node only: every node of the cluster.
+  repeated string nodes = 4;
 }

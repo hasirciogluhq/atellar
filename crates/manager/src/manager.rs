@@ -14,11 +14,12 @@ use connectrpc::{ConnectError, ConnectRpcService};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex as AsyncMutex, Notify, SetOnce, mpsc};
 use tokio::task::JoinSet;
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep, timeout, timeout_at};
 use tokio_util::sync::CancellationToken;
 
 use crate::agents::Agent;
 use crate::cluster::Cluster;
+use crate::controller::Liveness;
 use crate::credentials::Credentials;
 use crate::feeds::Access;
 use crate::paths::Facts;
@@ -27,11 +28,16 @@ use crate::service::Service;
 use crate::workloads::Workload;
 use crate::{hub, probe};
 
-const LEASE: &str = "manager";
 /// The only call without a credential: it brings a join token.
 const JOIN: &str = "/atellar.v1.ManagerService/RegisterNode";
+const LEASE: &str = "manager";
 const LEASE_TTL: Duration = Duration::from_secs(15);
-const RENEW_LEASE_EVERY: Duration = Duration::from_secs(5);
+const RENEW_LEASE_EVERY: Duration = Duration::from_secs(3);
+/// A leader that cannot renew the lease for this long stops before another
+/// replica takes over: two would let two copies of a container run.
+const STEP_DOWN_AFTER: Duration = Duration::from_secs(12);
+/// How often the leader looks which nodes are silent.
+const CHECK_NODES_EVERY: Duration = Duration::from_millis(500);
 
 /// How many events, flows and log lines may wait for the Hub.
 const HUB_QUEUE: usize = 256;
@@ -117,9 +123,12 @@ pub struct Live {
     pub restored: HashMap<String, HashMap<String, v1::Container>>,
     pub agents: HashMap<String, Weak<Agent>>,
     pub workloads: Vec<Weak<Workload>>,
-    /// When nodes were last heard from, and last seen by a peer.
-    pub heartbeat: HashMap<String, Instant>,
-    pub peer_seen: HashMap<String, Instant>,
+    /// Set while this replica leads.
+    pub liveness: Option<Liveness>,
+    /// The lease of the nodes as the Hub has it.
+    pub lease: Option<Duration>,
+    /// Nodes with a longer lease in the store than the one they last got.
+    pub shortened: HashMap<String, Duration>,
     pub facts: Facts,
 }
 
@@ -222,6 +231,8 @@ impl Manager {
         let manager = self.clone();
         tasks.spawn(async move { manager.keep_lease().await });
         let manager = self.clone();
+        tasks.spawn(async move { manager.watch_nodes().await });
+        let manager = self.clone();
         tasks.spawn(async move { hub::follow(&manager).await });
         let manager = self.clone();
         tasks.spawn(async move { probe::run(&manager).await });
@@ -235,7 +246,9 @@ impl Manager {
             let holder = self.store.acquire_lease(LEASE, &self.access.manager, LEASE_TTL).await?;
             if holder == self.access.manager {
                 self.cluster.load().await?;
-                self.live().leader = holder;
+                let mut live = self.live();
+                live.liveness = Some(Liveness::new(Instant::now()));
+                live.leader = holder;
                 return Ok(());
             }
             self.live().leader = holder;
@@ -244,12 +257,27 @@ impl Manager {
     }
 
     pub async fn keep_lease(&self) -> Result<Infallible> {
+        let mut renewed = Instant::now();
         loop {
             sleep(RENEW_LEASE_EVERY).await;
-            match self.store.acquire_lease(LEASE, &self.access.manager, LEASE_TTL).await {
+            let start = Instant::now();
+            let renew = self.store.acquire_lease(LEASE, &self.access.manager, LEASE_TTL);
+            match timeout_at(renewed + STEP_DOWN_AFTER, renew).await.context("the leader lease ran out")? {
                 Ok(holder) if holder != self.access.manager => bail!("lost the leader lease"),
-                Ok(_) => {}
+                Ok(_) => renewed = start,
                 Err(e) => tracing::warn!("renew the leader lease: {e:#}"),
+            }
+        }
+    }
+
+    /// Wakes the reconcile loop as soon as a node goes silent or comes back.
+    async fn watch_nodes(&self) -> Result<Infallible> {
+        let mut tick = interval(CHECK_NODES_EVERY);
+        tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            if !self.check_nodes().is_empty() {
+                self.wake.notify_one();
             }
         }
     }

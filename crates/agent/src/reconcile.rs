@@ -6,17 +6,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Result;
-use atellar_runtime::Exit;
+use atellar_runtime::{Exit, State};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
 use tokio_util::sync::CancellationToken;
 
 use crate::container::{Container, Handle, KEY_LABEL, Node};
 use crate::desired::{self, Assignment, Desired};
-use crate::fence::Fence;
 use crate::manager::Manager;
 
-/// Paces peer health reports and fencing, and tries again what failed.
+/// Paces peer health reports and tries again what failed.
 /// Everything else is acted on as it happens.
 const TICK: Duration = Duration::from_secs(5);
 /// How often the network is applied without a change, for changes of the host's
@@ -52,12 +51,12 @@ impl Containers {
 }
 
 pub struct Reconciler {
-    node: Arc<Node>,
+    pub node: Arc<Node>,
     manager: Arc<Manager>,
     pub containers: Containers,
     tasks: JoinSet<()>,
-    fence: Fence,
-    /// `None` before the first sync: what runs is kept as it is.
+    /// The containers of the last agent, which go on until the first sync.
+    restored: HashMap<String, Arc<Assignment>>,
     desired: Option<Desired>,
     /// What runs on the node without a saved spec; the first sync decides.
     unknown: Vec<atellar_runtime::Info>,
@@ -72,7 +71,7 @@ impl Reconciler {
             manager,
             containers: Containers::default(),
             tasks: JoinSet::new(),
-            fence: Fence::new(Instant::now()),
+            restored: HashMap::new(),
             desired: None,
             unknown: Vec::new(),
             applied: None,
@@ -83,12 +82,16 @@ impl Reconciler {
     /// containers with a saved spec go on under a task, the others are removed
     /// once the Manager's state arrives.
     pub async fn restore(&mut self) -> Result<()> {
-        for info in self.node.runtime.list().await? {
-            if !info.labels.contains_key(KEY_LABEL) {
-                continue;
-            }
+        let mut found = self.node.runtime.list().await?;
+        found.retain(|info| info.labels.contains_key(KEY_LABEL));
+        self.manager.restore_lease(&self.node.dirs, found.iter().any(|i| matches!(i.state, State::Running(_))))?;
+        for info in found {
             match Assignment::load(&self.node.dirs.state, &info.id) {
-                Ok(assignment) => self.spawn(info.id.clone(), Some(assignment.into()), Some(info)),
+                Ok(assignment) => {
+                    let assignment = Arc::new(assignment);
+                    self.restored.insert(info.id.clone(), assignment.clone());
+                    self.spawn(info.id.clone(), Some(assignment), Some(info));
+                }
                 Err(e) => {
                     tracing::warn!(container = info.id, "no saved spec: {e:#}");
                     self.unknown.push(info);
@@ -134,7 +137,6 @@ impl Reconciler {
 
     async fn reconcile(&mut self) {
         let health = self.node.network.health().await;
-        self.fence.observe(Instant::now(), self.manager.up(), &health);
         self.manager.health.send_replace(health);
         if let Some(items) = self.manager.take_desired() {
             let mut desired = Desired::new(&items);
@@ -146,15 +148,15 @@ impl Reconciler {
                 }
                 changed
             });
+            self.manager.set_nodes(std::mem::take(&mut desired.nodes), &self.node.dirs);
             self.desired = Some(desired);
         }
-        let Some(desired) = &self.desired else { return };
-
-        let fenced = self.fence.fenced(Instant::now());
-        let mut wanted = desired.containers.clone();
+        let fenced = self.manager.fenced();
+        let mut wanted = self.desired.as_ref().map_or(&self.restored, |d| &d.containers).clone();
         wanted.retain(|_, a| !(fenced && a.movable()));
-        let mut network = desired.network.clone();
         self.assign(wanted);
+        let Some(mut network) = self.desired.as_ref().map(|d| d.network.clone()) else { return };
+        self.assign_unknown();
         for (id, running) in &*self.containers.0.lock().unwrap() {
             // Containers being removed keep their network until they are gone.
             network.include(id, running.last.as_deref());
@@ -172,8 +174,7 @@ impl Reconciler {
         };
     }
 
-    /// Tells every container what it is wanted as, starts the missing ones and
-    /// removes the unknown ones.
+    /// Tells every container what it is wanted as and starts the missing ones.
     fn assign(&mut self, mut wanted: HashMap<String, Arc<Assignment>>) {
         for (id, running) in &mut *self.containers.0.lock().unwrap() {
             let assignment = wanted.remove(id);
@@ -188,14 +189,19 @@ impl Reconciler {
                 changed
             });
         }
-        for info in std::mem::take(&mut self.unknown) {
-            // A wanted one is created again: how it runs is not known.
-            if !wanted.contains_key(&info.id) {
-                self.spawn(info.id.clone(), None, Some(info));
-            }
-        }
         for (id, assignment) in wanted {
             self.spawn(id, Some(assignment), None);
+        }
+    }
+
+    /// Removes what runs without a saved spec and is not wanted. A wanted one was
+    /// created again: how it ran is not known.
+    fn assign_unknown(&mut self) {
+        for info in std::mem::take(&mut self.unknown) {
+            let known = self.containers.0.lock().unwrap().contains_key(&info.id);
+            if !known {
+                self.spawn(info.id.clone(), None, Some(info));
+            }
         }
     }
 }

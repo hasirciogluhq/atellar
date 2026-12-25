@@ -103,7 +103,9 @@ impl Objects {
                         if old.is_some_and(|old| old.meta.resource_version >= version) {
                             return false;
                         }
-                        let changed = old.is_none_or(|old| old.meta.labels != cluster.meta.labels);
+                        let changed = old.is_none_or(|old| {
+                            old.meta.labels != cluster.meta.labels || old.node_lost_seconds != cluster.node_lost_seconds
+                        });
                         self.clusters.insert(cluster.meta.name.clone(), cluster);
                         return changed;
                     }
@@ -199,12 +201,13 @@ impl Objects {
 
     /// The feeds of the given clusters; `None` for a cluster that is gone.
     fn feeds<'a>(&self, clusters: impl IntoIterator<Item = &'a str>) -> Vec<Option<Items>> {
-        let mut feeds: Vec<_> = clusters
+        let mut feeds: Vec<Option<(&Arc<v1::Cluster>, Items)>> = clusters
             .into_iter()
             .map(|name| {
-                let config = v1::ClusterConfig { cluster: name.to_owned(), ..Default::default() };
-                let items: Items = [(key("cluster_config", name), Arc::new(resource(config)))].into();
-                self.clusters.get(name).map(|cluster| (cluster, items))
+                let cluster = self.clusters.get(name)?;
+                let node_lost_seconds = cluster.node_lost_seconds;
+                let config = v1::ClusterConfig { cluster: name.to_owned(), node_lost_seconds, ..Default::default() };
+                Some((cluster, [(key("cluster_config", name), Arc::new(resource(config)))].into()))
             })
             .collect();
         let mut add = |key: &str, resource: &Arc<v1::Resource>, audience: Audience<'_>| {

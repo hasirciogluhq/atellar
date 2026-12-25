@@ -6,8 +6,20 @@ use connectrpc::ConnectError;
 use crate::api::{Api, api};
 use crate::{Hub, claim};
 
+/// A node stops its containers 20 s before they are replaced and needs up to
+/// 15 s to find out that its Manager is down and not only cut off.
+const MIN_NODE_LOST_SECONDS: i32 = 40;
+
+fn validate(cluster: &v1::Cluster) -> Result<(), ConnectError> {
+    if cluster.node_lost_seconds == 0 || cluster.node_lost_seconds >= MIN_NODE_LOST_SECONDS {
+        return Ok(());
+    }
+    Err(ConnectError::invalid_argument(format!("node_lost_seconds must be at least {MIN_NODE_LOST_SECONDS}")))
+}
+
 impl Api for v1::Cluster {
     async fn prepare(&mut self, hub: &Hub) -> Result<(), ConnectError> {
+        validate(self)?;
         self.status = MessageField::none();
         hub.cluster_key(&self.meta.name).await?;
         Ok(())
@@ -15,7 +27,7 @@ impl Api for v1::Cluster {
 
     async fn update(&mut self, old: &Self, _: &Hub) -> Result<(), ConnectError> {
         self.status.clone_from(&old.status);
-        Ok(())
+        validate(self)
     }
 
     async fn remove(&self, hub: &Hub) -> Result<(), ConnectError> {

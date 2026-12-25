@@ -36,7 +36,12 @@ impl Node {
         assert!(client.pull(IMAGE).await.unwrap().starts_with("sha256:"));
         let (tx, exits) = mpsc::unbounded_channel();
         let watched = client.clone();
-        let watcher = tokio::spawn(async move { watched.watch_exits(|e| drop(tx.send(e))).await });
+        let on_event = move |event| {
+            if let Event::Exit(exit) = event {
+                drop(tx.send(exit));
+            }
+        };
+        let watcher = tokio::spawn(async move { watched.watch(on_event).await });
         Node { client, dir: tempdir().unwrap(), exits, watcher }
     }
 

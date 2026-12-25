@@ -1,15 +1,17 @@
 //! The agent with a runtime and a network in memory.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::slice::from_ref;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use atellar_api::{ResourceKind, resource, v1};
+use atellar_backbone::{Answer, Standing};
 use atellar_origin::Route;
 use atellar_pki::testing::Pki;
 use atellar_pki::{Identity, Kind};
@@ -73,7 +75,9 @@ pub struct FakeRuntime {
     specs: Mutex<BTreeMap<String, Spec>>,
     /// The calls that change something, as "<call> <id>".
     calls: Mutex<Vec<String>>,
-    /// Images that cannot be pulled now.
+    /// Images whose pull does not end now.
+    slow: Mutex<HashSet<String>>,
+    /// Images whose pull fails now.
     missing: Mutex<HashSet<String>>,
     exits: Mutex<Containers>,
 }
@@ -85,6 +89,7 @@ impl Default for FakeRuntime {
             containers: Mutex::default(),
             specs: Mutex::default(),
             calls: Mutex::default(),
+            slow: Mutex::default(),
             missing: Mutex::default(),
             exits: Mutex::default(),
         }
@@ -133,8 +138,11 @@ impl FakeRuntime {
 #[async_trait]
 impl Runtime for FakeRuntime {
     async fn pull(&self, image: &str) -> Result<String> {
-        while self.missing.lock().unwrap().contains(image) {
+        while self.slow.lock().unwrap().contains(image) {
             sleep(Duration::from_secs(1)).await;
+        }
+        if self.missing.lock().unwrap().contains(image) {
+            bail!("not found");
         }
         Ok("sha256:1".into())
     }
@@ -206,7 +214,6 @@ impl Runtime for FakeRuntime {
 struct FakeNetwork {
     attached: Mutex<HashSet<String>>,
     applied: Mutex<Vec<desired::Network>>,
-    peers: Mutex<Vec<v1::PeerState>>,
     /// How many calls of `detach` fail.
     failures: Mutex<u32>,
 }
@@ -246,7 +253,11 @@ impl Network for FakeNetwork {
     }
 
     async fn health(&self) -> Vec<v1::PeerState> {
-        self.peers.lock().unwrap().clone()
+        Vec::new()
+    }
+
+    fn consult(&self, _: Standing, _: Option<bool>) -> (HashMap<String, Answer>, Vec<String>) {
+        Default::default()
     }
 }
 
@@ -255,10 +266,14 @@ struct Agent {
     dir: Arc<TempDir>,
     runtime: Arc<FakeRuntime>,
     network: Arc<FakeNetwork>,
+    node: Arc<Node>,
     manager: Arc<Manager>,
     messages: mpsc::Receiver<v1::AgentMessage>,
     shutdown: CancellationToken,
     task: AbortOnDropHandle<()>,
+    /// The Manager does not renew the lease.
+    cut_off: Arc<AtomicBool>,
+    _lease: [AbortOnDropHandle<()>; 2],
 }
 
 impl Agent {
@@ -268,6 +283,10 @@ impl Agent {
 
     /// Starts an agent next to what an earlier one left.
     async fn restart(dir: Arc<TempDir>, runtime: Arc<FakeRuntime>) -> Self {
+        Self::launch(dir, runtime, false).await
+    }
+
+    async fn launch(dir: Arc<TempDir>, runtime: Arc<FakeRuntime>, cut_off: bool) -> Self {
         let credentials = Credentials { managers: vec!["m:1".into()], node: "n1".into(), ..Default::default() };
         let key_pair = Pki::default().key_pair(&Identity::new(Kind::Node, "eu", "n1"));
         let (_, queued) = mpsc::channel(1);
@@ -284,13 +303,28 @@ impl Agent {
             state: manager.state.clone(),
             messages: tx,
             data: watch::Sender::default(),
+            images: watch::Sender::default(),
         };
-        let mut reconciler = Reconciler::new(Arc::new(node), manager.clone());
+        let node = Arc::new(node);
+        let mut reconciler = Reconciler::new(node.clone(), manager.clone());
         *runtime.exits.lock().unwrap() = reconciler.containers.clone();
         reconciler.restore().await.unwrap();
         let shutdown = CancellationToken::new();
+        let cut_off = Arc::new(AtomicBool::new(cut_off));
+        let (granting, keeping, cut) = (manager.clone(), manager.clone(), cut_off.clone());
+        let grant = async move {
+            loop {
+                if !cut.load(Ordering::Relaxed) {
+                    granting.granted(tokio::time::Instant::now(), &[], Duration::from_secs(60));
+                }
+                sleep(Duration::from_secs(1)).await;
+            }
+        };
+        let kept = node.clone();
+        let keep = async move { keeping.keep_lease(&kept).await };
+        let lease = [AbortOnDropHandle::new(tokio::spawn(grant)), AbortOnDropHandle::new(tokio::spawn(keep))];
         let task = AbortOnDropHandle::new(tokio::spawn(reconciler.run(shutdown.clone())));
-        Self { dir, runtime, network, manager, messages, shutdown, task }
+        Self { dir, runtime, network, node, manager, messages, shutdown, task, cut_off, _lease: lease }
     }
 
     /// Hands the agent a complete desired state, as a Manager's snapshot does.
@@ -379,14 +413,17 @@ async fn lifecycle() {
         "127.0.0.1 localhost\n::1 localhost\n10.128.0.5 api\n"
     );
 
-    // A crash restarts it after the backoff.
+    // The first crash restarts it at once, the second after a delay.
+    agent.runtime.exit("web_api", 1);
+    until("the restart", || agent.status("api").filter(|s| s.restarts == 1 && s.ready)).await;
+    assert_eq!(seconds(start), 0);
     agent.runtime.exit("web_api", 1);
     let status = agent.phase("api", Phase::Backoff).await;
     assert_eq!((status.message.as_str(), status.ready), ("exited with code 1, restarting in 1s", false));
     let status = agent.phase("api", Phase::Running).await;
-    assert_eq!((status.restarts, status.exit_code, status.ready), (1, 1, true));
+    assert_eq!((status.restarts, status.exit_code, status.ready), (2, 1, true));
     assert_eq!(seconds(start), 1);
-    assert_eq!(agent.runtime.take_calls(), ["create web_api", "restart web_api"]);
+    assert_eq!(agent.runtime.take_calls(), ["create web_api", "restart web_api", "restart web_api"]);
 
     // Labels do not replace the container but are reported and saved.
     let mut labeled = container("api");
@@ -395,7 +432,7 @@ async fn lifecycle() {
     until("labels", || {
         let reported = agent.manager.state.get("containers/web/api")?;
         let Some(ResourceKind::Container(c)) = &reported.kind else { return None };
-        (c.meta.labels.len() == 1 && c.status.restarts == 1).then_some(())
+        (c.meta.labels.len() == 1 && c.status.restarts == 2).then_some(())
     })
     .await;
     assert_eq!(agent.runtime.take_calls(), [""; 0]);
@@ -430,14 +467,15 @@ async fn restart_policies() {
         (Policy::No, 0, Phase::Succeeded, false),
         (Policy::No, 3, Phase::Failed, false),
         (Policy::OnFailure, 0, Phase::Succeeded, false),
-        (Policy::OnFailure, 1, Phase::Backoff, true),
-        (Policy::Always, 0, Phase::Backoff, true),
+        (Policy::OnFailure, 1, Phase::Running, true),
+        (Policy::Always, 0, Phase::Running, true),
     ] {
         let agent = Agent::start().await;
         agent.desire(&[with("job", |spec| spec.restart_policy = policy.into())]);
         agent.phase("job", Phase::Running).await;
         agent.runtime.exit("web_job", code);
-        let status = agent.phase("job", want).await;
+        let ended = || agent.status("job").filter(|s| s.phase == want && s.finish_time.is_set());
+        let status = until("the exit", ended).await;
         assert_eq!((status.exit_code, status.finish_time.is_set()), (code, true), "{policy:?} {code}");
         sleep(Duration::from_secs(60)).await;
         assert_eq!(!agent.runtime.running().is_empty(), restarted, "{policy:?} {code}");
@@ -489,8 +527,7 @@ async fn takes_over() {
     assert_eq!(calls, ["delete web_gone", "delete web_old"]);
     // It is supervised as before.
     agent.runtime.exit("web_api", 1);
-    agent.phase("api", Phase::Backoff).await;
-    agent.phase("api", Phase::Running).await;
+    until("the restart", || agent.status("api").filter(|s| s.restarts == 1 && s.ready)).await;
 }
 
 /// A container that was not ready is found out by its first probe.
@@ -509,23 +546,36 @@ async fn takes_over_unready_containers() {
     assert_eq!(seconds(start), 0);
 }
 
-/// Cut off from the Manager and most peers, the node stops what the Manager
-/// starts elsewhere, not what stays, and starts it again afterwards.
+/// Cut off from the Manager and its peers, the node stops what the Manager
+/// starts elsewhere, not what stays, and starts it again afterwards. An agent
+/// that restarts goes on counting.
 #[tokio::test(start_paused = true)]
 async fn fences() {
-    let agent = Agent::start().await;
     let db = v1::Container { failure_policy: v1::FailurePolicy::Stay.into(), ..container("db") };
     let wanted = [container("api"), db];
-    agent.desire(&wanted);
-    agent.phase("api", Phase::Running).await;
-    agent.phase("db", Phase::Running).await;
-    let start = tokio::time::Instant::now();
-    *agent.network.peers.lock().unwrap() = vec![v1::PeerState::default(); 2];
-    agent.manager.disconnected();
-    until("fencing", || (agent.runtime.running() == ["web_db"]).then_some(())).await;
-    assert!((240..=250).contains(&seconds(start)), "{}", seconds(start));
-    agent.desire(&wanted);
-    agent.phase("api", Phase::Running).await;
+    for restarts in [false, true] {
+        let mut agent = Agent::start().await;
+        agent.desire(&wanted);
+        agent.phase("api", Phase::Running).await;
+        agent.phase("db", Phase::Running).await;
+        let start = tokio::time::Instant::now();
+        agent.cut_off.store(true, Ordering::Relaxed);
+        sleep(Duration::from_secs(30)).await;
+        if restarts {
+            let (dir, runtime) = agent.stop().await;
+            agent = Agent::launch(dir, runtime, true).await;
+        }
+        until("fencing", || (agent.runtime.running() == ["web_db"]).then_some(())).await;
+        assert!((39..=41).contains(&seconds(start)), "{}", seconds(start));
+        agent.cut_off.store(false, Ordering::Relaxed);
+        if restarts {
+            // Only the Manager knows whether it runs elsewhere now.
+            sleep(Duration::from_secs(60)).await;
+            assert_eq!(agent.runtime.running(), ["web_db"]);
+            agent.desire(&wanted);
+        }
+        agent.phase("api", Phase::Running).await;
+    }
 }
 
 /// A slow pull delays nothing else and stops at once when it is not wanted.
@@ -533,7 +583,7 @@ async fn fences() {
 async fn slow_pulls() {
     let agent = Agent::start().await;
     let slow = with("slow", |spec| spec.image = "slow".into());
-    agent.runtime.missing.lock().unwrap().insert("slow".into());
+    agent.runtime.slow.lock().unwrap().insert("slow".into());
     agent.desire(from_ref(&slow));
     until("pulling", || agent.status("slow").filter(|s| s.message == "pulling slow")).await;
     let start = tokio::time::Instant::now();
@@ -542,6 +592,20 @@ async fn slow_pulls() {
     until("network", || (agent.network.last().veths.len() == 2).then_some(())).await;
     agent.desire(&[container("api")]);
     until("removal", || agent.status("slow").is_none().then_some(())).await;
+    assert_eq!(seconds(start), 0);
+}
+
+/// A container starts as soon as its image is there.
+#[tokio::test(start_paused = true)]
+async fn missing_images() {
+    let agent = Agent::start().await;
+    agent.runtime.missing.lock().unwrap().insert("nginx".into());
+    agent.desire(&[container("api")]);
+    until("the error", || agent.status("api").filter(|s| s.message == "pull nginx: not found")).await;
+    let start = tokio::time::Instant::now();
+    agent.runtime.missing.lock().unwrap().clear();
+    agent.node.images.send_replace(());
+    agent.phase("api", Phase::Running).await;
     assert_eq!(seconds(start), 0);
 }
 
@@ -581,14 +645,13 @@ async fn unhealthy_containers_restart() {
     agent.desire(&[with("api", |spec| spec.liveness_probe = live.into())]);
     agent.phase("api", Phase::Running).await;
     *agent.runtime.exec.lock().unwrap() = Box::new(|_| Ok(1));
-    let status = agent.phase("api", Phase::Backoff).await;
+    let status = until("the restart", || agent.status("api").filter(|s| s.restarts > 0)).await;
     assert_eq!(status.exit_code, 137);
     let Some(agent_message::Msg::Event(event)) = agent.messages.recv().await.unwrap().msg else { panic!() };
     assert_eq!(
         (event.reason.as_str(), event.object.as_str(), event.message.as_str(), event.node.as_str()),
         ("Unhealthy", "container/api", "liveness probe failed", "n1")
     );
-    assert_eq!(agent.phase("api", Phase::Running).await.restarts, 1);
 }
 
 #[tokio::test(start_paused = true)]

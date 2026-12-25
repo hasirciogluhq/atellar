@@ -11,9 +11,10 @@ option go_package = "github.com/hasirciogluhq/atellar/api/atellar/v1;atellarv1";
 enum NodeState {
   NODE_STATE_UNSPECIFIED = 0;
   NODE_STATE_READY = 1;
-  // No heartbeat for 30s; nothing moves yet.
+  // Silent for 3s: it gets no new containers and, unless its peers reach it, no
+  // traffic.
   NODE_STATE_NOT_READY = 2;
-  // Unreachable by the Manager and its peers for nodeLostAfter.
+  // Unreachable by the Manager and its peers for Cluster.node_lost_seconds.
   NODE_STATE_LOST = 3;
 }
 
@@ -51,6 +52,11 @@ message NodeStatus {
   // WireGuard endpoints (ip:port) the node's direct peers see it at: its NAT
   // mappings, for hole punching from any cluster. Set by its Manager.
   repeated string nat_endpoints = 15;
+  // The longest lease the node may hold (see Pong). Set by its Manager.
+  int32 lease_seconds = 16;
+  // Not ready, and its peers do not reach it either: its containers get no
+  // traffic.
+  bool unreachable = 17;
 }
 
 message NodeResources {

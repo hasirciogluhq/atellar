@@ -11,6 +11,10 @@ option go_package = "github.com/hasirciogluhq/atellar/api/atellar/v1;atellarv1";
 message Cluster {
   Meta meta = 1;
   ClusterStatus status = 2;
+  // The containers of a node that neither the Manager nor a peer reaches for
+  // this long are replaced elsewhere; the node stops them itself earlier.
+  // 0 = 60, at least 40.
+  int32 node_lost_seconds = 3;
 }
 
 message ClusterStatus {

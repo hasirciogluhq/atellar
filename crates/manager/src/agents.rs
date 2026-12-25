@@ -1,6 +1,6 @@
 //! The streams of the agents, one per node.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -16,6 +16,7 @@ use tokio::time::Instant;
 use v1::__buffa::oneof::{agent_message, agent_update};
 
 use crate::connection::Connection;
+use crate::controller::{DEFAULT_LEASE, Member};
 use crate::feeds;
 use crate::hub::message;
 use crate::manager::Manager;
@@ -24,6 +25,9 @@ use crate::view::named;
 /// A heartbeat alone is written to the store this often; node states use the
 /// one in memory.
 const WRITE_HEARTBEAT_EVERY: Duration = Duration::from_secs(60);
+
+/// How many answers are remembered until they arrived.
+const MAX_PONGS: usize = 16;
 
 /// The open stream of one node's agent.
 pub struct Agent {
@@ -34,9 +38,18 @@ pub struct Agent {
     /// Set after its first full report. It gets no desired state before, so a
     /// Manager that lost its state can adopt containers and not remove them.
     pub reported: AtomicBool,
+    pongs: Mutex<Pongs>,
     /// The IDs of the log requests it serves.
     logs: Mutex<HashSet<String>>,
     to_hub: mpsc::Sender<v1::ManagerMessage>,
+}
+
+/// The answers to the pings of one stream.
+#[derive(Default)]
+struct Pongs {
+    pinged: bool,
+    /// The ping, the time and the lease of those not known to have arrived.
+    sent: VecDeque<(u64, Instant, Duration)>,
 }
 
 impl AsRef<Connection<v1::AgentUpdate>> for Agent {
@@ -99,6 +112,7 @@ impl Manager {
             observed,
             connection,
             reported: AtomicBool::new(false),
+            pongs: Mutex::default(),
             logs: Mutex::default(),
             to_hub: self.to_hub.clone(),
         });
@@ -137,14 +151,12 @@ impl Manager {
                 }
             }
             Some(Msg::PeerHealth(health)) => {
-                let mut live = self.live();
-                let (changed, up) = live.facts.report(&agent.node, *health);
-                live.peer_seen.extend(up.into_iter().map(|peer| (peer, Instant::now())));
-                drop(live);
+                let changed = self.live().facts.report(&agent.node, *health);
                 if changed {
                     self.changed();
                 }
             }
+            Some(Msg::Ping(ping)) => self.answer_ping(agent, &ping),
             Some(Msg::Event(mut event)) => {
                 self.name.clone_into(&mut event.cluster);
                 self.send_to_hub(message(*event));
@@ -160,23 +172,91 @@ impl Manager {
         }
     }
 
+    /// Answers a ping with the lease of the node, if it may have one.
+    fn answer_ping(&self, agent: &Agent, ping: &v1::Ping) {
+        let now = Instant::now();
+        let stored = self.cluster.get::<v1::Node>("", &agent.node).map_or(0, |n| n.status.lease_seconds);
+        let stored = Duration::from_secs(stored.max(0) as u64);
+        let mut pongs = agent.pongs.lock().unwrap();
+        pongs.pinged = true;
+        let mut arrived = None;
+        while let Some((id, sent, lease)) = pongs.sent.pop_front_if(|(id, ..)| *id <= ping.answered) {
+            arrived = (id == ping.answered).then_some((sent, lease));
+        }
+        let mut live = self.live();
+        let wanted = live.lease.unwrap_or(stored);
+        let Some(liveness) = &mut live.liveness else { return };
+        let may = liveness.ping(&agent.node, arrived.map(|(sent, _)| sent), &ping.peers, now);
+        // A longer lease is stored first, for the next Manager.
+        let lease = if may { wanted.min(stored) } else { Duration::ZERO };
+        if stored > wanted && arrived.is_some_and(|(_, l)| l == wanted) && pongs.sent.iter().all(|p| p.2 <= wanted) {
+            live.shortened.insert(agent.node.clone(), wanted);
+        }
+        drop(live);
+        pongs.sent.push_back((ping.id, now, lease));
+        if pongs.sent.len() > MAX_PONGS {
+            pongs.sent.pop_front();
+        }
+        let pong = v1::Pong { id: ping.id, lease_seconds: lease.as_secs() as i32, ..Default::default() };
+        // The agent asks again.
+        let _ = agent.connection.out.try_send(update(pong));
+    }
+
+    /// The nodes whose state or lease in the cluster is not right any more, as
+    /// they should be.
+    pub fn check_nodes(&self) -> Vec<(String, v1::NodeStatus)> {
+        let nodes = self.cluster.list::<v1::Node>();
+        let (now, clock) = (Instant::now(), SystemTime::now());
+        let age = |t| clock.duration_since(system_time(t)).unwrap_or_default();
+        // An agent that does not ping yet is there as long as its stream.
+        let mut quiet: Vec<_> = self.live().agents.values().filter_map(|a| a.upgrade()).collect();
+        quiet.retain(|a| !a.pongs.lock().unwrap().pinged);
+        let mut live = self.live();
+        let Some(liveness) = &mut live.liveness else { return Vec::new() };
+        for agent in quiet {
+            liveness.heard(&agent.node, now);
+        }
+        let lease = |n: &v1::Node| Duration::from_secs(n.status.lease_seconds.max(0) as u64);
+        let members = nodes.iter().map(|n| Member {
+            name: &n.meta.name,
+            state: n.status.state.as_known().unwrap_or_default(),
+            age: age(&n.meta.create_time),
+            reported: age(&n.status.last_heartbeat),
+            lease: Some(lease(n)).filter(|l| !l.is_zero()).unwrap_or(DEFAULT_LEASE),
+        });
+        let verdicts: HashMap<_, _> = liveness.check(members.collect(), now).into_iter().collect();
+        let changed = nodes.iter().filter_map(|n| {
+            let verdict = verdicts[n.meta.name.as_str()];
+            // It gets shorter when the node has a shorter one.
+            let shortened = live.shortened.get(&n.meta.name).copied().filter(|l| Some(*l) == live.lease);
+            let longest = shortened.unwrap_or_else(|| lease(n).max(live.lease.unwrap_or_default()));
+            let status = v1::NodeStatus {
+                state: verdict.state.into(),
+                unreachable: verdict.unreachable,
+                lease_seconds: longest.as_secs() as i32,
+                ..v1::NodeStatus::clone(&n.status)
+            };
+            (status != *n.status).then(|| (n.meta.name.clone(), status))
+        });
+        changed.collect()
+    }
+
     /// Merges what the agent knows about its node; state, backbone IP and
     /// reachability are the Manager's.
     async fn node_report(&self, agent: &Agent, reported: &v1::NodeStatus) -> Result<()> {
         let now = SystemTime::now();
         let (public, nat_endpoints) = {
-            let mut live = self.live();
-            live.heartbeat.insert(agent.node.clone(), Instant::now());
+            let live = self.live();
             (live.facts.public.get(&agent.node).copied(), live.facts.nat_endpoints(&agent.node))
         };
         let text = |a: Option<IpAddr>| a.map(|a| a.to_string()).unwrap_or_default();
         // What this replica has not found out yet stays as the last one left it.
-        let mut returned = false;
         let merge = |node: &mut v1::Node| {
             let old = &node.status;
-            returned = old.state != v1::NodeState::Ready;
             let mut new = v1::NodeStatus {
                 state: old.state,
+                unreachable: old.unreachable,
+                lease_seconds: old.lease_seconds,
                 backbone_ip: old.backbone_ip.clone(),
                 allocated: old.allocated.clone(),
                 last_heartbeat: old.last_heartbeat.clone(),
@@ -196,11 +276,7 @@ impl Manager {
             node.status = new.into();
             true
         };
-        self.cluster.mutate("", &agent.node, merge).await?;
-        if returned {
-            self.wake.notify_one();
-        }
-        Ok(())
+        self.cluster.mutate("", &agent.node, merge).await.map(drop)
     }
 
     /// Stores a container's runtime status. One the Manager does not know is

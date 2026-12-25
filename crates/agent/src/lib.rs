@@ -7,8 +7,8 @@ mod agent;
 mod container;
 mod credentials;
 mod desired;
-mod fence;
 mod flows;
+mod lease;
 mod logs;
 mod manager;
 mod mounts;
@@ -22,3 +22,11 @@ mod tests;
 
 pub use agent::{Config, run};
 pub use credentials::{Credentials, join};
+
+/// The node's side of the lease, for tests with the Manager's side.
+#[cfg(feature = "testing")]
+pub mod testing {
+    pub use atellar_backbone::Standings;
+
+    pub use crate::lease::Lease;
+}

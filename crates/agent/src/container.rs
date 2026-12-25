@@ -108,6 +108,8 @@ pub struct Node {
     pub messages: mpsc::Sender<v1::AgentMessage>,
     /// The Configs and Secrets of the node's containers.
     pub data: watch::Sender<Items>,
+    /// Signals that the runtime got an image.
+    pub images: watch::Sender<()>,
 }
 
 impl Node {
@@ -399,7 +401,8 @@ impl Supervisor<'_> {
                 return None;
             }
             let mut delay = backoff.after(at.duration_since(self.started).unwrap_or_default());
-            self.report.phase(Phase::Backoff, format!("exited with code {code}, restarting in {delay:?}"));
+            let when = if delay.is_zero() { String::new() } else { format!(" in {delay:?}") };
+            self.report.phase(Phase::Backoff, format!("exited with code {code}, restarting{when}"));
             self.stop.run_until_cancelled(sleep(delay)).await?;
             self.report.update(|_, status| status.restarts += 1);
             while let Err(e) = self.restart().await {
@@ -427,17 +430,18 @@ impl Supervisor<'_> {
 
     /// Creates and starts the container, retrying until it works.
     async fn prepare(&mut self) -> Option<()> {
-        let mut data = self.node.data.subscribe();
+        let (mut data, mut images) = (self.node.data.subscribe(), self.node.images.subscribe());
         while let Err(e) = self.create().await {
             if self.stop.is_cancelled() {
                 return None;
             }
             self.report.phase(Phase::Creating, format!("{e:#}"));
-            // It may have failed because of a missing Config or Secret.
+            // It may have failed because of a missing Config, Secret or image.
             let retry = async {
                 tokio::select! {
                     () = sleep(RETRY_AFTER) => {}
                     Ok(()) = data.changed() => {}
+                    Ok(()) = images.changed() => {}
                 }
             };
             self.stop.run_until_cancelled(retry).await?;

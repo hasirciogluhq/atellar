@@ -39,6 +39,9 @@ tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 
+[features]
+testing = ["atellar-backbone/testing"]
+
 [dev-dependencies]
 atellar-endpoint = { workspace = true, features = ["testing"] }
 atellar-pki = { workspace = true, features = ["testing"] }
