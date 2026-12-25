@@ -124,7 +124,7 @@ async fn create_template() -> Result<()> {
     let plain = ["--set", ".containerd.system=false | .containerd.user=false", "template:alpine"];
     limactl(&[&["create", "--name", TEMPLATE], &small[..], &plain].concat()).await?;
     limactl(&["start", TEMPLATE]).await?;
-    let install = ["shell", TEMPLATE, "sudo", "sh", "-s", "--", crate::docker_arch()];
+    let install = ["shell", TEMPLATE, "sudo", "sh", "-s"];
     let output = run(Command::new("limactl").args(install), include_str!("../scripts/lima-template.sh")).await?;
     ensure!(output.ok(), "{TEMPLATE}: {}{}", output.out, output.err);
     limactl(&["stop", TEMPLATE]).await?;
