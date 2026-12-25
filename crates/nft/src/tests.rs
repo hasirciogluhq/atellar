@@ -720,7 +720,9 @@ async fn node_ports() {
         let dial = move || Ok(Command::new("timeout").args(["2", "bash", "-c", &script]).output()?);
         in_netns(&t.ns["atlp1"], dial).await.unwrap().stdout == b"hi"
     };
-    assert!(link_local_open().await, "without the table everything is open");
+    // Its address may still be checked for duplicates.
+    let open = async { while !link_local_open().await {} };
+    tokio::time::timeout(Duration::from_secs(20), open).await.expect("without the table everything is open");
 
     apply(&State { zones: vec![zone(p)], ..Default::default() }).unwrap();
     for node in ["169.254.1.53", "[fd00:a7e1::53]"] {
