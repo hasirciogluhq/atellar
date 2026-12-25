@@ -9,7 +9,7 @@ use nix::{
     libc::{self, c_int},
 };
 
-use crate::{netlink::Attrs, table::octets};
+use crate::netlink::Attrs;
 
 const HEADER_LEN: usize = 20;
 const IPCTNL_MSG_CT_GET: c_int = 1;
@@ -45,12 +45,21 @@ impl Entry {
             None
         })
     }
+
+    fn mark_and_server(&self) -> Option<(u32, IpAddr)> {
+        let source = |kind| self.attr(&[CTA_TUPLE_REPLY, CTA_TUPLE_IP, kind]);
+        let server = match (source(CTA_IP_V4_SRC), source(CTA_IP_V6_SRC)) {
+            (Some(v4), _) => <[u8; 4]>::try_from(v4).ok()?.into(),
+            (_, v6) => <[u8; 16]>::try_from(v6?).ok()?.into(),
+        };
+        Some((u32::from_be_bytes(self.attr(&[CTA_MARK])?.try_into().ok()?), server))
+    }
 }
 
-/// Connections whose mark is `mark` in the bits of `mask`.
-pub fn list(mark: u32, mask: u32) -> Result<Vec<Entry>> {
+/// Connections with all of `bits` in their mark.
+pub fn list(bits: u32) -> Result<Vec<Entry>> {
     let mut filter = Attrs::default();
-    filter.int(CTA_MARK, mark as c_int).int(CTA_MARK_MASK, mask as c_int);
+    filter.int(CTA_MARK, bits as c_int).int(CTA_MARK_MASK, bits as c_int);
     let socket = Socket::new(NETLINK_NETFILTER)?;
     request(&socket, IPCTNL_MSG_CT_GET, libc::NLM_F_DUMP, libc::AF_UNSPEC as u8, &filter)?;
     let mut entries = Vec::new();
@@ -70,16 +79,16 @@ pub fn list(mark: u32, mask: u32) -> Result<Vec<Entry>> {
     }
 }
 
-/// Deletes the connections with `mark` that lead to `server`.
-pub fn delete(mark: u32, server: IpAddr) -> Result<()> {
-    let source = if server.is_ipv6() { CTA_IP_V6_SRC } else { CTA_IP_V4_SRC };
-    let server = octets(server);
+/// Deletes the connections with all of `bits` in their mark for which `ended`
+/// holds, given the mark and the address of the server.
+pub fn delete(bits: u32, ended: impl Fn(u32, IpAddr) -> bool) -> Result<()> {
     let socket = Socket::new(NETLINK_NETFILTER)?;
-    for entry in list(mark, u32::MAX)? {
-        if entry.attr(&[CTA_TUPLE_REPLY, CTA_TUPLE_IP, source]) != Some(&server) {
+    for entry in list(bits)? {
+        let Some((mark, server)) = entry.mark_and_server() else { continue };
+        let (Some(tuple), Some(id)) = (entry.attr(&[CTA_TUPLE_REPLY]), entry.attr(&[CTA_ID])) else { continue };
+        if !ended(mark, server) {
             continue;
         }
-        let (Some(tuple), Some(id)) = (entry.attr(&[CTA_TUPLE_REPLY]), entry.attr(&[CTA_ID])) else { continue };
         let mut key = Attrs::default();
         key.bytes(CTA_TUPLE_REPLY | libc::NLA_F_NESTED as u16, tuple).bytes(CTA_ID, id);
         request(&socket, IPCTNL_MSG_CT_DELETE, libc::NLM_F_ACK, entry.family, &key)?;

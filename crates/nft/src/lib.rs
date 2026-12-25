@@ -42,6 +42,7 @@ mod table;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use std::ops::RangeInclusive;
 
@@ -127,11 +128,11 @@ pub fn apply(state: &State) -> Result<()> {
     ruleset::build(state)?.commit()
 }
 
-/// Ends the tracked connections to public ports of a container that is gone or
-/// has other ports now. Without this, datagrams of a known client would go on to
-/// the old address forever.
-pub fn forget(zone: u16, addr: IpAddr) -> Result<()> {
-    conntrack::delete(PUBLIC_MARK | u32::from(zone), addr)
+/// Ends the connections to public ports whose container is not one of `servers`,
+/// given by zone and address. Without this, datagrams of a known client would go
+/// on to an address nobody has any more.
+pub fn end_others(servers: &HashSet<(u16, IpAddr)>) -> Result<()> {
+    conntrack::delete(PUBLIC_MARK, |mark, server| !servers.contains(&(mark as u16, server)))
 }
 
 /// Removes the table; removing a missing one is fine.

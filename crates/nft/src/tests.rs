@@ -135,7 +135,7 @@ fn connections() -> Vec<(Ipv4Addr, Ipv4Addr, u16)> {
         let zone = entry.attr(&[CTA_ZONE]).map_or(0, |z| u16::from_be_bytes([z[0], z[1]]));
         Some((addr(1)?, addr(2)?, zone))
     };
-    conntrack::list(0, 0).unwrap().into_iter().filter_map(flow).collect()
+    conntrack::list(0).unwrap().into_iter().filter_map(flow).collect()
 }
 
 fn public(zone: u16, proto: u8, addr: &str, ports: RangeInclusive<u16>, target: u16) -> PublicPort {
@@ -671,12 +671,15 @@ async fn public_ports() {
     }
     apply(&state).unwrap();
     assert!(ask().await.starts_with("atlp1 "), "the flow moved with the table");
-    forget(5, "10.7.0.2".parse().unwrap()).unwrap();
+    let atlq1 = "10.7.0.2".parse().unwrap();
+    end_others(&[(5, atlq1), (6, atlq1)].into()).unwrap();
+    assert!(ask().await.starts_with("atlp1 "), "a connection to a container that is there ended");
+    end_others(&[(6, atlq1)].into()).unwrap();
     assert!(ask().await.starts_with("atlq1 "), "the flow stayed at the old container");
 
     state.public.clear();
     apply(&state).unwrap();
-    forget(6, "10.7.0.2".parse().unwrap()).unwrap();
+    end_others(&HashSet::new()).unwrap();
     assert!(ask().await.is_empty());
     assert!(!run("nft list ruleset", "").contains("public"), "rules are left");
 }

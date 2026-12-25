@@ -17,8 +17,8 @@ use crate::{
     table::{
         ADDR4, ADDR6, ANONYMOUS, Element,
         Field::{self, CtMark, Dst, Port, Proto, Src},
-        IFNAME, INTEGER, IP_CT_DIR_ORIGINAL, INTERVAL, MARK, NFT_META_SDIFNAME, PORT, Rule, Set, Table, VERDICT, Value, Verdict, key_type,
-        octets, reg,
+        IFNAME, INTEGER, INTERVAL, IP_CT_DIR_ORIGINAL, MARK, NFT_META_SDIFNAME, PORT, Rule, Set, Table, VERDICT, Value,
+        Verdict, key_type, octets, reg,
     },
 };
 
