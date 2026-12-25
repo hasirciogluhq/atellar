@@ -159,6 +159,15 @@ impl Fixture {
         self.admin.deployments.create_deployment(request).await.unwrap();
     }
 
+    async fn label(&self, node: &str, labels: buffa::Map<String, String>) {
+        eventually("the node to get its label", async || {
+            let mut found = self.admin.nodes.get_node(get("", node)).await.ok()?.into_owned();
+            found.meta.get_or_insert_default().labels.clone_from(&labels);
+            self.admin.nodes.update_node(found).await.ok()
+        })
+        .await;
+    }
+
     async fn hub_container(&self, name: &str) -> Result<v1::Container, ConnectError> {
         Ok(self.admin.containers.get_container(get("web", name)).await?.into_owned())
     }
@@ -195,16 +204,8 @@ impl Replica {
     }
 
     fn agent(&self, node: &str, token: &str, containers: &[v1::Container]) -> Agent {
-        let status = v1::NodeStatus {
-            addresses: vec!["10.0.0.5/24".into()],
-            capacity: v1::NodeResources { cpu_millis: 4000, memory_bytes: 8 << 30, ..Default::default() }.into(),
-            runtime_classes: vec![v1::RuntimeClass::Runc.into()],
-            last_heartbeat: timestamp(SystemTime::now()).into(),
-            ..Default::default()
-        };
         let state = Feed::default();
-        let node = v1::Node { meta: meta("", node).into(), status: status.into(), ..Default::default() };
-        state.put(&object_key("nodes", &node.meta), resource(node));
+        heartbeat(&state, node);
         for c in containers {
             state.put(&object_key("containers", &c.meta), resource(c.clone()));
         }
@@ -260,6 +261,19 @@ impl<Out, In> Peer<Out, In> {
             }
         }
     }
+}
+
+/// Reports a node.
+fn heartbeat(state: &Feed, node: &str) {
+    let status = v1::NodeStatus {
+        addresses: vec!["10.0.0.5/24".into()],
+        capacity: v1::NodeResources { cpu_millis: 4000, memory_bytes: 8 << 30, ..Default::default() }.into(),
+        runtime_classes: vec![v1::RuntimeClass::Runc.into()],
+        last_heartbeat: timestamp(SystemTime::now()).into(),
+        ..Default::default()
+    };
+    let node = v1::Node { meta: meta("", node).into(), status: status.into(), ..Default::default() };
+    state.put(&object_key("nodes", &node.meta), resource(node));
 }
 
 fn agent_message(msg: impl Into<agent_message::Msg>) -> v1::AgentMessage {
@@ -444,6 +458,71 @@ async fn a_broken_rollout_returns() {
     assert!(events.items.iter().any(|e| e.reason == "RolledBack" && e.object == "deployment/api"), "{events:?}");
 }
 
+/// A container with a public port waits for a node that has a public address and
+/// the label, and makes room for the one that replaces it.
+#[tokio::test]
+async fn opens_public_ports() {
+    let probed = tokio::net::UdpSocket::bind(("127.0.0.1", atellar_topology::PROBE_PORT)).await.unwrap();
+    let _echo = AbortOnDropHandle::new(tokio::spawn(async move {
+        let mut buf = [0; 64];
+        while let Ok((n, from)) = probed.recv_from(&mut buf).await {
+            let _ = probed.send_to(&buf[..n], from).await;
+        }
+    }));
+    let fixture = Fixture::start().await;
+    let replica = fixture.replica(Arc::new(Memory::default())).await;
+    let mut agents = Vec::new();
+    for node in ["n1", "n2"] {
+        let joined = fixture.join_node(&replica, node).await;
+        agents.push(replica.agent(node, &joined.api_key, &[]));
+    }
+    fixture.connected().await;
+    let admin = &fixture.admin;
+    let port = v1::PublicPort { port: 80, target_port: 8080, ..Default::default() };
+    let spec = v1::ContainerSpec { image: "nginx".into(), public_ports: vec![port], ..Default::default() };
+    let deployment = v1::Deployment {
+        meta: meta("web", "proxy").into(),
+        replicas: 1,
+        template: v1::Template { spec: spec.into(), ..Default::default() }.into(),
+        ..Default::default()
+    };
+    let request = v1::CreateDeploymentRequest { deployment: deployment.into(), ..Default::default() };
+    let refused = admin.deployments.create_deployment(request.clone()).await.err().unwrap();
+    assert_eq!(refused.code, ErrorCode::PermissionDenied);
+    let mut web = admin.namespaces.get_namespace(get("", "web")).await.unwrap().into_owned();
+    web.public_ports = vec![v1::PublicPort { port: 1, end_port: 99, ..Default::default() }];
+    admin.namespaces.update_namespace(web).await.unwrap();
+    admin.deployments.create_deployment(request).await.unwrap();
+
+    let list = v1::ListRequest { namespace: "web".into(), ..Default::default() };
+    eventually("the reason why it waits", async || {
+        let found = admin.containers.list_containers(list.clone()).await.ok()?.into_owned().items;
+        found.first()?.status.message.contains("need a node labeled atellar.io/public=true").then_some(())
+    })
+    .await;
+    fixture.label("n2", [(v1::Node::PUBLIC_LABEL.to_owned(), "true".to_owned())].into_iter().collect()).await;
+    // It learns whether it is public with the next heartbeat.
+    eventually("the public address", async || {
+        heartbeat(&agents[1].state, "n2");
+        let node = admin.nodes.get_node(get("", "n2")).await.ok()?.into_owned();
+        (node.status.public_ip == "127.0.0.1").then_some(())
+    })
+    .await;
+    let old = agents[1].container().await;
+    assert_eq!(old.status.public_addresses, ["127.0.0.1"]);
+    agents[1].report(&old, ContainerPhase::Running);
+    let proxy = async || Some(admin.deployments.get_deployment(get("web", "proxy")).await.ok()?.into_owned());
+    let mut proxy =
+        eventually("its address", async || proxy().await.filter(|d| d.status.public_addresses == ["127.0.0.1"])).await;
+
+    proxy.template.get_or_insert_default().spec.get_or_insert_default().image = "nginx:2".into();
+    admin.deployments.update_deployment(proxy).await.unwrap();
+    let gone = |a: &Agent| a.containers().iter().all(|c| c.meta.name != old.meta.name).then_some(());
+    agents[1].until("the end of the old container", gone).await;
+    let new = agents[1].container().await;
+    assert_eq!((new.spec.image.as_str(), new.status.node.as_str()), ("nginx:2", "n2"));
+}
+
 /// An AccessGrant reaches the nodes at once, and its end does, too.
 #[tokio::test]
 async fn grants_access_to_a_private_namespace() {
@@ -454,12 +533,7 @@ async fn grants_access_to_a_private_namespace() {
     for node in ["n1", "n2"] {
         let joined = fixture.join_node(&replica, node).await;
         agents.push(replica.agent(node, &joined.api_key, &[]));
-        eventually("the node to get its label", async || {
-            let mut found = fixture.admin.nodes.get_node(get("", node)).await.ok()?.into_owned();
-            found.meta.get_or_insert_default().labels = on(node);
-            fixture.admin.nodes.update_node(found).await.ok()
-        })
-        .await;
+        fixture.label(node, on(node)).await;
     }
     let [source, target] = &mut agents[..] else { unreachable!() };
     fixture.connected().await;
