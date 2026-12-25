@@ -29,7 +29,7 @@ networks, public IPs and NAT. One `atellar` binary covers every role and the CLI
 - **Security**: TLS everywhere with a pinned CA, 30-day keys that Managers, nodes and the CLI renew on
   their own, roles and role bindings per namespace, an audit log, Secrets encrypted at rest.
 - **Integrations**: gRPC, Connect (JSON over HTTP) and gRPC-Web on one port, server-streaming
-  watches, idempotent creates, and a Go client.
+  watches, idempotent creates, a Rust client and an SDK for operators.
 
 ## Quick start
 
@@ -52,7 +52,7 @@ atellar join-tokens create --cluster prod
 sudo atellar manager join --hub 10.0.0.10:7440 --token <MANAGER_TOKEN> --ca-cert-hash <CA_HASH>
 sudo atellar manager install --advertise 10.0.0.11:7441
 
-# Every node (containerd must be running)
+# Every node (containerd 1.7 or newer must be running)
 sudo atellar agent join --manager 10.0.0.11:7441 --token <NODE_TOKEN> --ca-cert-hash <CA_HASH>
 sudo atellar agent install
 
@@ -80,8 +80,8 @@ The full walkthrough is in [docs/getting-started.md](docs/getting-started.md).
 
 ## Status
 
-Atellar is early software. Not built yet: the WebUI, Prometheus metrics, user namespaces for
-containers and WireGuard key rotation. There are no persistent volumes.
+Atellar is early software. Not built yet: the WebUI, Prometheus metrics of roles
+other than the ingress, user namespaces for containers and WireGuard key rotation. There are no persistent volumes.
 
 ## License
 

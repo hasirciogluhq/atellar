@@ -7,9 +7,9 @@ This sets up one Hub, one cluster with its Manager, a few nodes, and runs a firs
 | Machine | Needs |
 |---------|-------|
 | every machine | Linux amd64 or arm64, root |
-| Hub | PostgreSQL reachable from it (CI tests against PostgreSQL 16) |
+| Hub | PostgreSQL reachable from it (CI tests against PostgreSQL 17) |
 | Manager | its own host, not a node; PostgreSQL only for several replicas |
-| node | containerd running, cgroup v2, bpffs mounted at `/sys/fs/bpf`, a kernel with WireGuard and VRF (5.10 or newer) |
+| node | containerd 1.7 or newer running (images are pulled with its Transfer service), cgroup v2, bpffs mounted at `/sys/fs/bpf`, a kernel with WireGuard and VRF (5.10 or newer) |
 
 Nodes need no network setup: they find their paths to each other (private networks, public IPs,
 NAT) on their own. The ports to open are listed in [networking.md](networking.md#ports).
@@ -69,7 +69,7 @@ its state in memory. For more replicas see [operations.md](operations.md#manager
 
 ## 5. Nodes
 
-On every node, with containerd running:
+On every node, with containerd 1.7 or newer running (`containerd --version`):
 
 ```bash
 sudo atellar agent join --manager 10.0.0.11:7441 --token <NODE_TOKEN> --ca-cert-hash <CA_HASH>

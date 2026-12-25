@@ -4,7 +4,7 @@ The Hub's API is the same one the CLI uses, and it is how other software (a host
 CI) drives Atellar. It is defined in protobuf in [`api/atellar/v1`](../api/atellar/v1) and served by
 the Hub on its listen address (TCP 7440) over TLS in three protocols at once:
 
-- **gRPC**: generate a client for any language from the protos (`buf generate`).
+- **gRPC**: generate a client for any language from the protos (`protoc` or `buf`).
 - **Connect**: plain HTTP `POST /atellar.v1.<Service>/<Method>` with a JSON body; works with `curl`.
 - **gRPC-Web**: for browsers.
 
@@ -62,12 +62,14 @@ curl --cacert ca.pem --resolve atellar:7440:10.0.0.10 \
   https://atellar:7440/atellar.v1.NamespaceService/ListNamespaces -d '{}'
 ```
 
-## Go client
+## Rust client
 
-[`client`](../client) wraps the generated Connect clients of every service with the pinned CA and
-an API key:
+[`crates/client`](../crates/client) wraps the generated clients of every service with the pinned CA
+and an API key:
 
-```go
-c, err := client.New("10.0.0.10:7440", apiKey, caPEM)
-res, err := c.Namespaces.ListNamespaces(ctx, connect.NewRequest(&atellarv1.ListRequest{}))
+```rust
+let hub = atellar_client::Client::new("10.0.0.10:7440", &api_key, &ca_pem)?;
+let namespaces = hub.namespaces.list_namespaces(v1::ListRequest::default()).await?;
 ```
+
+Programs that keep custom objects running use [`crates/operator`](operators.md#operators-in-rust).

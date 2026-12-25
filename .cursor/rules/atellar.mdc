@@ -9,6 +9,6 @@ The rules live in one place so they cannot drift apart. Read and follow:
 
 - `CLAUDE.md`: working rules (code style, how to change existing code, tests).
 - `plan.md`: the target architecture.
-- `layout.md`: where code lives, package and dependency rules, where new code goes.
+- `layout.md`: where code lives, crate and dependency rules, where new code goes.
 
 The current code is only a reference for the plan; there is no backward compatibility.

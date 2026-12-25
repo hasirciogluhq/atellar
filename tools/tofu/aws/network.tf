@@ -1,6 +1,6 @@
 # Segments are isolated with security groups (all subnets of a VPC route to each other): a segment
 # group admits only its own members, and the public group admits only sources outside 10.0.0.0/8,
-# i.e. traffic that came through a public IP. tools/ts/README.md explains the model.
+# i.e. traffic that came through a public IP. crates/e2e/README.md explains the model.
 
 data "aws_availability_zones" "all" {
   state = "available"

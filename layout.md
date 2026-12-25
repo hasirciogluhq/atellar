@@ -41,12 +41,21 @@ atellar/
 │   ├── origin/                   ingress tunnel: listener (agent side) and dialer (ingress side)
 │   ├── host/                     what Atellar puts on a machine: services (systemd, OpenRC), private files
 │   └── e2e/                      end-to-end topology on Docker or VMs and the suite that runs on it
-├── scripts/release/              package, install and uninstall scripts
+├── scripts/
+│   ├── bpf-linker.sh             installs the pinned eBPF linker
+│   ├── node-entrypoint.sh        entry point of the test node image
+│   └── release/                  package, install and uninstall scripts
+├── .github/
+│   ├── workflows/                tests and releases
+│   ├── actions/rust/             the build environment of the workflows
+│   └── vm/                       the VM that runs privileged tests on Linux 5.10
+├── Dockerfile                    the release image, the test node image and builds from source
 ├── tools/
 │   ├── topology.json             the e2e topology, read by crates/e2e and tools/tofu
 │   └── tofu/aws/                 AWS resources of the e2e topology (OpenTofu)
 ├── docs/                         user documentation
-├── buf.yaml                      lint and breaking-change rules of the API
+├── deny.toml                     allowed licences and sources of dependencies
+├── release-please-config.json    what a release changes
 ├── plan.md                       target architecture
 ├── layout.md                     this file
 └── CLAUDE.md                     rules for AI agents and humans

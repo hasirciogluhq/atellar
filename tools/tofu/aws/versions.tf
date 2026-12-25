@@ -1,5 +1,5 @@
 # The AWS resources of the e2e topology (tools/topology.json) as OpenTofu: network and spot
-# instances. tools/ts/aws.ts sets the nodes up and deploys Atellar on them over SSH. State lives
+# instances. `atellar-e2e aws` sets the nodes up and deploys Atellar on them over SSH. State lives
 # in .e2e/aws (gitignored); `tofu destroy` removes everything. Every resource carries the tag
 # Project=atellar-e2e (provider default_tags).
 terraform {

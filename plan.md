@@ -2,25 +2,32 @@
 
 Atellar hosts containers across many clusters. What we build: veth pairs, eBPF programs, a WireGuard backbone, internet egress, DNS, ingress and the control components. No Linux bridge, no VXLAN/Geneve devices, no third-party overlay. The current code is only a reference: no backward compatibility, it can be changed or removed freely.
 
-Principles: Go first, least code for the best result, no needless abstraction, reuse code within the project and well-known libraries instead of writing duplicate code. In the data plane, use what the kernel already does (VRF routing, conntrack, nftables) instead of re-implementing it in eBPF.
+Principles: Rust only, least code for the best result, no needless abstraction, reuse code within the project and well-known libraries instead of writing duplicate code. In the data plane, use what the kernel already does (VRF routing, conntrack, nftables) instead of re-implementing it in eBPF.
 
 ## Dependencies
 
-No external runtime components: a node needs only the kernel and containerd. No iproute2, `nft`, `wg` or other binaries are executed; everything is done over netlink/bpf syscalls from Go. No cgo.
+No external runtime components: a node needs only the kernel and containerd. No iproute2, `nft`, `wg` or other binaries are executed; everything is done over netlink and bpf syscalls from Rust. No C code of our own; the release binaries are static (musl).
 
-Allowed Go libraries (pure Go, widely used, maintained by well-known upstreams). Anything else needs a clear reason and review before it is added:
+Allowed libraries (widely used, maintained upstream, permissive licence, no OpenSSL). Anything else needs a clear reason and review before it is added:
 
-| Need | Module | Upstream |
-|------|--------|----------|
-| eBPF load, maps, attach, `BPF_PROG_TEST_RUN` | `github.com/cilium/ebpf` | Cilium project (Isovalent / Cisco) |
-| links, routes, VRF, neighbors, rules | `github.com/vishvananda/netlink` | used by Docker, containerd, Kubernetes CNI plugins |
-| nftables | `github.com/google/nftables` | Google |
-| WireGuard configuration | `golang.zx2c4.com/wireguard/wgctrl` | official WireGuard project |
-| DNS server | `github.com/miekg/dns` | used by CoreDNS |
-| syscalls (`SO_BINDTODEVICE`, `SO_MARK`, ...) | `golang.org/x/sys` | Go project |
-| origin tunnel, relay | standard library (`net`, `net/http` HTTP/2) | Go project |
+| Need | Crate |
+|------|-------|
+| async runtime | `tokio` |
+| eBPF programs, load, maps, attach | `aya-ebpf`, `aya` |
+| links, routes, VRF, neighbors, rules | `rtnetlink` |
+| WireGuard configuration | `genetlink`, `netlink-packet-wireguard` |
+| nftables | own netlink encoder in `crates/nft`, on `netlink-sys` |
+| containers | `containerd-client`, `oci-spec` |
+| API | `connectrpc`, `buffa` |
+| HTTP | `hyper`, `axum` |
+| TLS, certificates | `rustls` with `aws-lc-rs` (the only crypto provider), `rcgen`, `x509-parser` |
+| ACME | `instant-acme` |
+| DNS messages | `hickory-proto` |
+| PostgreSQL | `sqlx` |
+| syscalls (`SO_BINDTODEVICE`, `SO_MARK`, ...) | `nix`, `socket2` |
+| CLI | `clap` |
 
-Pin versions in `go.mod`, keep `go.sum` committed, let Dependabot propose updates, and run `govulncheck` in CI.
+Versions live in the root `Cargo.toml`, `Cargo.lock` is committed, Dependabot proposes updates, and `cargo deny` checks vulnerabilities, licences and sources in CI (`deny.toml`).
 
 # Namespaces
 
@@ -71,7 +78,7 @@ A cluster is not a process and not a set of special nodes. It is only a logical 
 | WebUI | separate app (`web/`) | Anywhere | Admin UI, talks only to the Hub API |
 | CLI | `atellar <verb>` | Operator machine | The one and only CLI |
 
-One `atellar` Go binary covers every role (built from `cmd/atellar`, subcommands in `internal/cli`; see `layout.md`). Hub and Manager run as service processes in production; Docker is only for the local test suite.
+One `atellar` binary covers every role (crate `crates/cli`; see `layout.md`). Hub and Manager run as service processes in production; Docker is only for the local test suite.
 
 Rules:
 
@@ -87,7 +94,7 @@ SOC: Hub decides *which cluster*, Manager decides *which node* and everything in
 |---|---|---|
 | Store | PostgreSQL (required) | PostgreSQL, or memory |
 | Replicas | 1 (default) or N behind any load balancer, all active (stateless processes); a Manager streams to one of them, which announces that in Postgres, and the others relay to it (Manager messages, logs) or gather from all (flow watches) | 1 (default) or N with Postgres; one leader via a lease in Postgres, standbys reject streams with the leader's address (`Atellar-Leader` header) |
-| Memory store | — | exactly 1 replica, rebuilt on restart |
+| Memory store | PostgreSQL only | exactly 1 replica, rebuilt on restart |
 
 - Neither process keeps long-lived local state (no local files, nothing that must survive a restart).
 - Agents are the source of truth for what runs on their node and re-report full state on reconnect, so a Manager on the memory store recovers its cluster, even while the Hub is down.
@@ -104,7 +111,7 @@ Target: Manager restart + full cluster resync < 30s. The data plane has no timeo
 
 ## Transport
 
-gRPC everywhere, one schema: services and messages are defined in protobuf (`api/atellar/v1/`, generated with `buf`). No separate REST/JSON API.
+gRPC everywhere, one schema: services and messages are defined in protobuf (`api/atellar/v1/`); the Rust code is generated when the crate `atellar-api` is built. No separate REST/JSON API.
 
 | Link | Protocol | Shape |
 |------|----------|-------|
@@ -116,7 +123,7 @@ gRPC everywhere, one schema: services and messages are defined in protobuf (`api
 
 - **Bidirectional stream**: the dialing side opens one long-lived stream and both sides push messages on it: commands and desired state down, reports, heartbeats and events up. On (re)connect the parent sends a full snapshot, then only deltas; each message carries a revision so the child can tell where it stands.
 - **Workloads**: a system workload (DNS, ingress) opens its stream to the Manager of its cluster, sends a subscribe message naming what it needs (DNS: records; ingress: routes, backends, certificates), receives a snapshot, then changes. Same mechanism as agents, just a narrower subscription and narrower permissions. Normal user containers have no Manager connection.
-- **WebUI**: browsers cannot speak native gRPC. The Hub serves gRPC, gRPC-Web and Connect on the same port from the same handlers (`connectrpc.com/connect`), and the WebUI uses the generated TypeScript client (`@connectrpc/connect-web`). Browsers also cannot run bidirectional streams, so the WebUI uses unary calls and server-streaming watches; nothing else needs bidi from the browser. Under the hood this is HTTP, but there is no hand-written HTTP API.
+- **WebUI**: browsers cannot speak native gRPC. The Hub serves gRPC, gRPC-Web and Connect on the same port from the same handlers (`connectrpc`), and the WebUI uses the generated TypeScript client (`@connectrpc/connect-web`). Browsers also cannot run bidirectional streams, so the WebUI uses unary calls and server-streaming watches; nothing else needs bidi from the browser. Under the hood this is HTTP, but there is no hand-written HTTP API.
 - All links use TLS with the pinned Atellar CA and bearer API keys in metadata.
 
 ## External integrations
@@ -124,25 +131,25 @@ gRPC everywhere, one schema: services and messages are defined in protobuf (`api
 Atellar is the runtime; other software (a hosting panel, billing, CI) drives it through the Hub API. That is the main way containers get created, not manual CLI use.
 
 - The Hub's public API is the same gRPC services the CLI and WebUI use. Thanks to Connect, every method is reachable three ways on one port:
-  - **gRPC**: generated clients for any language (`buf generate`: Go, TypeScript, Python, Java, ...)
+  - **gRPC**: generated clients for any language, from the `.proto` files
   - **Connect/JSON**: plain HTTP `POST /atellar.v1.<Service>/<Method>` with a JSON body, works with `curl` or any HTTP library, no gRPC tooling needed
   - **gRPC-Web**: browsers
 - Server-streaming watches (e.g. container status changes) work over all three, so an integration can follow what happens instead of polling.
 - An integration authenticates as an **Automation** identity with an API key, limited by role bindings (e.g. may create/delete namespaces and manage workloads, may not touch nodes or clusters).
 - `Create` calls accept an optional `request_id`; a retried call with the same ID returns the original result instead of creating a duplicate.
-- We publish an official Go client package (`client/`) on top of the generated code; other languages use the generated stubs or plain JSON.
+- Rust programs use `crates/client`, and `crates/operator` to keep custom objects running; other languages use generated stubs or plain JSON.
 
 # API, storage and objects
 
 No YAML manifests and no `apply -f`. The API is typed: per kind `List`, `Get`, `Watch`, `Create`, `Update`, `Delete` as gRPC methods with typed protobuf messages; the CLI maps flags to those requests (`atellar deployments create --image ... --replicas 3`). It is still declarative where it matters: the database row holds the desired state (e.g. `replicas = 3`) and controllers reconcile towards it.
 
-Storage: PostgreSQL behind one Go storage interface, sqlc-generated queries, SQL migrations applied at start; an in-memory implementation of the same interface for tests and the memory-backed Manager; one conformance suite both must pass.
+Storage: PostgreSQL behind one storage trait (`crates/store`), SQL migrations applied at start; an in-memory implementation of the same interface for tests and the memory-backed Manager; one conformance suite both must pass.
 
 - One table per kind with typed columns; Postgres enums for statuses.
 - IDs: prefixed text IDs (`node_...`, `ctr_...`, `dep_...`), names unique per namespace.
 - `labels JSONB` (GIN index, used by selectors) and `annotations JSONB` (free-form notes for tools and humans, never interpreted; one column, keeps labels clean) on every user-facing table.
 - Optimistic concurrency: `resource_version BIGINT`, updated on every write; `Update` with a stale version returns `ErrConflict`.
-- Every write publishes on the event broker (`internal/events`), which feeds watches.
+- Every write publishes on the event broker (`crates/events`), which feeds watches.
 
 | Kind (table) | Lives in | Purpose |
 |------|---------|---------|
@@ -164,7 +171,7 @@ Placement: workload rows carry a cluster selector (labels such as `region=eu`, `
 There are no pods: the unit is the container.
 
 - **Container**: one container, restarted per `restart_policy` (`always`, `on-failure`, `no`) with exponential backoff.
-- **Deployment**: desired replica count; scaling changes `replicas`, never creates loose containers. Rolling update (`maxSurge`, `maxUnavailable`), gated by readiness. Keeps the last 10 revisions; `atellar rollout undo` rolls back. Replica names: `<deployment>-<5 random chars>`.
+- **Deployment**: desired replica count; scaling changes `replicas`, never creates loose containers. Rolling update (`maxSurge`, `maxUnavailable`), gated by readiness. Keeps the last 10 revisions; `atellar deployments rollback` rolls back. Replica names: `<deployment>-<5 random chars>`.
 - **DaemonSet**: one container per node matching its cluster and node selectors. Never rescheduled elsewhere.
 - **Job**: runs to completion, `backoffLimit` retries, `parallelism`. **CronJob**: creates Jobs on a cron schedule, `concurrencyPolicy` (`Allow`, `Forbid`, `Replace`). Run by the Manager leader.
 - **Health checks** (all workload kinds): `startup`, `liveness`, `readiness` probes of type `exec`, `http`, `tcp`, with `initialDelay`, `period`, `timeout`, `failureThreshold`. The agent runs exec probes in the container and network probes from the host through the container's VRF (`SO_BINDTODEVICE` + `SO_MARK`), so overlapping IPs never matter and NetworkPolicy never blocks them. Liveness failure restarts; readiness gates Service backends and rollouts.
@@ -211,7 +218,7 @@ No dedicated relay server: any node with a public IP labeled `atellar.io/relay=t
 
 - The Manager assigns the pair a UDP port on the relay (e.g. `relay:51900` for A↔B) and pushes it to the relay and both nodes.
 - A sets B's WireGuard endpoint to `relay:51900`, B sets A's to the same; the relay agent copies packets between the two registered endpoints.
-- No extra encapsulation and no MTU loss. First implementation: a Go UDP loop in the agent; later, if needed, an XDP program on the relay that rewrites the UDP destination and returns `XDP_TX`.
+- No extra encapsulation and no MTU loss. First implementation: a UDP loop in the agent; later, if needed, an XDP program on the relay that rewrites the UDP destination and returns `XDP_TX`.
 
 **Segments are untrusted by default.** A segment carries plain (unencrypted) encapsulated traffic only when an operator marks it **trusted**; otherwise nodes inside it still use WireGuard over the private underlay. Trusted means "I trust everything on this L2/L3 network": the encapsulation header is not authenticated, so anyone who can send packets on a trusted underlay can inject into any namespace.
 
@@ -236,20 +243,22 @@ A node with no public IP and no shared underlay needs at least one public node i
 Every current mainstream distro with its stock kernel: Ubuntu 22.04+, Debian 12+, RHEL/Rocky/Alma 9+, Fedora, Alpine, Arch, Gentoo, ...
 
 - Minimum kernel **5.10** (`bpf_redirect_peer`, `bpf_redirect_neigh`, in-tree WireGuard, VRF, cgroup v2 socket hooks). Features from newer kernels (TCX, user namespaces with idmapped mounts) are used when present.
-- Programs read packet/socket data only → no CO-RE/BTF dependency, one prebuilt object for every kernel. Built with clang, embedded with `bpf2go` (`cilium/ebpf`).
+- Programs read packet/socket data only → no CO-RE/BTF dependency, one prebuilt object for every kernel. Written in Rust (`aya-ebpf`), built with the workspace and embedded in the binary.
 - Attach with TCX on ≥ 6.6, `clsact` otherwise.
 
 ### Code layout
 
 Full layout and package rules: `layout.md`. Networking parts:
 
-- `bpf/`: eBPF C sources and headers
-- `internal/network/datapath/`: loader, maps (including socket LB maps), attach, committed `bpf2go` output
-- `internal/network/endpoint/`: container veth, addresses, routes, neighbors
-- `internal/network/backbone/`: WireGuard, backbone routes, discovery, relay forwarder
-- `internal/network/nft/`: the one nftables table Atellar owns (zones, NAT, service DNAT fallback, policy sets)
-- `internal/network/origin/`: ingress tunnel listener (agent) and dialer (ingress)
-- `internal/network/policy/`: NetworkPolicy compiler
+- `crates/datapath-ebpf`: the eBPF programs
+- `crates/datapath-abi`: map layouts and constants shared by the programs and the loader
+- `crates/datapath`: loader, maps (including socket LB maps), attach
+- `crates/endpoint`: container veth, addresses, routes, neighbors
+- `crates/backbone`: WireGuard, backbone routes, probing, hole punching, relay forwarder
+- `crates/topology`: segments and path choice
+- `crates/nft`: the one nftables table Atellar owns (zones, NAT, service DNAT fallback, policy sets)
+- `crates/origin`: ingress tunnel listener (agent) and dialer (ingress)
+- `crates/policy`: NetworkPolicy compiler
 
 ### Routing domains (VRF)
 
@@ -308,7 +317,7 @@ UDP source port = hash of the inner flow. Overhead 36 bytes.
 | `remote` (LPM trie) | `{domain_id, prefix}` | `{node backbone ip, namespace_id}` | Agent, from Manager |
 | `nodes` | backbone ip | `{path_type, ingress_ifindex}`: known node, validates decap source and arrival interface | Agent, from Manager |
 | `cgroup_domain` | container cgroup id | `domain_id` (socket LB key) | Agent |
-| `flows` (ring buffer) | — | flow/drop records | eBPF |
+| `flows` (ring buffer) | | flow/drop records | eBPF |
 
 `domain_id` = namespace ID for Private domains, reserved `1` for the Default domain.
 
@@ -379,7 +388,7 @@ For `vip` Services:
 
 ## DNS
 
-`atellar dns` is our own Go DNS server (`miekg/dns`), a system DaemonSet with host networking on every node.
+`atellar dns` is our own DNS server (`crates/dns`, on `hickory-proto`), a system DaemonSet with host networking on every node.
 
 - Listens on `169.254.1.53` / `fd00:a7e1::53` (present in every VRF, `udp/tcp_l3mdev_accept=1`). Containers get it in `resolv.conf`.
 - Identifies the asking container by the arriving interface (read-only access to the agent's pinned `endpoints_local` map), so answers are namespace-aware.
@@ -392,7 +401,7 @@ For `vip` Services:
 
 ## Ingress
 
-`atellar ingress` is our own Go HTTPS proxy, a system DaemonSet with host networking on nodes labeled `atellar.io/ingress=true`. No public ports for containers: everything public goes through ingress.
+`atellar ingress` is our own HTTPS proxy (`crates/ingress`, on `hyper` and `rustls`), a system DaemonSet with host networking on nodes labeled `atellar.io/ingress=true`. No public ports for containers: everything public goes through ingress.
 
 Ingress is split in two tiers so ingress nodes never hold per-namespace state (a VRF per Private namespace with a public route would not scale to thousands of namespaces):
 
@@ -410,7 +419,7 @@ client ─TLS─► ingress (edge, L7 or L4)
 ```
 
 - **Edge** (`atellar ingress`): TLS, HTTP routing, ACME. Holds only the route table pushed by its Manager; no VRFs, no `remote` map.
-- **Origin** (inside `atellar agent`, `internal/network/origin`): accepts tunnels only from identities with the `ingress` workload scope and only to endpoints on its own node, then splices bytes to the container through the local VRF (present because the container runs there). Multiplexed: one HTTP/2 connection per edge↔node pair, one stream per client connection.
+- **Origin** (inside `atellar agent`, `crates/origin`): accepts tunnels only from identities with the `ingress` workload scope and only to endpoints on its own node, then splices bytes to the container through the local VRF (present because the container runs there). Multiplexed: one HTTP/2 connection per edge↔node pair, one stream per client connection.
 - Ingress objects (`host`, `path` → Service + port) are global like namespaces, so every ingress instance in every cluster knows every route. Traffic may enter any ingress node in any cluster; the Hub peers ingress nodes with the nodes hosting their backends.
 - **L4 ingress**: `Ingress{protocol: tcp, port: N}` maps a public port on ingress nodes to a Service over the same tunnel (databases, non-HTTP protocols). Optional PROXY protocol v2 header so the backend sees the client address. UDP is out of scope for now.
 - TLS: automatic Let's Encrypt (ACME HTTP-01 and TLS-ALPN-01, alternating on retries). One instance per hostname runs the ACME order under a Hub lease (`acme/<host>`, 2 minutes, renewed by the holder). Challenges are Configs `acme-<hash>` in the system namespace, so every instance in every cluster can answer them; the holder asks the ACME server to validate only once the challenge is back in its own feed. Certificates are Secrets `tls-<host>-<hash>` in the system namespace and set `certificate_ready` on the host's Ingresses. The Hub's `--acme-directory`, `--acme-email` and `--acme-ca` reach the ingress DaemonSet (the CA as a mounted Config).
@@ -439,9 +448,9 @@ Applies only to Default namespaces (the API rejects it in Private ones). Default
 
 # Observability
 
-- **Logs**: the agent writes stdout/stderr to `/var/log/atellar/containers/<namespace>/<name>.log` (Docker json-file lines `{time, stream, log}`, rotated 10MB × 5, so log shippers' Docker parsers read it). `atellar logs [-f]` streams through Manager → agent. Shipping elsewhere (OpenObserve, Loki, ...) is a DaemonSet mounting `/var/log/atellar` via `hostPath`; Atellar ships nothing itself.
+- **Logs**: the agent writes stdout/stderr to `/var/log/atellar/containers/<namespace>/<name>.log` (Docker json-file lines `{time, stream, log}`, rotated 10MB × 5, so log shippers' Docker parsers read it). `atellar containers logs [-f]` streams through Manager → agent. Shipping elsewhere (OpenObserve, Loki, ...) is a DaemonSet mounting `/var/log/atellar` via `hostPath`; Atellar ships nothing itself.
 - **Metrics**: every component exposes `/metrics` (Prometheus). The agent covers the node and every container (cgroup v2 CPU/memory/IO/pids, per-veth traffic from eBPF, probe results). Manager and Hub expose scheduling, sync and API metrics.
-- **Events**: `Event` objects (`type`, `reason`, `object`, `message`, `count`), kept for 1h in the Manager and forwarded to the Hub. `atellar events [-w]`.
+- **Events**: `Event` objects (`type`, `reason`, `object`, `message`, `count`), kept for 1h in the Manager and forwarded to the Hub. `atellar events list` and `atellar events watch`.
 
 # Security
 
@@ -512,8 +521,8 @@ tanstack-start, file router, shadcn (base: mira). Everything native shadcn; no c
 
 # Data plane testing
 
-- eBPF programs get unit tests without VMs through `BPF_PROG_TEST_RUN` (`cilium/ebpf` `Program.Test`): encapsulation (including GSO packets), decapsulation, the `spoof` drop (wrong source, wrong arrival interface), anti-spoofing, the Private fast path and the Default `STACK` path.
-- The e2e topology (`tools/ts`: local Docker containers, AWS spot instances) covers what needs real kernels: `bpf_redirect` into WireGuard, VRF lookups on the minimum kernel, conntrack zones with overlapping IPs on one node, Default egress policy with replies across nodes, the DNAT fallback with a gVisor container, origin tunnels (HTTP and L4), and relayed pairs (the relay must only see ciphertext).
+- eBPF programs get unit tests without VMs through `BPF_PROG_TEST_RUN` (`crates/datapath/src/tests.rs`): encapsulation (including GSO packets), decapsulation, the `spoof` drop (wrong source, wrong arrival interface), anti-spoofing, the Private fast path and the Default `STACK` path.
+- The e2e topology (`crates/e2e`: Docker containers, Lima VMs or AWS spot instances) covers what needs real kernels: `bpf_redirect` into WireGuard, VRF lookups on the minimum kernel, conntrack zones with overlapping IPs on one node, Default egress policy with replies across nodes, the DNAT fallback with a gVisor container, origin tunnels (HTTP and L4), and relayed pairs (the relay must only see ciphertext).
 
 # Out of scope (for now)
 

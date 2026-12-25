@@ -85,6 +85,6 @@ per routing domain, Services, DNS, Ingress and NetworkPolicy are described in
 
 ## Not built yet
 
-These parts of plan.md do not exist in the code yet: the WebUI, Prometheus `/metrics` endpoints,
-user namespaces for containers and WireGuard key rotation. Persistent volumes are out of scope for
+These parts of plan.md do not exist in the code yet: the WebUI, Prometheus metrics of roles
+other than the ingress, user namespaces for containers and WireGuard key rotation. Persistent volumes are out of scope for
 now.

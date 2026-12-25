@@ -2,7 +2,7 @@ output "zone" {
   value = local.zone
 }
 
-# What the test suite needs about each node (tools/ts/aws.ts reads `tofu output -json nodes`).
+# What the test suite needs about each node (crates/e2e reads `tofu output -json nodes`).
 output "nodes" {
   value = {
     for k, n in local.nodes : k => merge(n, {

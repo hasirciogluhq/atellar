@@ -87,7 +87,7 @@ resource "aws_network_interface_attachment" "segment" {
   device_index         = 1
 }
 
-# SSH access for tools/ts/aws.ts: public nodes directly, NATed ones through the system VM.
+# SSH access for `atellar-e2e aws`: public nodes directly, NATed ones through the system VM.
 resource "local_file" "ssh_config" {
   filename        = "${local.e2e_dir}/ssh_config"
   file_permission = "0600"

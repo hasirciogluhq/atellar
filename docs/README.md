@@ -8,7 +8,7 @@
 | [operations.md](operations.md) | Flags, files and services of the Hub, Managers and agents; nodes; users and access |
 | [cli.md](cli.md) | The `atellar` command map |
 | [operators.md](operators.md) | Your own kinds of objects, templates, operators in Rust, credentials of containers |
-| [api.md](api.md) | The Hub API for integrations: gRPC, Connect, Go client |
-| [development.md](development.md) | Building, tests, generated code, end-to-end tests, releases |
+| [api.md](api.md) | The Hub API for integrations: gRPC, Connect, Rust client |
+| [development.md](development.md) | Building, tests, end-to-end tests, releases |
 
 The design and its reasons are in [plan.md](../plan.md), the code layout in [layout.md](../layout.md).
