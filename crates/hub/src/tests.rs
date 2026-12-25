@@ -326,7 +326,11 @@ async fn namespaces([store, _]: Stores) {
     assert_eq!(update(changed_type).await, Some(ErrorCode::InvalidArgument));
     let egress = v1::Namespace { internet_egress: true, ..stored };
     assert_eq!(update(egress.clone()).await, None);
-    assert_eq!(update(egress).await, Some(ErrorCode::Aborted), "a stale update");
+    assert_eq!(update(egress.clone()).await, Some(ErrorCode::Aborted), "a stale update");
+    let mut unversioned = egress;
+    unversioned.meta.get_or_insert_default().resource_version = 0;
+    let updates = futures::future::join_all((0..8).map(|_| update(unversioned.clone()))).await;
+    assert_eq!(updates, [None; 8], "updates without a version at the same time");
     let deleted = client.namespaces.delete_namespace(delete("", SYSTEM_NAMESPACE)).await;
     assert_eq!(code(deleted), Some(ErrorCode::FailedPrecondition));
     let anonymous = hub.client("").namespaces.list_namespaces(v1::ListRequest::default()).await;

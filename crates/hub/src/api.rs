@@ -211,17 +211,25 @@ impl Hub {
         .await
     }
 
-    pub(crate) async fn update_object<T: Api>(&self, ctx: &RequestContext, mut object: T) -> ServiceResult<T> {
+    pub(crate) async fn update_object<T: Api>(&self, ctx: &RequestContext, object: T) -> ServiceResult<T> {
         self.write(ctx, target(object.meta()), |hub, caller| async move {
             let access = hub.access(&caller).await?;
             let meta = object.meta();
             check_write(&access, &object)?;
-            let old = hub.table::<T>().get(&meta.namespace, &meta.name).await?;
-            if meta.resource_version != 0 && meta.resource_version != old.meta().resource_version {
-                return Err(Error::Conflict.into());
-            }
-            hub.amend(&access, &mut object, &old).await?;
-            let updated = hub.table().update(object).await?;
+            let table = hub.table::<T>();
+            let updated = loop {
+                let old = table.get(&meta.namespace, &meta.name).await?;
+                if meta.resource_version != 0 && meta.resource_version != old.meta().resource_version {
+                    return Err(Error::Conflict.into());
+                }
+                let mut new = object.clone();
+                hub.amend(&access, &mut new, &old).await?;
+                match table.update(new).await {
+                    // Without a version the update applies to whatever is stored.
+                    Err(Error::Conflict) if meta.resource_version == 0 => {}
+                    updated => break updated?,
+                }
+            };
             updated.written(&hub).await;
             Ok(hub.shown(updated))
         })
