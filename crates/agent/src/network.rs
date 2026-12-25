@@ -453,6 +453,15 @@ impl Network for NodeNetwork {
     async fn health(&self) -> Vec<v1::PeerState> {
         self.backbone.health().await
     }
+
+    fn consult(&self, standing: Standing, ask: Option<bool>) -> (HashMap<String, Answer>, Vec<String>) {
+        self.backbone.set_standing(standing);
+        if let Some(fenced) = ask {
+            self.backbone.ask_peers(fenced);
+        }
+        let askers = Instant::now().checked_sub(ASKED_WITHIN).map(|since| self.backbone.askers(since));
+        (self.backbone.answers(), askers.unwrap_or_default())
+    }
 }
 
 /// Makes `current` equal to `wanted` with `set`, which deletes a key given no
@@ -470,17 +479,7 @@ fn sync<K: Eq + Hash, V: PartialEq>(
             current.insert(key, value);
         }
     }
-
-    fn consult(&self, standing: Standing, ask: Option<bool>) -> (HashMap<String, Answer>, Vec<String>) {
-        self.backbone.set_standing(standing);
-        if let Some(fenced) = ask {
-            self.backbone.ask_peers(fenced);
-        }
-        let askers = Instant::now().checked_sub(ASKED_WITHIN).map(|since| self.backbone.askers(since));
-        (self.backbone.answers(), askers.unwrap_or_default())
-    }
 }
-
 
 /// The Services of the domains in `zones`. A backend that is exported here is
 /// reached straight in its own domain: a connection is translated only once.
