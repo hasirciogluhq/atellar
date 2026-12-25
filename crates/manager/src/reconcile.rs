@@ -28,9 +28,9 @@ use crate::paths::plan_input;
 use crate::place::{Pools, id, pending, public_addresses, schedule};
 use crate::view::{Hub, View, named};
 
-/// Passes also run without changes: CronJobs and hole punching depend on time.
 /// Pause between passes while a Deployment rolls out.
 const ROLLOUT_EVERY: Duration = Duration::from_secs(1);
+/// Passes also run without changes: CronJobs and hole punching depend on time.
 const RESYNC_EVERY: Duration = Duration::from_secs(5);
 /// The pause after a pass, which coalesces the changes of a burst, is as long
 /// as the pass took, within these limits.

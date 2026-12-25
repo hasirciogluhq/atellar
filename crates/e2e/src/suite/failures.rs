@@ -27,7 +27,9 @@ impl<A: Access> Suite<'_, A> {
     /// The running containers of a node with their processes.
     async fn tasks(&self, node: &str) -> Result<BTreeSet<String>> {
         let tasks = self.access.must(node, "ctr -n atellar tasks ls").await?;
-        Ok(tasks.lines().filter(|l| l.contains("RUNNING")).map(str::to_owned).collect())
+        // The width of the columns depends on all of them.
+        let words = |line: &str| line.split_whitespace().collect::<Vec<_>>().join(" ");
+        Ok(tasks.lines().filter(|l| l.contains("RUNNING")).map(words).collect())
     }
 
     pub(super) async fn all_tasks(&self) -> Result<Vec<BTreeSet<String>>> {
