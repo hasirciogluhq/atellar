@@ -11,7 +11,9 @@ fn command_tree() {
     fn leaves(cmd: &clap::Command, path: Vec<String>) -> Vec<Vec<String>> {
         if !cmd.has_subcommands() {
             let required = cmd.get_positionals().filter(|a| a.is_required_set());
-            let value = |a: &clap::Arg| if a.get_id() == "replicas" { "1" } else { "bash" }.to_owned();
+            let value = |a: &clap::Arg| {
+                if ["replicas", "seconds"].contains(&a.get_id().as_str()) { "1" } else { "bash" }.to_owned()
+            };
             return vec![[path, required.map(value).collect()].concat()];
         }
         let sub = |c: &clap::Command| leaves(c, [path.clone(), vec![c.get_name().to_owned()]].concat());

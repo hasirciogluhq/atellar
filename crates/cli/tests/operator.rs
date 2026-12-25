@@ -293,8 +293,8 @@ async fn reads_and_updates_objects() {
     hub.state.lock().unwrap().conflicts = 2;
     assert_eq!(
         hub.run(&["deployments", "scale", "api", "3", "-n", "web"]).await.unwrap(),
-        "NAMESPACE  NAME  READY  UPDATED  REVISION  CLUSTER  IMAGE  AGE\n\
-         web        api   0/3    0        7                  nginx  \n"
+        "NAMESPACE  NAME  READY  UPDATED  REVISION  ROLLOUT  CLUSTER  PUBLIC  PORTS  IMAGE  AGE\n\
+         web        api   0/3    0        7                                          nginx  \n"
     );
     let json = hub.run(&["-o", "json", "deployments", "set-image", "api", "nginx:2", "-n", "web"]).await.unwrap();
     assert_eq!(serde_json::from_str::<Value>(&json).unwrap()["template"]["spec"]["image"], "nginx:2");
@@ -318,9 +318,9 @@ async fn follows_streams() {
         // Every event is a table of its own, the first with the header.
         assert_eq!(
             String::from_utf8(output.stdout).unwrap(),
-            "EVENT  NAMESPACE  NAME  READY  UPDATED  REVISION  CLUSTER  IMAGE  AGE\n\
-             ADDED  web        api   0/2    0        7                  nginx  \n\
-             DELETED  web  api  0/2  0  7    nginx  \n"
+            "EVENT  NAMESPACE  NAME  READY  UPDATED  REVISION  ROLLOUT  CLUSTER  PUBLIC  PORTS  IMAGE  AGE\n\
+             ADDED  web        api   0/2    0        7                                          nginx  \n\
+             DELETED  web  api  0/2  0  7          nginx  \n"
         );
     }
 }
