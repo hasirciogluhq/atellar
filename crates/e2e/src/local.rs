@@ -83,6 +83,15 @@ impl Access for Local {
         public_ip(node)
     }
 
+    async fn kill(&self, worker: &str) -> Result<()> {
+        docker(&["kill", &container(worker)]).await.map(drop)
+    }
+
+    async fn boot(&self, worker: &str) -> Result<()> {
+        docker(&["start", &container(worker)]).await?;
+        connect(TOPOLOGY.node(worker)?).await
+    }
+
     fn nat_range(&self, nat: &Node) -> String {
         format!("{}.0/24", nat.segment.as_deref().and_then(prefix_of).expect("checked by tests"))
     }
@@ -198,10 +207,15 @@ async fn node(node: &Node, segment_host: usize, options: &[&str], command: &[&st
 async fn worker(worker: &Node, images: &Images) -> Result<()> {
     let ca = std::path::absolute(DIR)?.join("internet/ca.pem");
     // containerd's snapshots need a real filesystem: overlay on the container's overlay fails.
-    let options = ["--privileged", "--cgroupns", "private", "-v", "/var/lib/containerd"];
+    let options = ["--privileged", "--cgroupns", "private", "--tmpfs", "/run", "-v", "/var/lib/containerd"];
     let trust = ["-v", &format!("{}:/ca.pem:ro", ca.display())];
     let host = host(&worker.name).context("a worker has a host number")?;
     node(worker, host, &[&options[..], &trust].concat(), &[&images.agent]).await?;
+    connect(worker).await
+}
+
+/// Gives a started worker its way to the internet.
+async fn connect(worker: &Node) -> Result<()> {
     // Public workers leave through the public network's gateway, NATed ones through their NAT.
     let gateway = match worker.segment.as_deref().and_then(prefix_of) {
         Some(segment) if !worker.public => format!("{segment}.{NAT_HOST}"),

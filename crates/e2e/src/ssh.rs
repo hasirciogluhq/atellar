@@ -55,6 +55,20 @@ impl Access for Machines {
         self.addresses.get(node).cloned().with_context(|| format!("no public address of {node}"))
     }
 
+    /// The machine itself stays: its interfaces would not come back everywhere.
+    async fn kill(&self, worker: &str) -> Result<()> {
+        let kill = "if command -v rc-service >/dev/null; then rc-service atellar-agent stop; \
+                    else systemctl stop atellar-agent; fi; \
+                    for t in $(ctr -n atellar tasks ls -q); do ctr -n atellar tasks kill -s KILL $t; done";
+        self.must(worker, kill).await.map(drop)
+    }
+
+    async fn boot(&self, worker: &str) -> Result<()> {
+        let start = "if command -v rc-service >/dev/null; then rc-service atellar-agent start; \
+                     else systemctl start atellar-agent; fi";
+        self.must(worker, start).await.map(drop)
+    }
+
     fn nat_range(&self, nat: &Node) -> String {
         (self.nat_range)(nat)
     }

@@ -3,6 +3,8 @@
 //! (same node, same segment, direct WireGuard, hole punched, relayed, other
 //! cluster) carries real traffic.
 
+mod failures;
+
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
@@ -77,6 +79,13 @@ pub async fn run(access: &impl Access, timeouts: Timeouts, only: &str) -> Result
         "a proxy of a user serves its public ports" => own_proxy,
         "a pair behind two cone NATs hole punches" => hole_punch,
         "a symmetric NAT falls back to a relay" => relay,
+        "changes reach the nodes at once" => changes_are_fast,
+        "a deleted nftables table and veth are repaired" => network_repaired,
+        "a broken rollout returns" => broken_rollout,
+        "a node cut off from its Manager only goes on" => manager_cut_off,
+        "the containers of a dead node move" => node_dies,
+        "a node cut off from everything stops its containers before others run" => node_cut_off,
+        "an outage of the control plane restarts nothing" => control_plane_fails,
     }
     println!("{} of {ran} checks passed in {:.0}s", ran - failed, start.elapsed().as_secs_f64());
     ensure!(ran > 0, "no check contains {only:?}");

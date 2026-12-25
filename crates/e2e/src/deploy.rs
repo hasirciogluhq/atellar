@@ -37,6 +37,12 @@ pub trait Access {
     /// A node's public address.
     fn node_ip(&self, node: &str) -> Result<String>;
 
+    /// Ends everything that runs on a worker at once, like a power failure.
+    async fn kill(&self, worker: &str) -> Result<()>;
+
+    /// Starts a killed worker.
+    async fn boot(&self, worker: &str) -> Result<()>;
+
     /// The addresses that a NAT translates when they leave this range.
     fn nat_range(&self, nat: &Node) -> String;
 
@@ -164,7 +170,7 @@ impl ControlPlane {
         let secret_key = BASE64_STANDARD.encode(rand::random::<[u8; 32]>());
         run(
             "hub",
-            &["--volumes-from", &format!("{}:ro", container("pebble"))],
+            &["--restart", "unless-stopped", "--volumes-from", &format!("{}:ro", container("pebble"))],
             &[
                 &self.images.hub,
                 "hub",
@@ -195,12 +201,12 @@ impl ControlPlane {
             let store = if i == 0 { format!(" --database-url '{}'", database("c1")) } else { String::new() };
             run(
                 &format!("manager-{cluster}"),
-                &["--entrypoint", "sh"],
+                &["--restart", "unless-stopped", "--entrypoint", "sh"],
                 &[
                     &self.images.manager,
                     "-c",
                     &format!(
-                        "atellar manager join --hub {} --token {token} --ca-cert-hash {ca} \
+                        "{{ [ -f /etc/atellar/manager.json ] || atellar manager join --hub {} --token {token} --ca-cert-hash {ca}; }} \
                          && exec atellar manager run --listen :{port} --advertise {address}{store}",
                         self.hub
                     ),
