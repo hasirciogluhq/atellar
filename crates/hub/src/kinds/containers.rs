@@ -52,6 +52,22 @@ impl Api for v1::Container {
     }
 }
 
+/// More than any node has of a resource, and small enough to add up and to
+/// convert into other units.
+const MAX_AMOUNT: i64 = 1 << 45;
+
+/// How many containers one workload may ask for; a Manager makes all of them
+/// at once.
+const MAX_CONTAINERS: i32 = 10_000;
+
+/// Checks a number of containers.
+pub(super) fn validate_count(what: &str, count: i32) -> Result<(), ConnectError> {
+    if (0..=MAX_CONTAINERS).contains(&count) {
+        return Ok(());
+    }
+    Err(ConnectError::invalid_argument(format!("{what} must be between 0 and {MAX_CONTAINERS}")))
+}
+
 /// Checks a container spec and fills its defaults. Host access is only allowed
 /// in the system namespace.
 pub(super) fn validate_spec(namespace: &str, spec: &mut v1::ContainerSpec) -> Result<(), ConnectError> {
@@ -97,6 +113,17 @@ pub(super) fn validate_spec(namespace: &str, spec: &mut v1::ContainerSpec) -> Re
         }
     }
     let r = &spec.resources;
+    let amounts = [
+        ("cpu request", r.cpu_request_millis),
+        ("cpu limit", r.cpu_limit_millis),
+        ("memory request", r.memory_request_bytes),
+        ("memory limit", r.memory_limit_bytes),
+        ("pids limit", r.pids_limit),
+        ("bandwidth", r.bandwidth_bps),
+    ];
+    if let Some((what, amount)) = amounts.into_iter().find(|(_, amount)| !(0..=MAX_AMOUNT).contains(amount)) {
+        return invalid(format!("{what} {amount} out of range"));
+    }
     if (r.cpu_limit_millis != 0 && r.cpu_limit_millis < r.cpu_request_millis)
         || (r.memory_limit_bytes != 0 && r.memory_limit_bytes < r.memory_request_bytes)
     {
@@ -111,6 +138,41 @@ pub(super) fn validate_spec(namespace: &str, spec: &mut v1::ContainerSpec) -> Re
 /// Checks the container spec of a workload's template.
 pub(super) fn validate_template(namespace: &str, template: &mut v1::Template) -> Result<(), ConnectError> {
     validate_spec(namespace, template.spec.get_or_insert_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn amounts() {
+        let resources = |f: fn(&mut v1::Resources)| {
+            let mut resources = v1::Resources::default();
+            f(&mut resources);
+            resources
+        };
+        for (resources, valid) in [
+            (resources(|_| ()), true),
+            (resources(|r| (r.cpu_request_millis, r.cpu_limit_millis) = (500, 1000)), true),
+            (resources(|r| (r.cpu_request_millis, r.cpu_limit_millis) = (1000, 500)), false),
+            (resources(|r| r.memory_limit_bytes = 1 << 40), true),
+            // Would make room for others on a full node.
+            (resources(|r| r.cpu_request_millis = -1000), false),
+            (resources(|r| r.memory_request_bytes = -1), false),
+            // Would overflow.
+            (resources(|r| r.cpu_limit_millis = i64::MAX), false),
+            (resources(|r| r.memory_request_bytes = i64::MAX), false),
+            (resources(|r| r.pids_limit = -1), false),
+            (resources(|r| r.bandwidth_bps = -1), false),
+        ] {
+            let mut spec =
+                v1::ContainerSpec { image: "a".into(), resources: resources.clone().into(), ..Default::default() };
+            assert_eq!(validate_spec("web", &mut spec).is_ok(), valid, "{resources:?}");
+        }
+        for (count, valid) in [(0, true), (10_000, true), (-1, false), (i32::MAX, false)] {
+            assert_eq!(validate_count("replicas", count).is_ok(), valid, "{count}");
+        }
+    }
 }
 
 api! { ContainerService for Container {

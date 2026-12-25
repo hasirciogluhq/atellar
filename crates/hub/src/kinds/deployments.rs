@@ -5,7 +5,7 @@ use atellar_auth::Verb;
 use connectrpc::{ConnectError, RequestContext, ServiceRequest, ServiceResult};
 use sha2::{Digest, Sha256};
 
-use super::containers::validate_template;
+use super::containers::{validate_count, validate_template};
 use crate::Hub;
 use crate::api::{Api, api};
 
@@ -36,8 +36,8 @@ impl Api for v1::Deployment {
 }
 
 fn validate(d: &mut v1::Deployment) -> Result<(), ConnectError> {
-    if d.replicas < 0 || d.max_surge < 0 || d.max_unavailable < 0 {
-        return Err(ConnectError::invalid_argument("replicas, maxSurge and maxUnavailable must not be negative"));
+    for (what, count) in [("replicas", d.replicas), ("maxSurge", d.max_surge), ("maxUnavailable", d.max_unavailable)] {
+        validate_count(what, count)?;
     }
     if d.max_surge == 0 && d.max_unavailable == 0 {
         d.max_surge = 1;

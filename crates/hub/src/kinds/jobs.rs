@@ -1,7 +1,7 @@
 use atellar_api::v1::{self, JobPhase, RestartPolicy};
 use connectrpc::ConnectError;
 
-use super::containers::validate_template;
+use super::containers::{validate_count, validate_template};
 use crate::Hub;
 use crate::api::{Api, api};
 
@@ -30,8 +30,10 @@ impl Api for v1::Job {
 }
 
 pub(super) fn validate_job_spec(namespace: &str, spec: &mut v1::JobSpec) -> Result<(), ConnectError> {
-    if spec.completions < 0 || spec.parallelism < 0 || spec.backoff_limit < 0 {
-        return Err(ConnectError::invalid_argument("completions, parallelism and backoffLimit must not be negative"));
+    let counts =
+        [("completions", spec.completions), ("parallelism", spec.parallelism), ("backoffLimit", spec.backoff_limit)];
+    for (what, count) in counts {
+        validate_count(what, count)?;
     }
     for (value, default) in [(&mut spec.completions, 1), (&mut spec.parallelism, 1), (&mut spec.backoff_limit, 6)] {
         if *value == 0 {
