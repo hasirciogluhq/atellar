@@ -17,6 +17,17 @@ const PATHS: [(&str, &str, &str); 3] =
 /// The longest pause of traffic while something is upgraded.
 const PAUSE: u64 = 5;
 
+/// Sets up what is measured. Only these paths have to work: the old version of
+/// an upgrade may not bring up all others.
+async fn with_traffic<A: Access>(access: &A, timeouts: Timeouts) -> Result<Suite<'_, A>> {
+    let suite = Suite::new(access, timeouts).await?;
+    for (what, from, to) in PATHS {
+        timeouts.until(what, 120, async || suite.reaches(from, to).await.map(Some)).await?;
+    }
+    suite.service_balances().await?;
+    Ok(suite)
+}
+
 /// Fails unless the containers go on and traffic pauses for a moment at most
 /// while `change` runs.
 pub async fn undisturbed(
@@ -24,9 +35,7 @@ pub async fn undisturbed(
     timeouts: Timeouts,
     change: impl AsyncFnOnce() -> Result<()>,
 ) -> Result<()> {
-    let suite = Suite::new(access, timeouts).await?;
-    suite.every_path().await?;
-    suite.service_balances().await?;
+    let suite = with_traffic(access, timeouts).await?;
     let users = |tasks: BTreeSet<String>| tasks.into_iter().filter(|t| !t.starts_with("atellar-system_"));
     let before: Vec<_> = suite.all_tasks().await?.into_iter().flat_map(users).collect();
     let to = |node: &str| format!("http://{}:8080/", suite.ips[node]);
@@ -65,9 +74,7 @@ pub async fn undisturbed(
 pub async fn load(access: &impl Access, timeouts: Timeouts) -> Result<()> {
     const MIB: u32 = 1024;
     const REQUESTS: u32 = 300;
-    let suite = Suite::new(access, timeouts).await?;
-    suite.every_path().await?;
-    suite.service_balances().await?;
+    let suite = with_traffic(access, timeouts).await?;
     let run = async |namespace: &str, node: &str, script: &str| {
         let r = suite.in_web(namespace, node, "", &format!("sh -c {}", quote(script))).await?;
         ensure!(r.ok(), "{node}: {script}: {}{}", r.out, r.err);
