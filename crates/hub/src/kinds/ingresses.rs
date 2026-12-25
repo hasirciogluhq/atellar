@@ -4,13 +4,14 @@ use std::sync::Arc;
 use anyhow::{Context, anyhow};
 use atellar_api::enum_name;
 use atellar_api::v1::{self, BackendProtocol, IngressProtocol};
-use atellar_auth::SYSTEM_NAMESPACE;
+use atellar_auth::{SYSTEM_NAMESPACE, Verb};
 use atellar_store::{Error, ListOptions};
 use connectrpc::ConnectError;
 use http::{HeaderName, HeaderValue};
 use ipnet::IpNet;
 
 use crate::Hub;
+use crate::access::Access;
 use crate::acme::{certificate_name, check_certificate};
 use crate::api::{Api, api, valid_name};
 
@@ -25,6 +26,35 @@ impl Api for v1::Ingress {
     async fn update(&mut self, _: &Self, hub: &Hub) -> Result<(), ConnectError> {
         self.prepare(hub).await
     }
+
+    /// A host belongs to the namespace that used it first, a wildcard with all
+    /// hosts under it. Others could take over its traffic with a longer path or
+    /// a more specific host.
+    async fn authorize(&self, old: Option<&Self>, access: &Access, hub: &Hub) -> Result<(), ConnectError> {
+        let had = old.map_or(&[][..], |old| old.all_hosts());
+        let new: Vec<_> = self.all_hosts().iter().filter(|h| !had.contains(h)).collect();
+        if new.is_empty() {
+            return Ok(());
+        }
+        for other in hub.table::<v1::Ingress>().list(&ListOptions::default()).await? {
+            let namespace = &other.meta.namespace;
+            let same_class = other.class_name() == self.class_name();
+            if !same_class || *namespace == self.meta.namespace || access.allows("ingresses", Verb::Write, namespace) {
+                continue;
+            }
+            if let Some(host) = new.iter().find(|host| other.all_hosts().iter().any(|h| covers(h, host))) {
+                let message = format!("host {host} belongs to namespace {namespace}");
+                return Err(ConnectError::permission_denied(message));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether `pattern` is the host or a wildcard that matches it.
+fn covers(pattern: &str, host: &str) -> bool {
+    let parent = host.split_once('.').map(|(_, parent)| parent);
+    pattern == host || pattern.strip_prefix("*.").is_some_and(|domain| Some(domain) == parent)
 }
 
 /// The headers the ingress sets itself for each connection and message.

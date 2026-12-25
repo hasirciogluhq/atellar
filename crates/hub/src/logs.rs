@@ -7,7 +7,7 @@ use atellar_api::v1;
 use atellar_auth::Verb;
 use atellar_store::new_id;
 use connectrpc::{ConnectError, RequestContext, ServiceResult, ServiceStream};
-use futures::{Stream, TryStreamExt};
+use futures::{Stream, StreamExt, TryStreamExt};
 use tokio::sync::mpsc::{self, Receiver};
 use tokio::time::timeout;
 
@@ -55,6 +55,7 @@ impl Hub {
         ctx: &RequestContext,
         req: v1::LogsRequest,
     ) -> ServiceResult<ServiceStream<v1::LogLine>> {
+        let revoked = self.revoked(ctx).await?;
         self.authorize(ctx, "containers", Verb::Read, &req.namespace).await?;
         let container = self.table::<v1::Container>().get(&req.namespace, &req.name).await?;
         let cluster = container.status.cluster.clone();
@@ -64,10 +65,11 @@ impl Hub {
         {
             let (transport, config) = self.connect(&addr)?;
             let lines = v1::ContainerServiceClient::new(transport, config).logs_with_options(req, forward(ctx)).await?;
-            return self.stream(futures::stream::try_unfold(lines, |mut lines| async {
+            let lines = futures::stream::try_unfold(lines, |mut lines| async {
                 let Some(line) = lines.message().await? else { return Ok(None) };
                 Ok(Some((line.to_owned_message(), lines)))
-            }));
+            });
+            return self.stream(lines.take_until(revoked));
         }
 
         let (tx, answers) = mpsc::channel(QUEUE);
@@ -79,7 +81,7 @@ impl Hub {
         if !self.send_to_manager(&request.cluster, update(start)) {
             return Err(ConnectError::unavailable("the container's cluster is not connected"));
         }
-        self.stream(lines(request))
+        self.stream(lines(request).take_until(revoked))
     }
 
     /// Passes on an answer to the request it belongs to. A reader that is too

@@ -191,7 +191,7 @@ impl Hub {
     /// Creates and changes the resources and deletes other ones the owner has.
     /// Returns what is not ready yet.
     async fn apply_all(&self, owner: &Owner, resources: &[ResourceKind], owned: &Owned) -> Result<String> {
-        let access = Access::system();
+        let access = Access::system(&owner.0);
         let applied = join_all(resources.iter().map(async |resource| {
             let name = format!("{} {}", table(resource), meta(resource).name);
             let (applied, _) = apply(self, &access, resource, true).await.map_err(|e| anyhow!("{name}: {e}"))?;

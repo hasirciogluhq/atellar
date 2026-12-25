@@ -65,7 +65,8 @@ api! { ApiKeyService for ApiKey {
         ) -> ServiceResult<v1::CreateApiKeyResponse> {
             let key = request.to_owned_message().api_key;
             self.write(&ctx, (key.meta.namespace.clone(), key.meta.name.clone()), |hub, caller| async move {
-                hub.access(&caller).await?.check("api_keys", Verb::Write, "")?;
+                let access = hub.access(&caller).await?;
+                access.check("api_keys", Verb::Write, "")?;
                 let ty = match key.subject_type.as_known() {
                     Some(SubjectType::User) => {
                         hub.store.get(Kind::Users, "", &key.subject).await?;
@@ -77,6 +78,7 @@ api! { ApiKeyService for ApiKey {
                     }
                     _ => return Err(ConnectError::invalid_argument("API keys are created for users and automations")),
                 };
+                access.check_covers_all(&hub.grants(ty, &key.subject).await?)?;
                 Ok(hub.issue_key(ty, &key.subject, key.meta.labels.clone()).await?)
             })
             .await

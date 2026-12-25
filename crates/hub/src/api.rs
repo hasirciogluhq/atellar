@@ -2,10 +2,9 @@
 //! implements [`Api`] for its own rules and [`api!`] for its service.
 
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use atellar_api::v1;
-use atellar_auth::{Verb, principal};
+use atellar_auth::Verb;
 use atellar_store::{Error, Kind, ListOptions, Object, parse_selector, watch};
 use connectrpc::{ConnectError, RequestContext, Response, ServiceResult, ServiceStream};
 use futures::{Stream, StreamExt};
@@ -176,6 +175,7 @@ impl Hub {
         req: v1::WatchRequest,
         event: fn(v1::EventType, Option<T>) -> E,
     ) -> ServiceResult<ServiceStream<E>> {
+        let revoked = self.revoked(ctx).await?;
         let readable = self.readable::<T>(ctx, T::KIND.table(), &req.namespace).await?;
         let events = watch(&self.store, T::KIND, options(req.namespace, &req.label_selector)?).await?;
         let hub = self.clone();
@@ -185,7 +185,7 @@ impl Hub {
             let visible = object.as_ref().is_none_or(|o| readable(&o.meta().namespace));
             std::future::ready(visible.then(|| Ok(event(e.ty, object.map(|o| hub.shown(o))))))
         });
-        self.stream(events.take_until(expired(ctx)))
+        self.stream(events.take_until(revoked))
     }
 
     pub(crate) async fn create_object<T: Api>(
@@ -349,18 +349,6 @@ impl Hub {
         items: impl Stream<Item = Result<T>> + Send + 'static,
     ) -> ServiceResult<ServiceStream<T>> {
         Response::stream_ok(items.take_until(self.shutdown.clone().cancelled_owned()))
-    }
-}
-
-/// Waits until the credential of the caller expires.
-pub(crate) fn expired(ctx: &RequestContext) -> impl Future<Output = ()> + Send + 'static {
-    let left =
-        principal(ctx).and_then(|p| p.expires).map(|at| at.duration_since(SystemTime::now()).unwrap_or_default());
-    async move {
-        match left {
-            Some(left) => tokio::time::sleep(left).await,
-            None => std::future::pending().await,
-        }
     }
 }
 

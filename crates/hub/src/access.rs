@@ -12,6 +12,7 @@ use crate::Hub;
 use crate::api::Api;
 
 /// What a caller may do in each namespace.
+#[derive(PartialEq)]
 pub(crate) struct Access {
     name: String,
     /// Scopes with the namespace they are limited to, if any.
@@ -19,9 +20,10 @@ pub(crate) struct Access {
 }
 
 impl Access {
-    /// What the Hub itself may do.
-    pub fn system() -> Self {
-        Self::everywhere("hub", ADMIN_SCOPES)
+    /// What the Hub itself may do for the objects of a namespace.
+    pub fn system(namespace: &str) -> Self {
+        let scopes = ADMIN_SCOPES.iter().map(|s| (*s).to_owned()).collect();
+        Self { name: format!("namespace {namespace}"), grants: vec![(namespace.to_owned(), scopes)] }
     }
 
     fn everywhere(name: &str, scopes: &[&str]) -> Self {
@@ -43,13 +45,23 @@ impl Access {
 
     /// Denies unless every scope of `role` is granted, too.
     pub fn check_covers(&self, role: &v1::Role, namespace: &str) -> Result<(), ConnectError> {
+        self.check_scopes(&role.scopes, namespace, || format!("hand out role {}", role.meta.name))
+    }
+
+    /// Denies unless everything `other` may do is granted, too.
+    pub fn check_covers_all(&self, other: &Self) -> Result<(), ConnectError> {
+        let act = || format!("act as {}", other.name);
+        other.grants.iter().try_for_each(|(namespace, scopes)| self.check_scopes(scopes, namespace, act))
+    }
+
+    fn check_scopes(&self, scopes: &[String], namespace: &str, what: impl Fn() -> String) -> Result<(), ConnectError> {
         let held: Vec<_> = self.in_namespace(namespace).flatten().collect();
-        match role.scopes.iter().find(|scope| !covers(&held, scope)) {
+        match scopes.iter().find(|scope| !covers(&held, scope)) {
             None => Ok(()),
-            Some(scope) => Err(ConnectError::permission_denied(format!(
-                "{} may not hand out role {}: it grants {scope}",
-                self.name, role.meta.name
-            ))),
+            Some(scope) => {
+                let message = format!("{} may not {}: that grants {scope}", self.name, what());
+                Err(ConnectError::permission_denied(message))
+            }
         }
     }
 
@@ -77,15 +89,19 @@ impl Hub {
             let grants = self.workload_grant(&name, &caller.cluster).await?.into_iter().collect();
             return Ok(Access { name, grants });
         }
-        let of_caller =
-            ListOptions::field("subject_type", enum_name(caller.ty.into())).and_field("subject", caller.name.as_str());
+        self.grants(caller.ty, &name).await
+    }
+
+    /// What the role bindings of a user or automation allow.
+    pub(crate) async fn grants(&self, ty: SubjectType, name: &str) -> Result<Access, ConnectError> {
+        let of_subject = ListOptions::field("subject_type", enum_name(ty.into())).and_field("subject", name);
         let mut grants = Vec::new();
-        for binding in self.table::<v1::RoleBinding>().list(&of_caller).await? {
+        for binding in self.table::<v1::RoleBinding>().list(&of_subject).await? {
             if let Some(role) = self.table::<v1::Role>().find("", &binding.role).await? {
                 grants.push((binding.scope_namespace.clone(), role.scopes.clone()));
             }
         }
-        Ok(Access { name, grants })
+        Ok(Access { name: name.to_owned(), grants })
     }
 
     /// What the workload `<namespace>/<kind>/<name>` may do: the scopes of its
@@ -131,6 +147,48 @@ impl Hub {
         };
         let role = self.table::<v1::Role>().find("", role).await?;
         Ok(role.map(|role| (namespace.to_owned(), role.scopes.clone())))
+    }
+
+    /// Waits until the caller of a stream loses its credential or its rights
+    /// change. Streams end then: they were allowed by what was true at their
+    /// start. Called before their other checks, so no change is missed.
+    pub(crate) async fn revoked(
+        &self,
+        ctx: &RequestContext,
+    ) -> Result<impl Future<Output = ()> + Send + 'static + use<>, ConnectError> {
+        let (hub, caller, mut events) = (self.clone(), caller(ctx)?, self.store.subscribe());
+        let access = self.access(&caller).await?;
+        Ok(async move {
+            let left = caller.expires.map(|at| at.duration_since(SystemTime::now()).unwrap_or_default());
+            let changed = async {
+                // Without the events nobody knows.
+                while let Some(event) = events.recv().await {
+                    let relevant = matches!(event.kind, Kind::ApiKeys | Kind::Users | Kind::Roles | Kind::RoleBindings);
+                    if relevant && !hub.still_allows(&caller, &access).await.unwrap_or(false) {
+                        break;
+                    }
+                }
+            };
+            tokio::select! {
+                () = changed => {}
+                () = tokio::time::sleep(left.unwrap_or_default()), if left.is_some() => {}
+            }
+        })
+    }
+
+    async fn still_allows(&self, caller: &Principal, access: &Access) -> Result<bool, ConnectError> {
+        if let Some(key) = &caller.key_hash
+            && self.table::<v1::ApiKey>().find("", key).await?.is_none()
+        {
+            return Ok(false);
+        }
+        if caller.ty == SubjectType::User
+            && caller.scopes.is_none()
+            && self.table::<v1::User>().find("", &caller.name).await?.is_none_or(|user| user.disabled)
+        {
+            return Ok(false);
+        }
+        Ok(self.access(caller).await? == *access)
     }
 
     /// Checks one action of the caller of a request.

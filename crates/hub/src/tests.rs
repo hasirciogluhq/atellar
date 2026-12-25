@@ -53,6 +53,9 @@ macro_rules! on_every_store {
 on_every_store!(
     namespaces,
     authorization,
+    no_escalation,
+    revoked_watches,
+    ingress_hosts,
     join_flow,
     secrets_are_sealed,
     deployment_rollback,
@@ -349,6 +352,128 @@ async fn authorization([store, _]: Stores) {
     assert_eq!(code(limited.roles.create_role(request).await), Some(ErrorCode::PermissionDenied));
     let mine = v1::ListRequest { namespace: SYSTEM_NAMESPACE.into(), ..Default::default() };
     limited.configs.list_configs(mine).await.unwrap();
+}
+
+/// Whoever manages roles, bindings or keys can hand out only what they have.
+async fn no_escalation([store, _]: Stores) {
+    let hub = TestHub::start_on(store).await;
+    let admin = hub.admin();
+    let role = |name: &str, scopes: &[&str]| {
+        let role = v1::Role { meta: named(name).into(), scopes: strings(scopes), ..Default::default() };
+        v1::CreateRoleRequest { role: role.into(), ..Default::default() }
+    };
+    let own = ["read", "roles:write", "role_bindings:write", "api_keys:write", "users:write"];
+    admin.roles.create_role(role("people", &own)).await.unwrap();
+    let hr = hub.client(&hub.user("harriet", "people", "").await);
+    hub.user("boss", "admin", "").await;
+
+    let binding = |name: &str, subject: &str, role: &str| {
+        let binding = v1::RoleBinding {
+            meta: named(name).into(),
+            subject_type: SubjectType::User.into(),
+            subject: subject.into(),
+            role: role.into(),
+            ..Default::default()
+        };
+        v1::CreateRoleBindingRequest { role_binding: binding.into(), ..Default::default() }
+    };
+    let key = |subject: &str| {
+        let key = v1::ApiKey { subject_type: SubjectType::User.into(), subject: subject.into(), ..Default::default() };
+        v1::CreateApiKeyRequest { api_key: key.into(), ..Default::default() }
+    };
+    let denied = Some(ErrorCode::PermissionDenied);
+    assert_eq!(code(hr.role_bindings.create_role_binding(binding("up", "harriet", "admin")).await), denied);
+    assert_eq!(code(hr.roles.create_role(role("mine", &["secrets:read"])).await), denied);
+    let mut people = admin.roles.get_role(get("", "people")).await.unwrap().into_owned();
+    people.scopes.push("admin".into());
+    assert_eq!(code(hr.roles.update_role(people).await), denied);
+    assert_eq!(code(hr.api_keys.create_api_key(key("boss")).await), denied);
+
+    // What they have themselves is fine.
+    let request = v1::User { meta: named("newbie").into(), ..Default::default() };
+    let request = v1::CreateUserRequest { user: request.into(), ..Default::default() };
+    hr.users.create_user(request.clone()).await.unwrap();
+    hr.roles.create_role(role("readers", &["read"])).await.unwrap();
+    hr.role_bindings.create_role_binding(binding("newbie", "newbie", "viewer")).await.unwrap();
+    hr.api_keys.create_api_key(key("newbie")).await.unwrap();
+
+    // Another user of the same name starts without rights.
+    hr.users.delete_user(delete("", "newbie")).await.unwrap();
+    hr.users.create_user(request).await.unwrap();
+    let secret = hr.api_keys.create_api_key(key("newbie")).await.unwrap().into_owned().secret;
+    assert_eq!(code(hub.client(&secret).nodes.list_nodes(v1::ListRequest::default()).await), denied);
+}
+
+/// An open watch ends when its caller loses the key or the rights for it.
+async fn revoked_watches([store, _]: Stores) {
+    let hub = TestHub::start_on(store).await;
+    let admin = hub.admin();
+    for (user, what) in [("a", "key"), ("b", "binding"), ("c", "user"), ("d", "disabled")] {
+        let secret = hub.user(user, "viewer", "").await;
+        let mut watch = hub.client(&secret).namespaces.watch_namespaces(v1::WatchRequest::default()).await.unwrap();
+        assert!(watch.message().await.unwrap().is_some());
+        // Of somebody else.
+        hub.user(&format!("{user}-2"), "viewer", "").await;
+        assert!(
+            timeout(Duration::from_millis(200), async { while watch.message().await.unwrap().is_some() {} })
+                .await
+                .is_err()
+        );
+        match what {
+            "key" => drop(admin.api_keys.delete_api_key(delete("", &atellar_auth::hash(&secret))).await.unwrap()),
+            "binding" => {
+                drop(admin.role_bindings.delete_role_binding(delete("", &format!("{user}-viewer"))).await.unwrap());
+            }
+            "user" => drop(admin.users.delete_user(delete("", user)).await.unwrap()),
+            _ => {
+                let mut user = admin.users.get_user(get("", user)).await.unwrap().into_owned();
+                user.disabled = true;
+                admin.users.update_user(user).await.unwrap();
+            }
+        }
+        let ended = timeout(Duration::from_secs(5), async { while watch.message().await.unwrap().is_some() {} });
+        assert!(ended.await.is_ok(), "{what}");
+    }
+}
+
+/// A host belongs to one namespace unless the caller may change both.
+async fn ingress_hosts([store, _]: Stores) {
+    let hub = TestHub::start_on(store).await;
+    let admin = hub.admin();
+    for name in ["shop", "evil"] {
+        let namespace = v1::Namespace { meta: named(name).into(), ..Default::default() };
+        create_namespace(&admin, namespace).await.unwrap();
+    }
+    let evil = hub.client(&hub.user("eve", "deployer", "evil").await);
+    let ingress = |namespace: &str, name: &str, host: &str, path: &str| {
+        let ingress = v1::Ingress {
+            meta: v1::Meta { namespace: namespace.into(), name: name.into(), ..Default::default() }.into(),
+            host: host.into(),
+            // Wildcards have no automatic certificate.
+            path: if host.starts_with('*') { String::new() } else { path.into() },
+            tls_passthrough: host.starts_with('*'),
+            service: "web".into(),
+            service_port: 80,
+            ..Default::default()
+        };
+        v1::CreateIngressRequest { ingress: ingress.into(), ..Default::default() }
+    };
+    for (name, host) in [("exact", "shop.com"), ("wildcard", "*.shop.com")] {
+        admin.ingresses.create_ingress(ingress("shop", name, host, "/")).await.unwrap();
+    }
+    for (name, host, allowed) in [
+        ("path", "shop.com", false),
+        ("specific", "login.shop.com", false),
+        ("deeper", "a.b.shop.com", true),
+        ("other", "evil.com", true),
+    ] {
+        let created = evil.ingresses.create_ingress(ingress("evil", name, host, "/login")).await;
+        assert_eq!(code(created), (!allowed).then_some(ErrorCode::PermissionDenied), "{name}");
+    }
+    let mut other = evil.ingresses.get_ingress(get("evil", "other")).await.unwrap().into_owned();
+    other.host = "shop.com".into();
+    assert_eq!(code(evil.ingresses.update_ingress(other).await), Some(ErrorCode::PermissionDenied));
+    admin.ingresses.create_ingress(ingress("evil", "shared", "shop.com", "/evil")).await.unwrap();
 }
 
 async fn join_flow([store, _]: Stores) {

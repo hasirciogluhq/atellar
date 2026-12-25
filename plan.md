@@ -185,7 +185,7 @@ The goal: a lost node's work moves elsewhere, and the same replica never runs tw
 2. Before declaring it lost, the Manager asks the node's peers whether they still reach it over the backbone. A node that peers still reach is only cut off from the Manager and stays `NotReady`.
 3. A node unreachable by the Manager **and** its peers for `nodeLostAfter` (default 5m) becomes `Lost`. Deployment replicas, Job containers and Containers with `failurePolicy: Reschedule` (the default) are recreated elsewhere with new names and IPs. DaemonSet containers and Containers with `failurePolicy: Stay` are never moved.
 4. **Self-fencing** on the node side: an agent that reaches neither its Manager nor a majority of its peers for `fenceAfter` (default 4m, always < `nodeLostAfter`) stops its reschedulable containers. A Manager outage alone never stops anything (peers are still reachable), and a single-node cluster never fences.
-5. When a lost node returns it reports its containers; those that were replaced are deleted, the rest are adopted, and the node becomes `Ready`. Their old IPs are only reused after the 10 minute cooldown.
+5. When a lost node returns it reports its containers; those that were replaced are deleted, the rest go on, and the node becomes `Ready`. A Manager that lost its state gets its nodes from the Hub and waits up to 30 seconds for their containers. It takes over only those that a workload in the Hub makes exactly like this, with addresses of their namespace: a node cannot invent containers to get their Secrets. Their old IPs are only reused after the 10 minute cooldown.
 
 # Networking
 
@@ -420,7 +420,7 @@ client ─TLS─► ingress (edge, L7 or L4)
 
 - **Edge** (`atellar ingress`): TLS, HTTP routing, ACME. Holds only the route table pushed by its Manager; no VRFs, no `remote` map.
 - **Origin** (inside `atellar agent`, `crates/origin`): accepts tunnels only from identities with the `ingress` workload scope and only to endpoints on its own node, then splices bytes to the container through the local VRF (present because the container runs there). Multiplexed: one HTTP/2 connection per edge↔node pair, one stream per client connection.
-- Ingress objects (`host`, `path` → Service + port) are global like namespaces, so every ingress instance in every cluster knows every route. Traffic may enter any ingress node in any cluster; the Hub peers ingress nodes with the nodes hosting their backends.
+- Ingress objects (`host`, `path` → Service + port) are global like namespaces, so every ingress instance in every cluster knows every route. A host belongs to the namespace that used it first, a wildcard with the hosts under it; to use it in another namespace, the caller needs `ingresses:write` in both. Traffic may enter any ingress node in any cluster; the Hub peers ingress nodes with the nodes hosting their backends.
 - **L4 ingress**: `Ingress{protocol: tcp, port: N}` maps a public port on ingress nodes to a Service over the same tunnel (databases, non-HTTP protocols). Optional PROXY protocol v2 header so the backend sees the client address. UDP is out of scope for now.
 - TLS: automatic Let's Encrypt (ACME HTTP-01 and TLS-ALPN-01, alternating on retries). One instance per hostname runs the ACME order under a Hub lease (`acme/<host>`, 2 minutes, renewed by the holder). Challenges are Configs `acme-<hash>` in the system namespace, so every instance in every cluster can answer them; the holder asks the ACME server to validate only once the challenge is back in its own feed. Certificates are Secrets `tls-<host>-<hash>` in the system namespace and set `certificate_ready` on the host's Ingresses. The Hub's `--acme-directory`, `--acme-email` and `--acme-ca` reach the ingress DaemonSet (the CA as a mounted Config).
 - HTTP → HTTPS redirect, HTTP/2, WebSocket, configurable timeouts.
@@ -476,6 +476,8 @@ TLS everywhere with a pinned CA (kubeadm-style `sha256:` pin) and bearer API key
 Actions are defined in code; each action is granted by one or more scopes (`map[Action][]Scope`).
 
 - Node, Manager and workload principals have fixed scope sets in code.
+- Nobody can hand out more than they have: whoever creates or changes a role, a role binding, an API key or a container with a role needs all its scopes in that namespace.
+- An open watch, log or flow stream ends when its credential expires or is revoked, or the rights of its caller change.
 - Users and automations get scopes from the database:
   - `roles`: `id`, `name`, `scopes TEXT[]`; built-in roles (`admin`, `viewer`, `deployer`) seeded by a migration, custom roles created through the API.
   - `role_bindings`: `subject_type`, `subject_id`, `role_id`, `namespace_id` (NULL = all namespaces).

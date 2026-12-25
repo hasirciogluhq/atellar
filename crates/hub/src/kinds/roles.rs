@@ -4,6 +4,7 @@ use connectrpc::ConnectError;
 
 use super::system_object;
 use crate::Hub;
+use crate::access::Access;
 use crate::api::{Api, api};
 
 impl Api for v1::Role {
@@ -16,6 +17,11 @@ impl Api for v1::Role {
         changeable(old)?;
         self.builtin = false;
         validate(self)
+    }
+
+    /// Nobody can give more than they have, also not to themselves.
+    async fn authorize(&self, _: Option<&Self>, access: &Access, _: &Hub) -> Result<(), ConnectError> {
+        access.check_covers(self, "")
     }
 
     async fn remove(&self, _: &Hub) -> Result<(), ConnectError> {

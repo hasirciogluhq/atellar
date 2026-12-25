@@ -7,7 +7,7 @@ use connectrpc::{ConnectError, RequestContext, Response, ServiceRequest, Service
 use super::custom_kinds::fill;
 use crate::Hub;
 use crate::access::{Access, caller};
-use crate::api::{Api, expired, options, target, valid_name};
+use crate::api::{Api, options, target, valid_name};
 use crate::template::{Template, apply, spec, table};
 
 /// Stored as `<kind>/<name>`; only the API shows the name alone.
@@ -46,10 +46,10 @@ impl Api for v1::CustomObject {
         }
         let kind = hub.kind(&self.kind).await?;
         for resource in Template::parse(&kind.template).and_then(|t| t.sample(&kind)).unwrap_or_default() {
-            if let Some(spec) = spec(&resource) {
             if let ResourceKind::AccessGrant(_) = resource {
                 access.check(table(&resource), Verb::Write, &self.meta.namespace)?;
             }
+            if let Some(spec) = spec(&resource) {
                 hub.check_role(access, &self.meta.namespace, &spec.role).await?;
             }
         }
@@ -117,6 +117,7 @@ impl v1::ObjectService for Hub {
         request: ServiceRequest<'_, v1::WatchObjectsRequest>,
     ) -> ServiceResult<ServiceStream<v1::ObjectEvent>> {
         let req = request.to_owned_message();
+        let revoked = self.revoked(&ctx).await?;
         let readable = self.readable::<v1::CustomObject>(&ctx, &resource(&req.kind), &req.namespace).await?;
         self.kind(&req.kind).await?;
         let opts = options(req.namespace, &req.label_selector)?.and_field("kind", &req.kind);
@@ -156,7 +157,7 @@ impl v1::ObjectService for Hub {
             let event = v1::ObjectEvent { r#type: e.ty.into(), object, ..Default::default() };
             std::future::ready(visible.then_some(Ok(event)))
         });
-        self.stream(futures::StreamExt::take_until(events, expired(&ctx)))
+        self.stream(futures::StreamExt::take_until(events, revoked))
     }
 
     async fn create_object(

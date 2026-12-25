@@ -25,6 +25,7 @@ impl v1::FlowService for Hub {
         request: ServiceRequest<'_, v1::FlowsRequest>,
     ) -> ServiceResult<ServiceStream<v1::Flow>> {
         let req = request.to_owned_message();
+        let revoked = self.revoked(&ctx).await?;
         self.authorize(&ctx, "flows", Verb::Read, &req.namespace).await?;
         let filter = req.clone();
         let local = self.flows.subscribe_filtered(move |f| flow_matches(f, &filter));
@@ -37,7 +38,7 @@ impl v1::FlowService for Hub {
         // The Hubs that are alive now; flows of Hubs started later are missing.
         let peers = if is_forwarded(&ctx) { Vec::new() } else { self.peers().await };
         let remote = peers.into_iter().map(|addr| self.clone().peer_flows(addr, &ctx, req.clone()).boxed());
-        self.stream(select_all(remote.chain([local.boxed()])))
+        self.stream(select_all(remote.chain([local.boxed()])).take_until(revoked))
     }
 }
 

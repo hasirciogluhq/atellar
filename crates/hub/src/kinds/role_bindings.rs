@@ -3,6 +3,7 @@ use atellar_store::Kind;
 use connectrpc::ConnectError;
 
 use crate::Hub;
+use crate::access::Access;
 use crate::api::{Api, api};
 
 impl Api for v1::RoleBinding {
@@ -22,6 +23,11 @@ impl Api for v1::RoleBinding {
 
     async fn update(&mut self, _: &Self, hub: &Hub) -> Result<(), ConnectError> {
         self.prepare(hub).await
+    }
+
+    /// Nobody can give more than they have, also not to themselves.
+    async fn authorize(&self, _: Option<&Self>, access: &Access, hub: &Hub) -> Result<(), ConnectError> {
+        hub.check_role(access, &self.scope_namespace, &self.role).await
     }
 }
 

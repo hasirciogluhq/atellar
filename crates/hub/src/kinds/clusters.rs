@@ -49,9 +49,19 @@ impl Hub {
 
     /// Deletes every API key of a subject.
     pub(crate) async fn revoke_keys(&self, ty: v1::SubjectType, subject: &str) -> Result<(), ConnectError> {
+        self.delete_of_subject(Kind::ApiKeys, ty, subject).await
+    }
+
+    /// Deletes the API keys or role bindings of a subject.
+    pub(crate) async fn delete_of_subject(
+        &self,
+        kind: Kind,
+        ty: v1::SubjectType,
+        subject: &str,
+    ) -> Result<(), ConnectError> {
         let of_subject = ListOptions::field("subject_type", enum_name(ty.into())).and_field("subject", subject);
-        for key in self.store.list(Kind::ApiKeys, &of_subject).await? {
-            self.discard(Kind::ApiKeys, "", &key.meta().name).await?;
+        for object in self.store.list(kind, &of_subject).await? {
+            self.discard(kind, "", &object.meta().name).await?;
         }
         Ok(())
     }
