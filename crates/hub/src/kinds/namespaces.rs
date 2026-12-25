@@ -66,9 +66,28 @@ impl Api for v1::Namespace {
                 hub.discard(kind, name, &object.meta().name).await?;
             }
         }
-        // A later namespace of this name must not inherit its access.
-        for grant in hub.store.list(Kind::AccessGrants, &ListOptions::field("from_namespace", name)).await? {
-            hub.discard(Kind::AccessGrants, &grant.meta().namespace, &grant.meta().name).await?;
+        hub.close_grants(name).await
+    }
+
+    /// A grant may have come between `remove` and the delete.
+    async fn written(&self, hub: &Hub) {
+        let name = &self.meta.name;
+        let closed = match hub.table::<Self>().find("", name).await {
+            Ok(None) => hub.close_grants(name).await,
+            found => found.map(drop).map_err(Into::into),
+        };
+        if let Err(e) = closed {
+            tracing::warn!("delete the AccessGrants to namespace {name}: {e:#}");
+        }
+    }
+}
+
+impl Hub {
+    /// Deletes the AccessGrants to a namespace: a later one of this name must not
+    /// inherit its access.
+    async fn close_grants(&self, name: &str) -> Result<(), ConnectError> {
+        for grant in self.store.list(Kind::AccessGrants, &ListOptions::field("from_namespace", name)).await? {
+            self.discard(Kind::AccessGrants, &grant.meta().namespace, &grant.meta().name).await?;
         }
         Ok(())
     }

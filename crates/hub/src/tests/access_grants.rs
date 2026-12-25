@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use atellar_api::v1::ServiceMode;
 
 use super::custom_kinds::{create_kind, create_object, create_role};
@@ -137,16 +139,10 @@ pub(super) async fn access_grants([store, _]: Stores) {
 
     // A namespace of the same name starts without the rights of the deleted one.
     admin.namespaces.delete_namespace(delete("", "platform")).await.unwrap();
-    let mut left: Vec<_> = admin
-        .access_grants
-        .list_access_grants(v1::ListRequest { namespace: "cust".into(), ..Default::default() })
-        .await
-        .unwrap()
-        .into_owned()
-        .items
-        .iter()
-        .map(|g| g.meta.name.clone())
-        .collect();
-    left.sort();
-    assert_eq!(left, ["b", "c"]);
+    until("its grants are gone", async || {
+        let request = v1::ListRequest { namespace: "cust".into(), ..Default::default() };
+        let left = admin.access_grants.list_access_grants(request).await.unwrap().into_owned().items;
+        left.iter().map(|g| g.meta.name.as_str()).collect::<BTreeSet<_>>() == BTreeSet::from(["b", "c"])
+    })
+    .await;
 }

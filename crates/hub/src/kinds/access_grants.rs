@@ -1,5 +1,5 @@
 use atellar_api::v1::{self, NetworkType, ServiceMode};
-use atellar_store::ListOptions;
+use atellar_store::{ListOptions, Object as _};
 use connectrpc::ConnectError;
 
 use crate::Hub;
@@ -38,6 +38,14 @@ impl Api for v1::AccessGrant {
     }
 
     async fn written(&self, hub: &Hub) {
+        // The namespace may have been deleted since `prepare` saw it; its own
+        // `written` misses a grant that was stored later.
+        if let Ok(None) = hub.table::<v1::Namespace>().find("", &self.from_namespace).await {
+            if let Err(e) = hub.discard(Self::KIND, &self.meta.namespace, &self.meta.name).await {
+                tracing::warn!("delete AccessGrant {}/{}: {e:#}", self.meta.namespace, self.meta.name);
+            }
+            return;
+        }
         for granted in &self.services {
             hub.expose(&self.meta.namespace, &granted.service).await;
         }
