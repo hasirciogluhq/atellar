@@ -79,7 +79,7 @@ What the agent keeps on the node:
 |------|----------|
 | containerd namespace `atellar` | the node's containers and images |
 | `/var/log/atellar/containers/<namespace>/<name>.log` | container output, Docker json-file lines, rotated at 10 MB, 5 files |
-| `/var/lib/atellar` | specs of the node's containers, for agent restarts |
+| `/var/lib/atellar` | specs of the node's containers and its relay sessions, for agent restarts |
 | `/run/atellar` | Config and Secret files, `resolv.conf` of containers (tmpfs) |
 | `/run/netns/<namespace>_<name>` | container network namespaces |
 | `/sys/fs/bpf/atellar` | pinned eBPF programs and maps |
