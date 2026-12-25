@@ -16,7 +16,7 @@ use nix::mount::{MntFlags, MsFlags, mount, umount2};
 use tokio::net::TcpListener;
 use tokio_util::task::AbortOnDropHandle;
 
-use crate::records::Records;
+use crate::records::{Asker, Records};
 use crate::resolver::{Resolver, Transport, read_message, write_message};
 use crate::server::Server;
 use crate::socket::Sockets;
@@ -28,6 +28,11 @@ const B: u32 = 11;
 /// Private namespaces.
 const P1: u32 = 20;
 const P2: u32 = 21;
+
+/// A container of a namespace, `None` for ID 0. No grant names its address.
+fn asker(namespace: u32) -> Option<Asker> {
+    (namespace != 0).then_some(Asker { namespace, address: "192.0.2.99".parse().unwrap() })
+}
 
 /// Namespaces a, b (Default), p1, p2 (Private) with a record "web" each, plus
 /// records "API" in a and "empty" in b.
@@ -81,7 +86,7 @@ fn addresses(message: &Message) -> Vec<String> {
 #[test]
 fn lookup() {
     let records = records();
-    for (desc, asker, name, want) in [
+    for (desc, from, name, want) in [
         ("same namespace", A, "web", Some(&["192.0.2.10"][..])),
         ("same name, other namespace", B, "web", Some(&["192.0.2.11"])),
         ("private namespaces with the same name", P1, "web", Some(&["192.0.2.20"])),
@@ -105,12 +110,57 @@ fn lookup() {
         ("asker namespace unknown to the index", 99, "web.a", None),
     ] {
         let labels: Vec<_> = name.split('.').filter(|l| !l.is_empty()).collect();
-        let got = records.lookup(asker, &labels).map(|a| &a.ipv4[..]);
+        let got = records.lookup(asker(from).unwrap(), &labels).map(|a| &a.ipv4[..]);
         let want = want.map(|w| w.iter().map(|a| a.parse().unwrap()).collect::<Vec<Ipv4Addr>>());
-        assert_eq!(got, want.as_deref(), "{desc}: {asker} {name}");
+        assert_eq!(got, want.as_deref(), "{desc}: {from} {name}");
     }
-    assert!(records.lookup(A, &["api"]).unwrap().ipv6.is_empty());
-    assert_eq!(records.lookup(A, &["web"]).unwrap().ipv6, ["2001:db8::10".parse::<Ipv6Addr>().unwrap()]);
+    assert!(records.lookup(asker(A).unwrap(), &["api"]).unwrap().ipv6.is_empty());
+    assert_eq!(
+        records.lookup(asker(A).unwrap(), &["web"]).unwrap().ipv6,
+        ["2001:db8::10".parse::<Ipv6Addr>().unwrap()]
+    );
+}
+
+/// Names of a Private namespace exist only for the containers a grant names.
+#[test]
+fn granted_names() {
+    let ns = |name: &str, id, network_type: v1::NetworkType| {
+        let meta = v1::Meta { name: name.into(), ..Default::default() }.into();
+        resource(v1::Namespace { meta, namespace_id: id, network_type: network_type.into(), ..Default::default() })
+    };
+    let record = |name: &str, ipv4: &str, sources: &[&str]| {
+        let sources = sources.iter().map(|s| s.to_string()).collect();
+        let (name, ipv4) = (name.into(), vec![ipv4.into()]);
+        resource(v1::DNSRecord { namespace_id: P1, name, ipv4, sources, ..Default::default() })
+    };
+    let records = Records::new(
+        [
+            ns("a", A, v1::NetworkType::Default),
+            ns("p1", P1, v1::NetworkType::Private),
+            ns("p2", P2, v1::NetworkType::Private),
+            record("web", "10.7.0.2", &[]),
+            record("db", "10.7.0.3", &[]),
+            record("web", "10.96.0.1", &["10.1.0.2", "fd00::2"]),
+        ]
+        .iter(),
+    );
+    for (namespace, address, name, want) in [
+        (A, "10.1.0.2", "web.p1", Some(Some("10.96.0.1"))),
+        (A, "fd00::2", "web.p1", Some(Some("10.96.0.1"))),
+        (A, "10.1.0.2", "p1", Some(None)),
+        (A, "10.1.0.2", "db.p1", None),
+        (A, "10.1.0.2", "p2", None),
+        (A, "10.1.0.3", "web.p1", None),
+        (A, "10.1.0.3", "p1", None),
+        // The namespace itself sees its own addresses, whatever theirs are.
+        (P1, "10.1.0.2", "web.p1", Some(Some("10.7.0.2"))),
+        (P2, "10.1.0.2", "web.p1", None),
+    ] {
+        let asker = Asker { namespace, address: address.parse().unwrap() };
+        let labels: Vec<_> = name.split('.').collect();
+        let got = records.lookup(asker, &labels).map(|a| a.ipv4.first().map(|a| a.to_string()));
+        assert_eq!(got, want.map(|w| w.map(str::to_owned)), "{namespace} {address} {name}");
+    }
 }
 
 /// A resolver on 127.0.0.1 that answers every query with 198.51.100.1 over
@@ -159,7 +209,7 @@ async fn resolve() {
     let unsynced = &resolver(vec![up], None);
     let down = &resolver(vec![closed], Some(records()));
     let failover = &resolver(vec![closed, up], Some(records()));
-    for (desc, resolver, asker, name, ty, transport, code, want) in [
+    for (desc, resolver, from, name, ty, transport, code, want) in [
         ("A same namespace", synced, A, "web.atellar.internal.", V4, Udp, NoError, &["192.0.2.10"][..]),
         ("AAAA same namespace", synced, A, "web.atellar.internal.", V6, Udp, NoError, &["2001:db8::10"]),
         ("case insensitive", synced, B, "WEB.Atellar.INTERNAL.", V4, Udp, NoError, &["192.0.2.11"]),
@@ -184,7 +234,7 @@ async fn resolve() {
         ("cluster names without upstream", down, A, "web.atellar.internal.", V4, Udp, NoError, &["192.0.2.10"]),
     ] {
         let query = query(name, ty);
-        let answer = resolver.resolve(&query.to_vec().unwrap(), asker, transport).await.unwrap();
+        let answer = resolver.resolve(&query.to_vec().unwrap(), asker(from), transport).await.unwrap();
         let answer = Message::from_vec(&answer).unwrap();
         assert_eq!(answer.metadata.response_code, code, "{desc}");
         assert_eq!(addresses(&answer), want, "{desc}");
@@ -208,7 +258,7 @@ async fn odd_messages() {
         ("an answer", answer.to_vec().unwrap(), None),
         ("garbage", vec![1; 5], None),
     ] {
-        let got = resolver.resolve(&message, A, Transport::Udp).await;
+        let got = resolver.resolve(&message, asker(A), Transport::Udp).await;
         assert_eq!(got.map(|m| Message::from_vec(&m).unwrap().metadata.response_code), want, "{desc}");
     }
 }
@@ -236,7 +286,7 @@ async fn truncates_to_what_the_client_accepts() {
             edns.set_max_payload(size);
             query.set_edns(edns);
         }
-        let bytes = resolver.resolve(&query.to_vec().unwrap(), A, transport).await.unwrap();
+        let bytes = resolver.resolve(&query.to_vec().unwrap(), asker(A), transport).await.unwrap();
         let answer = Message::from_vec(&bytes).unwrap();
         assert!(bytes.len() <= max, "{ty} {edns:?}: {}", bytes.len());
         assert_eq!((answer.answers.len(), answer.metadata.truncation), (fit, fit < 100), "{ty} {transport:?} {edns:?}");
@@ -331,7 +381,7 @@ async fn identifies_containers_behind_vrfs() {
     let bpffs = BpfFs::mount();
     let mut datapath = Datapath::open(bpffs.0.path(), Ipv4Addr::new(100, 64, 0, 1)).unwrap();
     for (zone, id) in (1..).zip([1, P1, P2]) {
-        node.endpoints.ensure_domain(Domain { id, zone, egress: false }).await.unwrap();
+        node.endpoints.ensure_domain(Domain { id, zone, egress: false, public: false }).await.unwrap();
     }
     let mut containers: Vec<(&str, PathBuf)> = Vec::new();
     for (name, domain, namespace_id, ipv4, ipv6) in [

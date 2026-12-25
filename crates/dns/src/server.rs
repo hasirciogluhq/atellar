@@ -8,6 +8,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
+use crate::records::Asker;
 use crate::resolver::{Resolver, Transport, read_message, write_message};
 use crate::socket::{Peers, Sockets, Udp};
 
@@ -88,7 +89,7 @@ impl Server {
             Ok(veth) => self.asker(veth, peer.ip()),
             Err(e) => {
                 tracing::debug!(%peer, "interface of a dns client: {e:#}");
-                0
+                None
             }
         };
         loop {
@@ -98,16 +99,15 @@ impl Server {
         }
     }
 
-    /// The namespace of the container behind host veth `ifindex` if `source`
-    /// is its address, else 0 (the reserved namespace ID): host processes and
-    /// containers the agent has not registered yet.
-    fn asker(&self, ifindex: u32, source: IpAddr) -> u32 {
+    /// The container behind host veth `ifindex` if `address` is its own. `None`
+    /// for host processes and containers the agent has not registered yet.
+    fn asker(&self, ifindex: u32, address: IpAddr) -> Option<Asker> {
         match self.endpoints.lookup(ifindex) {
-            Ok(Some(e)) if source == e.ipv4 || source == e.ipv6 => e.namespace_id,
-            Ok(_) => 0,
+            Ok(Some(e)) if address == e.ipv4 || address == e.ipv6 => Some(Asker { namespace: e.namespace_id, address }),
+            Ok(_) => None,
             Err(e) => {
                 tracing::warn!(ifindex, "endpoint lookup: {e:#}");
-                0
+                None
             }
         }
     }

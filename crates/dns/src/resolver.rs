@@ -11,7 +11,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::time::timeout;
 
-use crate::records::{Addresses, Records};
+use crate::records::{Addresses, Asker, Records};
 
 /// Short: records follow containers that come and go.
 const TTL: u32 = 5;
@@ -35,9 +35,9 @@ pub struct Resolver {
 }
 
 impl Resolver {
-    /// The answer to one query from a container of namespace `asker`, 0 when
-    /// the asker is not a known container. `None` for what is not a query.
-    pub async fn resolve(&self, query: &[u8], asker: u32, transport: Transport) -> Option<Vec<u8>> {
+    /// The answer to one query; `asker` is `None` when it is not a known
+    /// container. `None` for what is not a query.
+    pub async fn resolve(&self, query: &[u8], asker: Option<Asker>, transport: Transport) -> Option<Vec<u8>> {
         let request = Message::from_vec(query).ok().filter(|m| m.metadata.message_type == MessageType::Query)?;
         if let Some(answer) = self.answer(&request, asker) {
             let max = match transport {
@@ -62,7 +62,7 @@ impl Resolver {
     /// names are forwarded for them: only processes on this node can reach the
     /// server (its addresses are local to the VRFs only), and they can reach
     /// the upstreams anyway.
-    fn answer(&self, request: &Message, asker: u32) -> Option<Message> {
+    fn answer(&self, request: &Message, asker: Option<Asker>) -> Option<Message> {
         if request.metadata.op_code != OpCode::Query {
             return Some(reply(request, ResponseCode::NotImp));
         }
@@ -77,10 +77,10 @@ impl Resolver {
             edns.set_max_payload(MAX_UDP);
             answer.set_edns(edns);
         }
-        answer.metadata.response_code = match &*self.records.load() {
-            _ if asker == 0 => ResponseCode::Refused,
-            None => ResponseCode::ServFail,
-            Some(records) => match lookup(records, asker, &self.domain, query.name()) {
+        answer.metadata.response_code = match (asker, &*self.records.load()) {
+            (None, _) => ResponseCode::Refused,
+            (_, None) => ResponseCode::ServFail,
+            (Some(asker), Some(records)) => match lookup(records, asker, &self.domain, query.name()) {
                 None => ResponseCode::NXDomain,
                 Some(addresses) => {
                     answer.answers = answers(query, addresses);
@@ -92,7 +92,7 @@ impl Resolver {
     }
 }
 
-fn lookup<'a>(records: &'a Records, asker: u32, domain: &Name, name: &Name) -> Option<&'a Addresses> {
+fn lookup<'a>(records: &'a Records, asker: Asker, domain: &Name, name: &Name) -> Option<&'a Addresses> {
     let name = name.to_lowercase();
     let below = name.iter().count() - domain.iter().count();
     let labels = name.iter().take(below).map(str::from_utf8).collect::<Result<Vec<_>, _>>().ok()?;

@@ -1,5 +1,5 @@
-use std::collections::HashMap;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use atellar_api::v1;
 use atellar_api::v1::__buffa::oneof::resource::Kind;
@@ -14,6 +14,21 @@ pub struct Records {
     default: HashMap<u32, bool>,
     /// By namespace ID and lowercase name.
     names: HashMap<u32, HashMap<String, Addresses>>,
+    /// Services that AccessGrants open, by the same.
+    granted: HashMap<u32, HashMap<String, Granted>>,
+}
+
+/// The container that asks.
+#[derive(Clone, Copy, Debug)]
+pub struct Asker {
+    pub namespace: u32,
+    pub address: IpAddr,
+}
+
+/// What a name of a Private namespace is for some Default containers.
+struct Granted {
+    addresses: Addresses,
+    sources: HashSet<IpAddr>,
 }
 
 struct Namespace {
@@ -40,8 +55,13 @@ impl Records {
                     records.namespaces.insert(ns.meta.name.to_lowercase(), Namespace { id: ns.namespace_id, default });
                     records.default.insert(ns.namespace_id, default);
                 }
-                Some(Kind::DnsRecord(r)) => {
+                Some(Kind::DnsRecord(r)) if r.sources.is_empty() => {
                     records.names.entry(r.namespace_id).or_default().insert(r.name.to_lowercase(), Addresses::new(r));
+                }
+                Some(Kind::DnsRecord(r)) => {
+                    let sources = r.sources.iter().filter_map(|a| a.parse().ok()).collect();
+                    let granted = Granted { addresses: Addresses::new(r), sources };
+                    records.granted.entry(r.namespace_id).or_default().insert(r.name.to_lowercase(), granted);
                 }
                 _ => {}
             }
@@ -49,21 +69,36 @@ impl Records {
         records
     }
 
-    /// Resolves lowercase labels relative to the cluster domain for a container
-    /// of namespace `asker`: `<name>` in the asker's namespace,
-    /// `<name>.<namespace>` in its own or, between Default namespaces, another
-    /// namespace. `None` is NXDOMAIN. The domain itself and namespaces exist
-    /// without addresses, so resolvers that cut at NXDOMAIN (RFC 8020) still
-    /// find the names below them.
-    pub fn lookup(&self, asker: u32, labels: &[&str]) -> Option<&Addresses> {
+    /// Resolves lowercase labels relative to the cluster domain for a
+    /// container: `<name>` in the asker's namespace, `<name>.<namespace>` in
+    /// its own or, between Default namespaces, another namespace, or a Service
+    /// of a Private one that a grant opens to the asker. `None` is NXDOMAIN.
+    /// The domain itself and namespaces exist without addresses, so resolvers
+    /// that cut at NXDOMAIN (RFC 8020) still find the names below them.
+    pub fn lookup(&self, asker: Asker, labels: &[&str]) -> Option<&Addresses> {
         match labels {
             [] => Some(&NO_ADDRESSES),
-            [name] => {
-                self.addresses(asker, name).or_else(|| self.visible(asker, name).is_some().then_some(&NO_ADDRESSES))
-            }
-            [name, namespace] => self.addresses(self.visible(asker, namespace)?, name),
+            [name] => self.addresses(asker.namespace, name).or_else(|| {
+                let exists =
+                    self.visible(asker.namespace, name).is_some() || self.granted(asker, name).next().is_some();
+                exists.then_some(&NO_ADDRESSES)
+            }),
+            [name, namespace] => match self.visible(asker.namespace, namespace) {
+                Some(namespace) => self.addresses(namespace, name),
+                None => self.granted(asker, namespace).find(|(n, _)| n == name).map(|(_, addresses)| addresses),
+            },
             _ => None,
         }
+    }
+
+    /// The names in `namespace` that grants open to the asker. A Private asker
+    /// may have the address of a Default one and gets nothing.
+    fn granted(&self, asker: Asker, namespace: &str) -> impl Iterator<Item = (&str, &Addresses)> {
+        let default = self.default.get(&asker.namespace) == Some(&true);
+        let id = self.namespaces.get(namespace).filter(|_| default).map(|ns| ns.id);
+        let names = id.and_then(|id| self.granted.get(&id)).into_iter().flatten();
+        let open = names.filter(move |(_, granted)| granted.sources.contains(&asker.address));
+        open.map(|(name, granted)| (name.as_str(), &granted.addresses))
     }
 
     fn addresses(&self, namespace: u32, name: &str) -> Option<&Addresses> {
