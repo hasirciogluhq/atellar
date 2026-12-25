@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use futures::future::try_join_all;
 use tokio::time::Instant;
 
@@ -16,6 +16,9 @@ const PATHS: [(&str, &str, &str); 3] =
     [("same segment", "c1-w1", "c3-w1"), ("public addresses", "c1-w1", "c2-w1"), ("hole punched", "c1-w2", "c2-w2")];
 /// The longest pause of traffic while something is upgraded.
 const PAUSE: u64 = 5;
+/// How long a resolver waits before it asks again. The DNS container of a node
+/// is replaced when the Hub's version changes, and may take a query with it.
+const RESOLVER: u64 = 5;
 
 /// Sets up what is measured. Only these paths have to work: the old version of
 /// an upgrade may not bring up all others.
@@ -39,10 +42,13 @@ pub async fn undisturbed(
     let users = |tasks: BTreeSet<String>| tasks.into_iter().filter(|t| !t.starts_with("atellar-system_"));
     let before: Vec<_> = suite.all_tasks().await?.into_iter().flat_map(users).collect();
     let to = |node: &str| format!("http://{}:8080/", suite.ips[node]);
-    let mut probes: Vec<_> = PATHS.iter().map(|(what, a, b)| (*what, *a, to(b))).collect();
-    probes.push(("a Service", "c3-w2", "http://web/".to_owned()));
+    let services = access.objects(&["services", "get", "web", "-n", NS]).await?;
+    let service = services.first().and_then(|s| s["status"]["ipv4"].as_str()).context("the Service has no address")?;
+    let mut probes: Vec<_> = PATHS.iter().map(|(what, a, b)| (*what, *a, to(b), PAUSE)).collect();
+    probes.push(("a Service", "c3-w2", format!("http://{service}/"), PAUSE));
+    probes.push(("a Service by name", "c3-w1", "http://web/".to_owned(), RESOLVER + PAUSE));
     // Each successful request leaves its time in a file.
-    try_join_all(probes.iter().map(async |(what, node, url)| {
+    try_join_all(probes.iter().map(async |(what, node, url, _)| {
         let ask = format!("while wget -qO /dev/null -T 1 {url} && cat /proc/uptime; do :; done");
         let ask = format!("rm -f /stop; until [ -e /stop ]; do {ask}; sleep 0.1; done >'/{what}'");
         let r = suite.in_web(NS, node, "-d", &format!("sh -c {}", quote(&ask))).await?;
@@ -54,19 +60,19 @@ pub async fn undisturbed(
     let changed = change().await;
     let longest = "NR > 1 && $1 - last > max { max = $1 - last } { last = $1 } END { print NR, max + 0 }";
     let mut pauses = Vec::new();
-    for (what, node, _) in &probes {
+    for (what, node, _, limit) in &probes {
         let read = format!("touch /stop; awk {} '/{what}'", quote(longest));
         let r = suite.in_web(NS, node, "", &format!("sh -c {}", quote(&read))).await?;
         println!("      {what}: requests and longest pause in seconds: {}", r.out);
         let pause = r.out.split_once(' ').and_then(|(_, max)| max.parse::<f64>().ok());
-        pauses.push((what, pause));
+        pauses.push((what, pause, suite.seconds(*limit) as f64));
     }
     changed?;
     let after: BTreeSet<_> = suite.all_tasks().await?.into_iter().flat_map(users).collect();
     let gone: Vec<_> = before.iter().filter(|t| !after.contains(*t)).collect();
     ensure!(gone.is_empty(), "these containers did not go on: {gone:?}");
-    let limit = suite.seconds(PAUSE) as f64;
-    ensure!(pauses.iter().all(|(_, pause)| pause.is_some_and(|p| p < limit)), "too long: {pauses:?}");
+    let short = pauses.iter().all(|(_, pause, limit)| pause.is_some_and(|p| p < *limit));
+    ensure!(short, "a pause is over its limit: {pauses:?}");
     suite.every_path().await
 }
 
