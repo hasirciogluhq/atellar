@@ -26,9 +26,9 @@
 //!
 //! NetworkPolicy is enforced in the forward hook for new connections of the
 //! Default domain that come from a local container; decapsulated packets were
-//! checked at their source node. Traffic to the node (DNS) and from it
-//! (probes, ingress tunnels) is never filtered, like Kubernetes allows
-//! connections between a pod and its node.
+//! checked at their source node. It does not apply between a container and its
+//! node: containers reach only the DNS server there, and the node (probes,
+//! ingress tunnels) reaches every container.
 #![cfg(target_os = "linux")]
 
 mod netlink;

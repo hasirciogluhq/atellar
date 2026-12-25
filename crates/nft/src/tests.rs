@@ -390,7 +390,7 @@ async fn policy() {
     for (name, netns) in &t.ns {
         echo(netns, name, "[::]:8").await;
     }
-    serve_tcp(&t.node.path, 5353).await;
+    serve_tcp(&t.node.path, 53).await;
     let policy = v1::PolicySet {
         // d2 and d3 have restricted egress, d3 may reach its /24 (/64).
         egress_restricted: strings(&["10.1.0.3", "10.1.0.4", "fd11::3", "fd11::4"]),
@@ -424,8 +424,8 @@ async fn policy() {
     ] {
         t.check(from, to, want).await;
     }
-    // The node stays reachable for restricted containers.
-    for to in ["169.254.1.53:5353", "[fd00:a7e1::53]:5353"] {
+    // The DNS server of the node stays reachable for restricted containers.
+    for to in ["169.254.1.53:53", "[fd00:a7e1::53]:53"] {
         assert!(dial_tcp(&t.ns["atld2"], to).await, "atld2 cannot reach the node at {to}");
     }
     // A host socket in the Default VRF is never filtered.
@@ -658,3 +658,37 @@ async fn deletes() {
     delete().unwrap();
     assert_eq!(run("nft list tables", ""), "");
 }
+/// Containers reach the DNS server of their node and nothing else on it.
+#[tokio::test]
+#[ignore = "needs root"]
+async fn node_ports() {
+    let p = domain(100, 5, true);
+    let mut t = TestNode::new(&[p]).await;
+    t.containers(&[("atlp1", p, "10.0.0.2", "fd10::2")]).await;
+    let addresses = run("ip -6 -o addr show dev atlp1 scope link", "");
+    let link_local = addresses.split_whitespace().nth(3).unwrap().split('/').next().unwrap();
+    for port in [53, 7441] {
+        serve_tcp(&t.node.path, port).await;
+    }
+    let script = format!("exec 3<>/dev/tcp/{link_local}%eth0/7441 && head -c 2 <&3");
+    let link_local_open = async || {
+        let script = script.clone();
+        let dial = move || Ok(Command::new("timeout").args(["2", "bash", "-c", &script]).output()?);
+        in_netns(&t.ns["atlp1"], dial).await.unwrap().stdout == b"hi"
+    };
+    assert!(link_local_open().await, "without the table everything is open");
+
+    apply(&State { zones: vec![zone(p)], ..Default::default() }).unwrap();
+    for node in ["169.254.1.53", "[fd00:a7e1::53]"] {
+        for (port, open) in [(53, true), (7441, false)] {
+            let to = format!("{node}:{port}");
+            assert_eq!(dial_tcp(&t.ns["atlp1"], &to).await, open, "{to}");
+        }
+    }
+    assert!(!link_local_open().await);
+    // The node still reaches the container.
+    for to in ["10.0.0.2:7", "[fd10::2]:7"] {
+        assert!(ask_vrf("atl-vrf100", to).await.unwrap_or_default().starts_with("atlp1 "), "{to}");
+    }
+}
+

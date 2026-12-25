@@ -83,6 +83,9 @@ element 000011fd 00000000 00000000 03000000  : 0 [end]
 inet atellar @backbone
 element 2d6c7461 00006777 00000000 00000000  : 0 [end]
 element 31687465 00000000 00000000 00000000  : 0 [end]
+inet atellar @node_ports
+element 00000006 00003500  : 0 [end]
+element 00000011 00003500  : 0 [end]
 inet atellar raw_pre
 [ meta load mark => reg 1 ]
 [ bitwise reg 1 = ( reg 1 & 0x0000ffff ) ^ 0x00000000 ]
@@ -331,6 +334,11 @@ inet atellar input
 [ meta load iifname => reg 1 ]
 [ lookup reg 1 set backbone 0x1 ]
 [ immediate reg 0 drop ]
+inet atellar input
+[ meta load mark => reg 1 ]
+[ bitwise reg 1 = ( reg 1 & 0x0000ffff ) ^ 0x00000000 ]
+[ cmp neq reg 1 0x00000000 ]
+[ immediate reg 0 goto -> node ]
 inet atellar grant_pass4
 [ meta load nfproto => reg 1 ]
 [ cmp eq reg 1 0x00000002 ]
@@ -494,4 +502,24 @@ inet atellar ingress6
 [ lookup reg 1 set ingress6_allow2 0x0 ]
 [ immediate reg 0 return ]
 inet atellar ingress6
+[ immediate reg 0 drop ]
+inet atellar node
+[ ct load state => reg 1 ]
+[ bitwise reg 1 = ( reg 1 & 0x00000006 ) ^ 0x00000000 ]
+[ cmp neq reg 1 0x00000000 ]
+[ immediate reg 0 accept ]
+inet atellar node
+[ meta load l4proto => reg 1 ]
+[ cmp eq reg 1 0x00000001 ]
+[ immediate reg 0 accept ]
+inet atellar node
+[ meta load l4proto => reg 1 ]
+[ cmp eq reg 1 0x0000003a ]
+[ immediate reg 0 accept ]
+inet atellar node
+[ meta load l4proto => reg 1 ]
+[ payload load 2b @ transport header + 2 => reg 9 ]
+[ lookup reg 1 set node_ports 0x0 ]
+[ immediate reg 0 accept ]
+inet atellar node
 [ immediate reg 0 drop ]

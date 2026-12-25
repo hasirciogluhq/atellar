@@ -221,4 +221,5 @@ Agents record flows and drops (with a reason) in eBPF and send them through the 
 | TCP 80, 443 and every TCP Ingress port | ingress nodes | clients |
 
 UDP 7472 (encapsulation), TCP 7473 (origin tunnels) and TCP 7475 (ingress metrics) only run over the
-backbone.
+backbone. Containers reach none of these: on their own node they reach only the DNS server, and other
+nodes only the way the internet does.

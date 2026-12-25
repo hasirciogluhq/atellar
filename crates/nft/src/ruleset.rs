@@ -33,6 +33,7 @@ const GRANTED: u32 = 0x1_0000;
 /// Name prefix of every interface of a routing domain.
 const DOMAIN_LINKS: &[u8] = b"atl";
 const VRF_LINKS: &[u8] = b"atl-vrf";
+const DNS_PORT: u16 = 53;
 const IPS_DST_NAT: u32 = 0x20;
 const CT_STATE_ESTABLISHED_RELATED: u32 = 0x2 | 0x4;
 const IP_CT_DIR_REPLY: u8 = 1;
@@ -129,9 +130,37 @@ pub fn build(state: &State) -> Result<Batch> {
     Ok(t.finish())
 }
 
+    from_containers(&mut t);
 /// Connects the Default domain to granted addresses of other domains. A granted
 /// connection has [`GRANTED`] and its target zone in the ct mark, and every
 /// packet of it, in both directions, is checked against the grants, so removing
+/// Lets containers reach nothing on their node but the DNS server: sockets of
+/// the host that listen on every address would also answer on the node's DNS
+/// and link-local addresses in every domain. Answers to connections of the node
+/// (probes, ingress tunnels) come in, as does ICMP, which IPv6 needs.
+fn from_containers(t: &mut Table) {
+    let allowed = [libc::IPPROTO_TCP, libc::IPPROTO_UDP].map(|p| [proto_key(p as u8), port_key(DNS_PORT)].concat());
+    let allowed = t.set("node_ports", &key_type(false, &[Proto, Port]), &[], 0, &elements(allowed.into()));
+    t.chain("node");
+    t.rule("input", zone().ne(reg(0), &zone_key(0)).verdict(Verdict::Goto("node".into())));
+    t.rule(
+        "node",
+        Rule::new()
+            .ct(libc::NFT_CT_STATE, reg(0))
+            .and(reg(0), CT_STATE_ESTABLISHED_RELATED)
+            .ne(reg(0), &[0; 4])
+            .verdict(Verdict::Accept),
+    );
+    for icmp in [libc::IPPROTO_ICMP, libc::IPPROTO_ICMPV6] {
+        t.rule(
+            "node",
+            Rule::new().meta(libc::NFT_META_L4PROTO, reg(0)).eq(reg(0), &[icmp as u8]).verdict(Verdict::Accept),
+        );
+    }
+    t.rule("node", Rule::new().load(false, &[Proto, Port]).in_set(&allowed, reg(0)).verdict(Verdict::Accept));
+    t.rule("node", Rule::new().verdict(Verdict::Drop));
+}
+
 /// one cuts its connections:
 ///
 /// ```text
