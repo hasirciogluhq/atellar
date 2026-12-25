@@ -19,6 +19,8 @@ message DaemonSetStatus {
   repeated string clusters = 1;
   int32 desired = 2;
   int32 ready = 3;
+  // Addresses the public ports of its running containers are reached at.
+  repeated string public_addresses = 4;
 }
 
 message CreateDaemonSetRequest {

@@ -37,6 +37,8 @@ message DeploymentStatus {
   int32 replicas = 3;
   int32 ready_replicas = 4;
   int32 updated_replicas = 5;
+  // Addresses the public ports of its running containers are reached at.
+  repeated string public_addresses = 6;
 }
 
 message RollbackDeploymentRequest {

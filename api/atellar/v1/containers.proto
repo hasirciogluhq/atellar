@@ -3,6 +3,7 @@ syntax = "proto3";
 package atellar.v1;
 
 import "atellar/v1/meta.proto";
+import "atellar/v1/services.proto";
 import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/hasirciogluhq/atellar/api/atellar/v1;atellarv1";
@@ -45,6 +46,21 @@ message ContainerSpec {
   // short-lived credential for the Hub API, renewed in place. Whoever sets it
   // needs these scopes too.
   string role = 14;
+  // Ports of the node's public addresses that lead to the container, client
+  // address kept. The namespace must be allowed to open them, and only nodes
+  // labeled atellar.io/public=true with a public address run the container.
+  repeated PublicPort public_ports = 15;
+}
+
+// PublicPort is a port, or a range of them, on the public addresses of a node.
+message PublicPort {
+  int32 port = 1;
+  // Last port of a range, which leads to the same container ports. 0: one port.
+  int32 end_port = 2;
+  // Container port of a single port (default: port).
+  int32 target_port = 3;
+  // Default TCP.
+  Protocol protocol = 4;
 }
 
 message EnvVar {
@@ -166,6 +182,8 @@ message ContainerStatus {
   string image_digest = 10;
   google.protobuf.Timestamp start_time = 11;
   google.protobuf.Timestamp finish_time = 12;
+  // Addresses its public ports are reached at: the public ones of its node.
+  repeated string public_addresses = 13;
 }
 
 message CreateContainerRequest {

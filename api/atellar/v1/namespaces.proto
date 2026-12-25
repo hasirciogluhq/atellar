@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package atellar.v1;
 
+import "atellar/v1/containers.proto";
 import "atellar/v1/meta.proto";
 
 option go_package = "github.com/hasirciogluhq/atellar/api/atellar/v1;atellarv1";
@@ -33,6 +34,9 @@ message Namespace {
   repeated string service_cidrs = 5;
   bool internet_egress = 6;
   RuntimeClass runtime_class = 7;
+  // Public ports its containers may open, without target ports; none by
+  // default. Changing them needs the scope public_ports:write.
+  repeated PublicPort public_ports = 8;
 }
 
 message CreateNamespaceRequest {
