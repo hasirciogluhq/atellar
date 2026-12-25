@@ -16,9 +16,10 @@ const PATHS: [(&str, &str, &str); 3] =
     [("same segment", "c1-w1", "c3-w1"), ("public addresses", "c1-w1", "c2-w1"), ("hole punched", "c1-w2", "c2-w2")];
 /// The longest pause of traffic while something is upgraded.
 const PAUSE: u64 = 5;
-/// How long a resolver waits before it asks again. The DNS container of a node
-/// is replaced when the Hub's version changes, and may take a query with it.
-const RESOLVER: u64 = 5;
+/// How long a resolver waits for both nameservers, one after the other. The DNS
+/// container of a node is replaced when the Hub's version changes, and nobody
+/// answers meanwhile.
+const RESOLVER: u64 = 2 * 5;
 
 /// Sets up what is measured. Only these paths have to work: the old version of
 /// an upgrade may not bring up all others.

@@ -158,7 +158,7 @@ replaces the binary and restarts nothing. Then restart the services in this orde
    with the new version.
 
 Containers go on and keep their addresses. While the `dns` container of a node is replaced, a name
-lookup there can take one resolver timeout longer (5 seconds by default). Back up the Hub's database first: going
+lookup there can take the resolver's timeout for both nameservers longer (10 seconds by default). Back up the Hub's database first: going
 back to an older version means going back to that backup.
 
 This is also the way from the versions before 2.0.0, which were written in Go: flags, credentials,
