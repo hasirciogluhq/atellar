@@ -14,8 +14,8 @@ networks, public IPs and NAT. One `atellar` binary covers every role and the CLI
   CronJobs; startup, liveness and readiness probes; CPU, memory, pids and egress bandwidth limits;
   Configs and Secrets as files or environment variables.
 - **Namespaces**: Default namespaces share one address space and talk to each other, limited by
-  NetworkPolicy; Private namespaces bring their own (overlapping) CIDRs and are isolated. Every
-  container is dual stack.
+  NetworkPolicy; Private namespaces bring their own (overlapping) CIDRs and are isolated, except
+  for the Services an AccessGrant opens. Every container is dual stack.
 - **Zero-config node networking**: nodes discover each other and pick the best path per pair:
   plain underlay in trusted segments, WireGuard over a private network, direct WireGuard, hole
   punched through NAT, or relayed through a labeled node that only sees ciphertext.

@@ -52,7 +52,8 @@ field names of the [API](../api/atellar/v1):
 - `{{ random.password }}` is a generated value that stays the same for the life of the object. Any name
   works, but only in a `secret`; other resources refer to that Secret.
 - Possible resources: containers, Deployments, DaemonSets, Jobs, CronJobs, Services, Ingresses,
-  NetworkPolicies, Configs and Secrets. Each gets the name of the object unless `meta.name` says
+  NetworkPolicies, AccessGrants, Configs and Secrets. Whoever creates or changes an object whose
+  template has an AccessGrant needs `access_grants:write` in its namespace. Each resource gets the name of the object unless `meta.name` says
   otherwise (needed for a second one of the same type).
 - The Hub creates, changes and removes the resources as soon as the object or the template changes, and
   undoes what somebody else changes or deletes. The object is ready when its Deployments are.

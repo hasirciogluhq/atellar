@@ -51,10 +51,10 @@ The **namespace** is Atellar's core scoping object, same idea as a Kubernetes na
 
 | From \ To | same namespace | other Default namespace | other Private namespace | internet |
 |---|---|---|---|---|
-| Default | allowed | allowed by default, restricted by NetworkPolicy | **never** | allowed (namespace setting) |
+| Default | allowed | allowed by default, restricted by NetworkPolicy | **never**, except Services opened by an AccessGrant | allowed (namespace setting) |
 | Private | allowed | **never** | **never** | allowed (namespace setting) |
 
-Private namespaces are isolated by construction (own routing domain, see Data Plane), so NetworkPolicy applies to Default namespaces only. Ingress traffic (from the internet through the ingress) can reach both types.
+Private namespaces are isolated by construction (own routing domain, see Data Plane), so NetworkPolicy applies to Default namespaces only. The one way in from other namespaces is an [AccessGrant](#accessgrant). Ingress traffic (from the internet through the ingress) can reach both types.
 
 ## IP allocation
 
@@ -157,7 +157,7 @@ Storage: PostgreSQL behind one storage trait (`crates/store`), SQL migrations ap
 | `clusters`, `nodes` | Hub (inventory), Manager (runtime) | labels, addresses, status, hardware |
 | `containers` | Hub (spec), Manager (runtime) | one managed container |
 | `deployments`, `daemonsets`, `jobs`, `cronjobs` | Hub | workload specs; Manager creates their `containers` |
-| `services`, `ingresses`, `network_policies` | Hub | networking |
+| `services`, `ingresses`, `network_policies`, `access_grants` | Hub | networking |
 | `configs`, `secrets` | Hub | data for containers (secret values encrypted) |
 | `users`, `api_keys`, `roles`, `role_bindings` | Hub | identity and authorization |
 | `join_tokens` | Hub | node and Manager admission |
@@ -265,7 +265,7 @@ Full layout and package rules: `layout.md`. Networking parts:
 A **routing domain** is one VRF device per node with its own table:
 
 - **Default domain**: one VRF shared by all Default namespaces (their IPs never overlap, cross-namespace traffic is allowed by default and filtered by policy).
-- **Private domain**: one VRF per Private namespace present on the node. No routes to anything else exist, which is what makes Private namespaces isolated.
+- **Private domain**: one VRF per Private namespace present on the node. No routes to anything else exist, which is what makes Private namespaces isolated; an [AccessGrant](#accessgrant) leads in through NAT.
 
 Each VRF contains:
 
@@ -395,7 +395,7 @@ For `vip` Services:
 - Connects to the Manager with its workload identity and watches records (containers, Services); every change is pushed, no polling. Keeps serving the last records if the Manager is down.
 - Names (defaults; domain and templates configurable by flags/env, e.g. `ATELLAR_DNS_DOMAIN`):
   - same namespace: `<name>.atellar.internal`
-  - other namespace: `<name>.<namespace>.atellar.internal` (Default namespaces only; Private gets `NXDOMAIN`)
+  - other namespace: `<name>.<namespace>.atellar.internal` (Default namespaces only; Private gets `NXDOMAIN`). A Service of a Private namespace has this name only for the containers an [AccessGrant](#accessgrant) lets in
   - `<name>` is a container (including generated replica names) or a Service; names are unique per namespace across both.
 - Other names are forwarded to the node's upstream resolvers.
 
@@ -432,6 +432,18 @@ Applies only to Default namespaces (the API rejects it in Private ones). Default
 - The Manager **compiles** policies into flat rules: selectors resolved to IP sets per node.
 - Agents apply them as nftables sets in the Default VRF's forward/output path, enforced at the source node, stateful via kernel conntrack (replies are allowed automatically). A policy change only swaps set contents.
 - Stateful replies only work if the destination node's conntrack sees the connection from its first packet. That is why Default domain traffic is decapsulated through the stack (`STACK` flag, see Packet path) instead of the netfilter-bypassing fast path used for Private domains.
+
+## AccessGrant
+
+Object in a Private namespace that lets containers of one Default namespace (label selector) reach chosen Services and ports of it. One-way, additive. Scope `access_grants:write` in the Private namespace, in no group of scopes.
+
+- **Aliases**: the Manager gives every container behind a granted Service a unique address pair of the Default domain (from the blocks of `atellar-system`, kept in its status), and the Hub gives a `vip` Service a ServiceIP pair of the Default service pool. For Default namespaces the Service is an ordinary one with the aliases as backends: routes, socket LB, encapsulation and path planning (source and target nodes of a grant form pairs) stay the same.
+- **Exports**: the node of the container carries the Default domain and gets, per container, the open ports with the addresses that may connect. nftables translates `alias:port` into the container's domain (DNAT), and the source to `169.254.1.4` / `fd00:a7e1::4`, since the client's address may exist in the Private network.
+- **Conntrack**: the original direction is in the Default zone, the reply in zone 0, where the SNAT ports keep containers with equal addresses apart. The `ct mark` names the target domain and gives replies their way back; a reply from another domain than that is dropped.
+- **Every packet** of both directions is checked against the exports, not only the first one, so removing a grant cuts open connections.
+- **Identity** is the source address: `from_container` drops everything a container sends with an address, MAC or neighbor announcement that is not its own, and nodes accept encapsulated packets only from the backbone.
+- **Policy**: the grant is the ingress permission. Egress policies of the source see the target as its alias, with the labels of the Private container and namespace; they are applied at the source node and, compiled into the exports, at the target.
+- **DNS**: the record carries the addresses it is visible to; everybody else gets `NXDOMAIN`.
 
 ## Flow visibility
 

@@ -4,7 +4,7 @@
 |----------|--------|
 | [getting-started.md](getting-started.md) | Requirements, installing a Hub, a Manager and nodes, a first workload, uninstalling |
 | [architecture.md](architecture.md) | Components, state, security, workloads, what is not built yet |
-| [networking.md](networking.md) | Namespaces, backbone and path discovery, datapath, Services, DNS, Ingress, NetworkPolicy, ports |
+| [networking.md](networking.md) | Namespaces, backbone and path discovery, datapath, Services, DNS, Ingress, NetworkPolicy, AccessGrant, ports |
 | [operations.md](operations.md) | Flags, files and services of the Hub, Managers and agents; nodes; users and access |
 | [cli.md](cli.md) | The `atellar` command map |
 | [operators.md](operators.md) | Your own kinds of objects, templates, operators in Rust, credentials of containers |

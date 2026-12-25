@@ -14,7 +14,7 @@ fixed at creation.
 | Type | Addresses | Reaches |
 |------|-----------|---------|
 | `default` | from the Hub's global pools, unique everywhere | its own and every other Default namespace (limit it with NetworkPolicy), the internet |
-| `private` | from its own `--cidr` (one IPv4 and one IPv6 prefix), may overlap with any other namespace | only itself and the internet |
+| `private` | from its own `--cidr` (one IPv4 and one IPv6 prefix), may overlap with any other namespace | only itself and the internet; an [AccessGrant](#accessgrant) lets Default namespaces in |
 
 Every container gets one IPv4 and one IPv6 address. The internet is reachable unless the
 namespace was created with `--egress=false`. Ingress traffic reaches both types.
@@ -105,7 +105,8 @@ agent flag `--dns-domain`) as search path.
 
 - `<name>` resolves in the asking container's namespace, `<name>.<namespace>` in another Default
   namespace (from a Private namespace only its own). A name is a container (including Deployment
-  replicas) or a Service.
+  replicas) or a Service. `<name>.<namespace>` of a Private namespace exists only for the containers
+  that an [AccessGrant](#accessgrant) lets reach that Service; all others get `NXDOMAIN`.
 - Other names go to the node's upstream resolvers.
 - Records are pushed by the Manager; DNS keeps answering from the last records while the Manager is
   down.
@@ -170,10 +171,10 @@ Service brings the certificate, and options that need to see requests are refuse
 | `--timeout 30` | all | HTTP: seconds until the response starts. TCP and passthrough: seconds without data |
 | `--class NAME` | all | see below |
 
-Limits by client address use the address of the connection, so a proxy in front of the ingress
 The Service gets the client's address in `X-Forwarded-For`; what clients claim in this and similar
 headers is dropped. Paths with `.` or `..` segments get 404, so that no route's options are bypassed.
 
+Limits by client address use the address of the connection, so a proxy in front of the ingress
 counts as one client.
 
 ### Classes
@@ -206,6 +207,39 @@ containers, in the policy's namespace unless `namespace:k=v` selects namespaces 
 without rules.
 The Manager compiles policies into address sets; agents enforce them statefully with nftables at
 the source node.
+
+## AccessGrant
+
+A Private namespace is cut off from all others. An AccessGrant in it opens chosen Services to
+containers of one Default namespace, for example to a proxy of yours that serves many customers:
+
+```bash
+atellar access-grants create edge -n cust-48 --from platform --from-selector app=my-proxy \
+  --service web --service db:5432
+```
+
+- The proxy connects to `web.cust-48.atellar.internal`. The kernel of the nodes carries the traffic
+  like that of a local Service: balanced over the ready containers, over any path, TCP and UDP.
+- It works in this one direction, for the named Services and ports (`NAME[:PORT]`) and for the
+  containers that match `--from-selector` (all without it). Grants add up. Everything else stays cut
+  off: other namespaces, other containers of the same namespace, other ports, and Private namespaces
+  that use the same addresses.
+- New, moved and restarted containers are covered without a change. Creating or deleting a grant
+  reaches the nodes at once, and deleting one also cuts the connections that are open.
+- It needs the scope `access_grants:write` in the Private namespace. No built-in role but `admin` has
+  it: `deployer` and `network:write` do not include it. The same holds for an AccessGrant in the
+  template of a [custom kind](operators.md).
+- The grant is itself the permission to come in, since Private namespaces have no NetworkPolicies. The
+  egress policies of the source still apply: allow the Private namespace with a namespace selector
+  that matches its labels.
+
+Behind it, each container of a granted Service gets a second address pair, its alias, from the pool of
+the Default namespaces (`alias_ipv4`, `alias_ipv6` in its status), and a `vip` Service a second Service
+IP (`granted_ipv4`, `granted_ipv6`). The node of the container translates them, and checks every packet
+against the sources and ports of the grants. The container sees connections from `169.254.1.4` or
+`fd00:a7e1::4`, not the address of the client, which may exist in its own network, too.
+Source addresses cannot be forged: a node drops what a container sends with an address that is not its
+own. A Manager that lost its state gives out new aliases, which ends the open connections of grants.
 
 ## Flows
 

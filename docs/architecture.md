@@ -80,7 +80,7 @@ majority of its peers for 4 minutes stops those containers itself, so a replica 
 ## Networking
 
 Namespaces, the WireGuard backbone with automatic path discovery, the eBPF datapath with one VRF
-per routing domain, Services, DNS, Ingress and NetworkPolicy are described in
+per routing domain, Services, DNS, Ingress, NetworkPolicy and AccessGrant are described in
 [networking.md](networking.md).
 
 ## Not built yet

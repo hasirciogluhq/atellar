@@ -14,14 +14,18 @@ There is no other HTTP API.
 
 One service per kind: `NamespaceService`, `ClusterService`, `NodeService`, `ContainerService`,
 `DeploymentService`, `DaemonSetService`, `JobService`, `CronJobService`, `ServiceService`,
-`IngressService`, `NetworkPolicyService`, `ConfigService`, `SecretService`, `UserService`,
-`ApiKeyService`, `RoleService`, `RoleBindingService`, `JoinTokenService`, `SegmentService`,
-`PathService`, `EventService`, `FlowService`, `AuditService`, `KindService`, and `ObjectService` for
-the objects of all custom kinds ([operators.md](operators.md)).
+`IngressService`, `NetworkPolicyService`, `AccessGrantService`, `ConfigService`, `SecretService`,
+`UserService`, `ApiKeyService`, `RoleService`, `RoleBindingService`, `JoinTokenService`,
+`SegmentService`, `PathService`, `EventService`, `FlowService`, `AuditService`, `KindService`, and
+`ObjectService` for the objects of all custom kinds ([operators.md](operators.md)).
 
 Each kind has `List<Kinds>`, `Get<Kind>`, `Watch<Kinds>`, `Create<Kind>`, `Update<Kind>` and
 `Delete<Kind>` where they make sense, plus its own methods (for example `RollbackDeployment`,
 `WhoAmI`, `RenewApiKey`). The `.proto` files list them all.
+
+An `AccessGrant` needs a scope of its own, `access_grants:write`, in the Private namespace it is in:
+`network:write` does not include it. `from_namespace` must be a Default namespace. Its Services may be
+created later.
 
 - Objects carry `meta`: `name` (unique per namespace and kind, a DNS label), `namespace`, `labels`,
   `annotations` (free-form, never interpreted), a server-set prefixed `id`, and

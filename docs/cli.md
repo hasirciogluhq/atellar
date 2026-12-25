@@ -44,6 +44,7 @@ Every noun has `list`, `get NAME`, `watch` and `delete NAME...` unless noted. Na
 | `services` | yes | `create` |
 | `ingresses` | yes | `create` |
 | `network-policies` | yes | `create` |
+| `access-grants` | yes | `create` (`--from NAMESPACE`, `--from-selector k=v`, `--service NAME[:PORT]`), see [networking.md](networking.md#accessgrant) |
 | `configs`, `secrets` | yes | `set`, `unset`, `history`, `rollback`, see [below](#configs-and-secrets) |
 | `kinds` | | `create`, `update` (`--field NAME=TYPE[:DEFAULT]`, `--template FILE`), see [operators.md](operators.md) |
 | `users` | | `create` |

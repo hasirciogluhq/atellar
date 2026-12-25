@@ -35,7 +35,7 @@ atellar/
 │   ├── datapath-ebpf/            the eBPF programs (own workspace, nightly toolchain, target bpfel-unknown-none)
 │   ├── datapath-abi/             map layouts and constants shared by the programs and the loader (no_std)
 │   ├── datapath/                 loader, pinned maps, attachment, flow records
-│   ├── nft/                      the one Atellar nftables table: zones, NAT, service fallback, policy sets
+│   ├── nft/                      the one Atellar nftables table: zones, NAT, service fallback, grants, policy sets
 │   ├── endpoint/                 container veth, addresses, routes, neighbors, VRF devices, sysctls
 │   ├── backbone/                 WireGuard, backbone routes, probing, hole punching, relay forwarder
 │   ├── origin/                   ingress tunnel: listener (agent side) and dialer (ingress side)
