@@ -26,7 +26,7 @@ pub use connect::{Transport, connect};
 pub use identity::{Identity, Kind};
 pub use key_pair::{KeyPair, certified_key};
 pub use pin::{CaHash, fetch_ca};
-pub use serve::{limits, listen, serve};
+pub use serve::{join_limits, limits, listen, serve};
 pub use tls::{client_config, server_config};
 
 /// The DNS name every Hub and Manager certificate carries and every client

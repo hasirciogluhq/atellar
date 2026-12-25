@@ -50,6 +50,8 @@ use crypt::Crypt;
 use managers::Connection;
 
 /// The time writes and closing streams get to finish on shutdown.
+/// The only call without a credential: it brings a join token.
+const JOIN: &str = "/atellar.v1.HubService/RegisterManager";
 const DRAIN: Duration = Duration::from_secs(5);
 const EVENT_RETENTION: Duration = Duration::from_secs(3600);
 const PRUNE_EVENTS_EVERY: Duration = Duration::from_secs(60);
@@ -158,17 +160,15 @@ impl Hub {
         tracing::info!(addr = %listener.local_addr()?, ca = %self.ca.hash(), "hub serving");
         let service = ConnectRpcService::new(kinds::router(Arc::new(self.clone())))
             .with_limits(atellar_pki::limits())
-            .with_interceptor(atellar_auth::Interceptor::new(
-                Arc::new(self.clone()),
-                &["/atellar.v1.HubService/RegisterManager"],
-            ));
+            .with_interceptor(atellar_auth::Interceptor::new(Arc::new(self.clone()), &[JOIN]));
         // Subscribed before the first Manager can connect.
         let feeds = self.clone().keep_feeds(self.store.subscribe());
         let hub = self.clone();
         let _background = AbortOnDropHandle::new(tokio::spawn(async move {
             tokio::join!(feeds, hub.keep_announced(), hub.prune_events(), hub.keep_certificate(), hub.keep_owned());
         }));
-        let router = axum::Router::new().fallback_service(service);
+        let join = service.clone().with_limits(atellar_pki::join_limits());
+        let router = axum::Router::new().route_service(JOIN, join).fallback_service(service);
         atellar_pki::serve(listener, router, &self.key_pair, self.shutdown.clone()).await?;
         self.tasks.close();
         if timeout(DRAIN, self.tasks.wait()).await.is_err() {

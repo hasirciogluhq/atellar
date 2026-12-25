@@ -28,6 +28,8 @@ use crate::workloads::Workload;
 use crate::{hub, probe};
 
 const LEASE: &str = "manager";
+/// The only call without a credential: it brings a join token.
+const JOIN: &str = "/atellar.v1.ManagerService/RegisterNode";
 const LEASE_TTL: Duration = Duration::from_secs(15);
 const RENEW_LEASE_EVERY: Duration = Duration::from_secs(5);
 
@@ -192,8 +194,9 @@ impl Manager {
         tracing::info!(cluster = self.name, addr = %listener.local_addr()?, "manager listening");
         let service = ConnectRpcService::new(v1::ManagerServiceServer::new(Service(self.clone())))
             .with_limits(atellar_pki::limits())
-            .with_interceptor(Interceptor::new(self.clone(), &["/atellar.v1.ManagerService/RegisterNode"]));
-        let router = axum::Router::new().fallback_service(service);
+            .with_interceptor(Interceptor::new(self.clone(), &[JOIN]));
+        let join = service.clone().with_limits(atellar_pki::join_limits());
+        let router = axum::Router::new().route_service(JOIN, join).fallback_service(service);
         tokio::select! {
             served = atellar_pki::serve(listener, router, &self.key_pair, self.stop.clone()) => served,
             Some(Err(e)) = self.stop.run_until_cancelled(self.work()) => Err(e),

@@ -14,6 +14,7 @@ use crate::{KeyPair, MAX_DECODED, MAX_MESSAGE, PING_INTERVAL, server_config};
 /// The time open calls get to finish on shutdown.
 const DRAIN: Duration = Duration::from_secs(5);
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_JOIN: usize = 64 << 10;
 
 /// Listens on `addr` (`host:port`); without a host on every address of both
 /// families, or of IPv4 alone where the kernel has no IPv6.
@@ -59,6 +60,12 @@ pub fn limits() -> Limits {
         .with_max_request_body_size(MAX_MESSAGE)
         .with_max_message_size(MAX_MESSAGE)
         .with_element_memory_limit(MAX_DECODED)
+}
+
+/// The request limits of the calls that need no credential, so that strangers
+/// cannot fill the memory. A token, a CSR and labels fit well.
+pub fn join_limits() -> Limits {
+    Limits::default().with_max_request_body_size(MAX_JOIN).with_max_message_size(MAX_JOIN)
 }
 
 #[cfg(test)]

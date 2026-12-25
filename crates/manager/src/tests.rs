@@ -698,3 +698,12 @@ async fn stops_at_once() {
     let stopped = timeout(Duration::from_secs(4), &mut replica.task).await;
     stopped.expect("the streams were not closed").unwrap().unwrap();
 }
+#[tokio::test]
+async fn strangers_cannot_fill_the_memory() {
+    let fixture = Fixture::start().await;
+    let replica = fixture.replica(Arc::new(Memory::default())).await;
+    let request = v1::RegisterNodeRequest { token: "x".repeat(1 << 20), ..Default::default() };
+    let err = replica.client("").register_node(request).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::ResourceExhausted);
+}
+
