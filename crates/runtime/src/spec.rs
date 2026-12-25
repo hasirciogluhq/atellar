@@ -297,7 +297,8 @@ fn own_capabilities() -> Result<Vec<&'static str>> {
     Ok(ALL.into_iter().enumerate().filter(|(bit, _)| effective & (1 << bit) != 0).map(|(_, name)| name).collect())
 }
 
-/// containerd's default seccomp profile for [`CAPABILITIES`].
+/// containerd's default seccomp profile for [`CAPABILITIES`]. Like containerd 2
+/// it has no io_uring, a frequent way out of containers.
 fn seccomp() -> Value {
     const ALLOWED: &str = "
     accept accept4 access adjtimex alarm bind brk cachestat capget capset chdir chmod chown chown32
@@ -312,8 +313,7 @@ fn seccomp() -> Value {
     getpgrp getpid getppid getpriority getrandom getresgid getresgid32 getresuid getresuid32 getrlimit
     get_robust_list getrusage getsid getsockname getsockopt get_thread_area gettid gettimeofday getuid getuid32
     getxattr inotify_add_watch inotify_init inotify_init1 inotify_rm_watch io_cancel ioctl io_destroy
-    io_getevents io_pgetevents io_pgetevents_time64 ioprio_get ioprio_set io_setup io_submit io_uring_enter
-    io_uring_register io_uring_setup ipc kill landlock_add_rule landlock_create_ruleset landlock_restrict_self
+    io_getevents io_pgetevents io_pgetevents_time64 ioprio_get ioprio_set io_setup io_submit ipc kill landlock_add_rule landlock_create_ruleset landlock_restrict_self
     lchown lchown32 lgetxattr link linkat listen listxattr llistxattr _llseek lremovexattr lseek lsetxattr lstat
     lstat64 madvise membarrier memfd_create memfd_secret mincore mkdir mkdirat mknod mknodat mlock mlock2
     mlockall map_shadow_stack mmap mmap2 mprotect mq_getsetattr mq_notify mq_open mq_timedreceive
@@ -422,6 +422,7 @@ mod tests {
         let linux = &spec["linux"];
         assert_eq!(linux["cgroupsPath"], "/atellar/c1");
         assert_eq!(linux["seccomp"]["defaultAction"], "SCMP_ACT_ERRNO");
+        assert!(!linux["seccomp"].to_string().contains("io_uring"));
         assert!(linux["maskedPaths"].as_array().unwrap().contains(&json!("/proc/kcore")));
         assert!(linux["readonlyPaths"].as_array().unwrap().contains(&json!("/proc/sys")));
         assert_eq!(linux["resources"], json!({"devices": [{"allow": false, "access": "rwm"}]}));
