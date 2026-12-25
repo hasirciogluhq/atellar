@@ -2,8 +2,8 @@
 //! a Manager, the node agent and the system workloads, and operating
 //! everything through the Hub API.
 
-#[cfg(target_os = "linux")]
 mod access_grants;
+#[cfg(target_os = "linux")]
 mod agent;
 mod clusters;
 mod configs;
