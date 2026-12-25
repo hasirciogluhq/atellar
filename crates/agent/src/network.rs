@@ -56,12 +56,13 @@ pub trait Network: Send + Sync {
     /// returns them all, so one bad object does not block the rest.
     async fn apply(&self, wanted: &desired::Network) -> Result<()>;
     async fn health(&self) -> Vec<v1::PeerState>;
-}
 
     /// Sets what the node tells its peers about its contact with the Manager
     /// and, when `ask` is given, asks them about theirs; it tells whether the
     /// node is fenced. Returns the last answers and who asked just now.
     fn consult(&self, standing: Standing, ask: Option<bool>) -> (HashMap<String, Answer>, Vec<String>);
+}
+
 pub struct NodeNetwork {
     /// The saved relay sessions.
     relays: PathBuf,
@@ -469,7 +470,6 @@ fn sync<K: Eq + Hash, V: PartialEq>(
             current.insert(key, value);
         }
     }
-}
 
     fn consult(&self, standing: Standing, ask: Option<bool>) -> (HashMap<String, Answer>, Vec<String>) {
         self.backbone.set_standing(standing);
@@ -479,6 +479,8 @@ fn sync<K: Eq + Hash, V: PartialEq>(
         let askers = Instant::now().checked_sub(ASKED_WITHIN).map(|since| self.backbone.askers(since));
         (self.backbone.answers(), askers.unwrap_or_default())
     }
+}
+
 
 /// The Services of the domains in `zones`. A backend that is exported here is
 /// reached straight in its own domain: a connection is translated only once.

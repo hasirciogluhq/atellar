@@ -70,7 +70,10 @@ async fn domain() {
     ip("route add default via 192.0.2.254");
     ip("-6 route add default via fd99::fe");
 
-    assert!(e.ensure_domain(Domain { id: 7, zone: 0, egress: true, public: false }).await.is_err(), "zone 0 is reserved");
+    assert!(
+        e.ensure_domain(Domain { id: 7, zone: 0, egress: true, public: false }).await.is_err(),
+        "zone 0 is reserved"
+    );
     let mut d = Domain { id: 7, zone: 3, egress: true, public: false };
     let links = e.ensure_domain(d).await.unwrap();
     assert_eq!(e.ensure_domain(d).await.unwrap(), links, "second ensure_domain");

@@ -15,8 +15,8 @@ use std::cmp::Reverse;
 use atellar_api::v1::{self, ContainerPhase};
 
 pub use adopt::adopt;
-pub use daemonsets::daemon_set;
 pub use cronjobs::cron_job;
+pub use daemonsets::daemon_set;
 pub use deployments::deployment;
 pub use jobs::job;
 pub use nodes::{DEFAULT_LEASE, Liveness, Member, movable};
