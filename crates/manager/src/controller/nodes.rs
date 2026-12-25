@@ -423,8 +423,8 @@ mod tests {
             let names: Vec<_> = (0..old + new).map(name).collect();
             let mut state = NodeState::Ready;
             for secs in 1..200 {
-                for i in (old - reached)..(old + new) {
-                    liveness.ping(&names[i], Some(at(secs - 1)), &[], at(secs));
+                for name in &names[old - reached..] {
+                    liveness.ping(name, Some(at(secs - 1)), &[], at(secs));
                 }
                 let members = names.iter().enumerate().map(|(i, name)| Member {
                     name,
