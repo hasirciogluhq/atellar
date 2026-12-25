@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package atellar.v1;
 
+import "atellar/v1/access_grants.proto";
 import "atellar/v1/configs.proto";
 import "atellar/v1/containers.proto";
 import "atellar/v1/cronjobs.proto";
@@ -48,6 +49,8 @@ message Resource {
     Certificate certificate = 24;
     AcmeChallenge acme_challenge = 25;
     ClusterConfig cluster_config = 26;
+    AccessGrant access_grant = 27;
+    Export export = 28;
   }
 }
 
@@ -87,6 +90,8 @@ message Endpoint {
   string node = 8;
   string node_backbone_ip = 9;
   bool ready = 10;
+  string alias_ipv4 = 11;
+  string alias_ipv6 = 12;
 }
 
 // Peer is another node this node exchanges traffic with.
@@ -149,6 +154,27 @@ message PolicyEntry {
   int32 port = 4;
 }
 
+// Export opens a Private container on the receiving node to the Default domain:
+// packets to its alias addresses go to its own if a rule allows them.
+message Export {
+  // Domain of the container.
+  uint32 domain_id = 1;
+  string ipv4 = 2;
+  string ipv6 = 3;
+  string alias_ipv4 = 4;
+  string alias_ipv6 = 5;
+  // At most one per protocol and port.
+  repeated ExportRule rules = 6;
+}
+
+message ExportRule {
+  Protocol protocol = 1;
+  // Port of the container.
+  int32 port = 2;
+  // Addresses of the containers that may connect.
+  repeated string sources = 3;
+}
+
 // RelaySession tells a relay node to forward WireGuard packets between two nodes.
 message RelaySession {
   uint32 port = 1;
@@ -163,6 +189,9 @@ message DNSRecord {
   string name = 3;
   repeated string ipv4 = 4;
   repeated string ipv6 = 5;
+  // A Service of a Private namespace for these containers of Default ones,
+  // by address; nobody else gets an answer. Empty for ordinary records.
+  repeated string sources = 6;
 }
 
 // IngressRoute is one route of an Ingress of the built-in class with its

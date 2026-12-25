@@ -132,6 +132,7 @@ impl Objects {
             Services,
             Ingresses,
             NetworkPolicies,
+            AccessGrants,
             IpBlocks,
             Segments,
             Paths
@@ -190,6 +191,8 @@ impl Objects {
             node: status.node.clone(),
             node_backbone_ip: self.node(&status.node).map(|n| n.status.backbone_ip.clone()).unwrap_or_default(),
             ready: status.ready,
+            alias_ipv4: status.alias_ipv4.clone(),
+            alias_ipv6: status.alias_ipv6.clone(),
             ..Default::default()
         })
     }

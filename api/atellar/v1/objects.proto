@@ -71,7 +71,7 @@ message UpdateObjectStatusRequest {
 }
 
 message ApplyRequest {
-  // A workload, Service, Ingress, NetworkPolicy, Config or Secret.
+  // A workload, Service, Ingress, NetworkPolicy, AccessGrant, Config or Secret.
   Resource resource = 1;
 }
 

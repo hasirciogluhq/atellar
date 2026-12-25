@@ -128,6 +128,7 @@ kinds! {
     Services: Service, "services", "svc", true, |s| {"mode": enum_name(s.mode)};
     Ingresses: Ingress, "ingresses", "ing", true, |i| {"protocol": enum_name(i.protocol), "host": i.host.clone()};
     NetworkPolicies: NetworkPolicy, "network_policies", "np", true, |_o| {};
+    AccessGrants: AccessGrant, "access_grants", "ag", true, |g| {"from_namespace": g.from_namespace.clone()};
     Configs: Config, "configs", "cfg", true, |_o| {};
     Secrets: Secret, "secrets", "sec", true, |_o| {};
     Users: User, "users", "usr", false, |_o| {};

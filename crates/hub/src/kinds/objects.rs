@@ -1,3 +1,4 @@
+use atellar_api::ResourceKind;
 use atellar_api::v1::{self, EventType};
 use atellar_auth::Verb;
 use atellar_store::{Event, Kind, watch};
@@ -7,7 +8,7 @@ use super::custom_kinds::fill;
 use crate::Hub;
 use crate::access::{Access, caller};
 use crate::api::{Api, expired, options, target, valid_name};
-use crate::template::{Template, apply, spec};
+use crate::template::{Template, apply, spec, table};
 
 /// Stored as `<kind>/<name>`; only the API shows the name alone.
 impl Api for v1::CustomObject {
@@ -37,7 +38,8 @@ impl Api for v1::CustomObject {
         fill(&kind, &mut self.spec).map_err(ConnectError::invalid_argument)
     }
 
-    /// Its values may decide what containers with the role of the template do.
+    /// Its values may decide what containers with the role of the template do,
+    /// and whom an AccessGrant lets into the namespace.
     async fn authorize(&self, old: Option<&Self>, access: &Access, hub: &Hub) -> Result<(), ConnectError> {
         if old.is_some_and(|old| old.spec == self.spec) {
             return Ok(());
@@ -45,6 +47,9 @@ impl Api for v1::CustomObject {
         let kind = hub.kind(&self.kind).await?;
         for resource in Template::parse(&kind.template).and_then(|t| t.sample(&kind)).unwrap_or_default() {
             if let Some(spec) = spec(&resource) {
+            if let ResourceKind::AccessGrant(_) = resource {
+                access.check(table(&resource), Verb::Write, &self.meta.namespace)?;
+            }
                 hub.check_role(access, &self.meta.namespace, &spec.role).await?;
             }
         }

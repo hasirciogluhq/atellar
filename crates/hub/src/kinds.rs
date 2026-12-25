@@ -1,5 +1,6 @@
 //! The API of every kind, one file each.
 
+mod access_grants;
 mod api_keys;
 mod clusters;
 mod configs;
@@ -47,6 +48,7 @@ pub(crate) fn router(hub: std::sync::Arc<Hub>) -> Router {
     }
     register!(
         Router::new(),
+        AccessGrantServiceExt,
         ApiKeyServiceExt,
         AuditServiceExt,
         ClusterServiceExt,

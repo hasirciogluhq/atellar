@@ -92,7 +92,7 @@ macro_rules! owned {
         }
     )*};
 }
-owned!(Container, Deployment, DaemonSet, Job, CronJob, Service, Ingress, NetworkPolicy, Config, Secret);
+owned!(Container, Deployment, DaemonSet, Job, CronJob, Service, Ingress, NetworkPolicy, AccessGrant, Config, Secret);
 
 impl Context {
     /// Creates `resource` or changes it where it differs, and returns it as it

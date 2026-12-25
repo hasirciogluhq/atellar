@@ -13,17 +13,11 @@ kind!(NetworkPolicy: namespaced "network-policies", Verb, network_policies {
 }, |p| {
     "NAMESPACE": p.meta.namespace,
     "NAME": p.meta.name,
-    "SELECTOR": selector(&p.selector),
+    "SELECTOR": spec::selector(&p.selector),
     "INGRESS": rules(p.restrict_ingress, &p.ingress),
     "EGRESS": rules(p.restrict_egress, &p.egress),
     "AGE": age(&p.meta),
 });
-
-fn selector(labels: &Labels) -> String {
-    let mut pairs: Vec<String> = labels.iter().map(|(k, v)| format!("{k}={v}")).collect();
-    pairs.sort();
-    pairs.join(",")
-}
 
 fn rules(restricted: bool, rules: &[v1::PolicyRule]) -> String {
     if restricted { format!("{} rules", rules.len()) } else { "open".into() }

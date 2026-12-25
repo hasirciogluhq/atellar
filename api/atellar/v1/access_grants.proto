@@ -1,0 +1,48 @@
+syntax = "proto3";
+
+package atellar.v1;
+
+import "atellar/v1/meta.proto";
+
+option go_package = "github.com/hasirciogluhq/atellar/api/atellar/v1;atellarv1";
+
+// AccessGrant lets containers of a Default namespace reach Services of the
+// Private namespace it is in. It works in this one direction, and grants add up.
+message AccessGrant {
+  Meta meta = 1;
+  // The Default namespace that gets access.
+  string from_namespace = 2;
+  // Its containers that get access; empty selects all.
+  map<string, string> from_selector = 3;
+  repeated GrantedService services = 4;
+}
+
+message GrantedService {
+  // A Service of the grant's namespace, which may be created later.
+  string service = 1;
+  // One port of the Service; 0 means every port.
+  int32 port = 2;
+}
+
+message CreateAccessGrantRequest {
+  AccessGrant access_grant = 1;
+  string request_id = 2;
+}
+
+message ListAccessGrantsResponse {
+  repeated AccessGrant items = 1;
+}
+
+message AccessGrantEvent {
+  EventType type = 1;
+  AccessGrant object = 2;
+}
+
+service AccessGrantService {
+  rpc ListAccessGrants(ListRequest) returns (ListAccessGrantsResponse);
+  rpc GetAccessGrant(GetRequest) returns (AccessGrant);
+  rpc WatchAccessGrants(WatchRequest) returns (stream AccessGrantEvent);
+  rpc CreateAccessGrant(CreateAccessGrantRequest) returns (AccessGrant);
+  rpc UpdateAccessGrant(AccessGrant) returns (AccessGrant);
+  rpc DeleteAccessGrant(DeleteRequest) returns (DeleteResponse);
+}

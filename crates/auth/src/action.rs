@@ -53,7 +53,8 @@ pub const BUILTIN_ROLES: &[(&str, &[&str])] = &[
     ("viewer", &["read"]),
 ];
 
-/// Kinds bundled under one scope prefix.
+/// Kinds bundled under one scope prefix. `access_grants` is in none: a grant
+/// opens an isolated namespace, which takes its own scope.
 const GROUPS: &[(&str, &[&str])] = &[
     ("workloads", &["containers", "deployments", "daemon_sets", "jobs", "cron_jobs"]),
     ("network", &["services", "ingresses", "network_policies"]),
@@ -76,6 +77,7 @@ const KINDS: &[&str] = &[
     "services",
     "ingresses",
     "network_policies",
+    "access_grants",
     "configs",
     "secrets",
     "kinds",
@@ -168,6 +170,10 @@ mod tests {
             (&["workloads:read"], Action::Kind("jobs", Write), false),
             (&["workloads:write"], Action::Kind("services", Read), false),
             (&["network:write"], Action::Kind("ingresses", Write), true),
+            (&["network:write", "workloads:write"], Action::Kind("access_grants", Write), false),
+            (&["read"], Action::Kind("access_grants", Read), true),
+            (&["access_grants:write"], Action::Kind("access_grants", Write), true),
+            (&["access_grants:write"], Action::Kind("services", Read), false),
             (&["secrets:read"], Action::Kind("secrets", Read), true),
             (&["configs:write"], Action::Kind("configs", Read), true),
             (&["jobs:read", "configs:write"], Action::Kind("configs", Write), true),
@@ -234,6 +240,8 @@ mod tests {
         ] {
             assert_eq!(valid_scope(scope), want, "{scope:?}");
         }
+        let deployer = BUILTIN_ROLES.iter().find(|(name, _)| *name == "deployer").unwrap().1;
+        assert!(!covers(deployer, "access_grants:write"));
         assert!(BUILTIN_ROLES.iter().flat_map(|(_, scopes)| *scopes).all(|s| valid_scope(s)));
     }
 }

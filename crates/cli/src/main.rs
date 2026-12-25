@@ -3,6 +3,7 @@
 //! everything through the Hub API.
 
 #[cfg(target_os = "linux")]
+mod access_grants;
 mod agent;
 mod clusters;
 mod configs;

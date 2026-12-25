@@ -31,6 +31,7 @@ macro_rules! services {
 }
 
 services! {
+    access_grants: AccessGrantServiceClient,
     api_keys: ApiKeyServiceClient,
     audit: AuditServiceClient,
     clusters: ClusterServiceClient,

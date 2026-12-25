@@ -29,6 +29,7 @@ macro_rules! with_owned {
             ResourceKind::Service($o) => $value,
             ResourceKind::Ingress($o) => $value,
             ResourceKind::NetworkPolicy($o) => $value,
+            ResourceKind::AccessGrant($o) => $value,
             ResourceKind::Config($o) => $value,
             ResourceKind::Secret($o) => $value,
             _ => $other,
@@ -36,7 +37,8 @@ macro_rules! with_owned {
     };
 }
 
-const NOT_OWNED: &str = "only workloads, Services, Ingresses, NetworkPolicies, Configs and Secrets can be owned";
+const NOT_OWNED: &str =
+    "only workloads, Services, Ingresses, NetworkPolicies, AccessGrants, Configs and Secrets can be owned";
 
 /// The table of an ownable resource.
 pub(crate) fn table(resource: &ResourceKind) -> &'static str {

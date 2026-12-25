@@ -54,6 +54,10 @@ impl Api for v1::Namespace {
                 hub.discard(kind, name, &object.meta().name).await?;
             }
         }
+        // A later namespace of this name must not inherit its access.
+        for grant in hub.store.list(Kind::AccessGrants, &ListOptions::field("from_namespace", name)).await? {
+            hub.discard(Kind::AccessGrants, &grant.meta().namespace, &grant.meta().name).await?;
+        }
         Ok(())
     }
 }

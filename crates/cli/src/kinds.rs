@@ -171,6 +171,7 @@ nouns!(
     Service,
     Ingress,
     NetworkPolicy,
+    AccessGrant,
     Config,
     Secret,
     CustomKind,

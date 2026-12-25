@@ -141,6 +141,13 @@ impl Spec {
     }
 }
 
+/// Labels as `k=v,k2=v2`.
+pub fn selector(labels: &Labels) -> String {
+    let mut pairs: Vec<String> = labels.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    pairs.sort();
+    pairs.join(",")
+}
+
 /// The labels of a repeated flag as one map.
 pub fn merge(labels: Vec<Labels>) -> Labels {
     labels.into_iter().flatten().collect()

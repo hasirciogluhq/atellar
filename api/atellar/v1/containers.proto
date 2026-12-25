@@ -184,6 +184,10 @@ message ContainerStatus {
   google.protobuf.Timestamp finish_time = 12;
   // Addresses its public ports are reached at: the public ones of its node.
   repeated string public_addresses = 13;
+  // Addresses in the Default domain of a Private container behind a Service
+  // that an AccessGrant names.
+  string alias_ipv4 = 14;
+  string alias_ipv6 = 15;
 }
 
 message CreateContainerRequest {

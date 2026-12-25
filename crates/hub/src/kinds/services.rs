@@ -34,6 +34,10 @@ impl Api for v1::Service {
         self.status.clone_from(&old.status);
         validate_ports(&mut self.ports)
     }
+
+    async fn written(&self, hub: &Hub) {
+        hub.expose(&self.meta.namespace, &self.meta.name).await;
+    }
 }
 
 fn validate_ports(ports: &mut [v1::ServicePort]) -> Result<(), ConnectError> {
@@ -69,16 +73,21 @@ impl Hub {
     /// out again while the pool lasts.
     async fn allocate_service_ips(&self, namespace: &str) -> Result<(IpAddr, IpAddr), ConnectError> {
         let namespace = self.table::<v1::Namespace>().get("", namespace).await?;
-        let (v4, v6, scope) = if namespace.network_type == NetworkType::Private {
-            let (v4, v6) = prefixes(&namespace.service_cidrs);
-            (v4, v6, namespace.namespace_id.to_string())
-        } else {
-            let config = &self.config;
-            (Some(config.service_pool_v4.into()), Some(config.service_pool_v6.into()), "default".to_owned())
-        };
-        let (Some(v4), Some(v6)) = (v4, v6) else {
+        if namespace.network_type != NetworkType::Private {
+            return self.default_service_ips().await;
+        }
+        let (Some(v4), Some(v6)) = prefixes(&namespace.service_cidrs) else {
             return Err(ConnectError::internal("the namespace has no service CIDRs"));
         };
+        self.service_ips(&namespace.namespace_id.to_string(), v4, v6).await
+    }
+
+    pub(crate) async fn default_service_ips(&self) -> Result<(IpAddr, IpAddr), ConnectError> {
+        let config = &self.config;
+        self.service_ips("default", config.service_pool_v4.into(), config.service_pool_v6.into()).await
+    }
+
+    async fn service_ips(&self, scope: &str, v4: IpNet, v6: IpNet) -> Result<(IpAddr, IpAddr), ConnectError> {
         Ok((self.next_ip(&format!("svc4/{scope}"), v4).await?, self.next_ip(&format!("svc6/{scope}"), v6).await?))
     }
 

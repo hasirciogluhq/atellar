@@ -43,6 +43,10 @@ message ServiceStatus {
   string ipv4 = 1;
   string ipv6 = 2;
   int32 ready_backends = 3;
+  // Addresses in the Default domain of a Private Service that an AccessGrant
+  // names (vip mode).
+  string granted_ipv4 = 4;
+  string granted_ipv6 = 5;
 }
 
 message CreateServiceRequest {
