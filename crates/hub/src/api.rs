@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use atellar_api::v1;
-use atellar_auth::Verb;
+use atellar_auth::{Principal, Verb};
 use atellar_store::{Error, Kind, ListOptions, Object, parse_selector, watch};
 use connectrpc::{ConnectError, RequestContext, Response, ServiceResult, ServiceStream};
 use futures::{Stream, StreamExt};
@@ -13,6 +13,12 @@ use crate::Hub;
 use crate::access::{Access, caller};
 
 type Result<T = (), E = ConnectError> = std::result::Result<T, E>;
+
+/// The ID of a create request among those of its caller: nobody gets what
+/// somebody else created with the same ID.
+pub(crate) fn own_request(caller: &Principal, id: &str) -> String {
+    if id.is_empty() { String::new() } else { format!("{:?}/{}/{id}", caller.ty, caller.name) }
+}
 
 /// The rules of one kind.
 pub(crate) trait Api: Object {
@@ -198,7 +204,7 @@ impl Hub {
         self.write(ctx, object.as_ref().map(|o| target(o.meta())).unwrap_or_default(), |hub, caller| async move {
             let mut object = object.ok_or_else(|| ConnectError::invalid_argument("meta is required"))?;
             hub.admit(&hub.access(&caller).await?, &mut object).await?;
-            let created = hub.table().create(object, &request_id).await?;
+            let created = hub.table().create(object, &own_request(&caller, &request_id)).await?;
             created.written(&hub).await;
             Ok(hub.shown(created))
         })

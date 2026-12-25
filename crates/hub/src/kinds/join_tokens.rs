@@ -8,7 +8,7 @@ use atellar_store::{Error, Kind};
 use connectrpc::{ConnectError, RequestContext, ServiceRequest, ServiceResult};
 
 use crate::Hub;
-use crate::api::{Api, api, valid_name};
+use crate::api::{Api, api, own_request, valid_name};
 
 const DEFAULT_TTL: Duration = Duration::from_secs(24 * 3600);
 
@@ -84,7 +84,7 @@ api! { JoinTokenService for JoinToken {
                 let labels = std::mem::take(&mut token.meta.get_or_insert_default().labels);
                 token.meta = v1::Meta { name: name.clone(), labels, ..Default::default() }.into();
                 token.uses = 0;
-                let token = hub.table().create(token, &req.request_id).await?;
+                let token = hub.table().create(token, &own_request(&caller, &req.request_id)).await?;
                 // A repeated request gets the first token, whose secret is gone.
                 if token.meta.name != name {
                     return Err(ConnectError::already_exists("this request already created a join token"));
