@@ -5,6 +5,7 @@ use sqlx::{Connection, PgConnection};
 const MIGRATIONS: &[(&str, &str)] = &[
     ("0001_init.sql", include_str!("../../migrations/0001_init.sql")),
     ("0002_custom_kinds.sql", include_str!("../../migrations/0002_custom_kinds.sql")),
+    ("0003_access_grants.sql", include_str!("../../migrations/0003_access_grants.sql")),
 ];
 
 /// Applies the migrations not applied yet in one transaction. The advisory lock
