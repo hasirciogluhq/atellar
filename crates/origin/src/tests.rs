@@ -303,7 +303,10 @@ async fn dials_through_the_vrf() {
     let mut node = Node::new().await;
     let mut targets = Vec::new();
     for (domain, name, answer) in [(1, "atl1", "first: "), (2, "atl2", "second: ")] {
-        node.endpoints.ensure_domain(Domain { id: domain, zone: domain as u16, egress: false, public: false }).await.unwrap();
+        node.endpoints
+            .ensure_domain(Domain { id: domain, zone: domain as u16, egress: false, public: false })
+            .await
+            .unwrap();
         let (netns, _) = node.container(name, domain, "10.128.0.2", "fd00:a7e1:1::2").await;
         let listener = in_netns(&netns, || {
             let listener = std::net::TcpListener::bind("10.128.0.2:8080")?;
