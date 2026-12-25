@@ -179,6 +179,8 @@ pub(super) async fn templates([store, other]: Stores) {
         let secret = admin.secrets.get_secret(get("shop", "mydb")).await.ok()?.into_owned();
         String::from_utf8(secret.data["password"].clone()).ok()
     };
+    // The resources are made at the same time, so this one can be the last.
+    until("the Secret", async || password().await.is_some()).await;
     let first = password().await.unwrap();
     assert_eq!(first.len(), 32);
 
