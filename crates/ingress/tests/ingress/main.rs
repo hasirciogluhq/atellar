@@ -151,7 +151,17 @@ async fn web(mut request: Request) -> Response {
             "slow".into()
         }
         "/headers" => {
-            let names = ["host", "cookie", "forwarded", "connection", "x-hop", "te"];
+            let names = [
+                "host",
+                "cookie",
+                "forwarded",
+                "x-real-ip",
+                "x_forwarded_for",
+                "x-forwarded-prefix",
+                "connection",
+                "x-hop",
+                "te",
+            ];
             let forwarded = ["x-forwarded-for", "x-forwarded-host", "x-forwarded-proto"];
             names.iter().chain(&forwarded).map(|name| format!("{name}={}\n", header(name))).collect()
         }
@@ -159,7 +169,7 @@ async fn web(mut request: Request) -> Response {
             let body = request.into_body().collect().await.unwrap().to_bytes();
             format!("{} {}", body.len(), body.iter().map(|b| u64::from(*b)).sum::<u64>())
         }
-        "/ws" => {
+        "/ws" if !header("upgrade").is_empty() => {
             let upgrade = hyper::upgrade::on(&mut request);
             tokio::spawn(async move {
                 let mut io = TokioIo::new(upgrade.await.unwrap());
@@ -171,6 +181,7 @@ async fn web(mut request: Request) -> Response {
             let switching = Response::builder().status(StatusCode::SWITCHING_PROTOCOLS);
             return switching.header(CONNECTION, "Upgrade").header(UPGRADE, "echo").body(Body::empty()).unwrap();
         }
+        "/ws" => format!("{} {path} upgrade={}\n", header("host"), header("upgrade")),
         _ => format!("{} {path} {}", header("host"), header("x-forwarded-proto")),
     };
     Response::builder().header("server", "web").body(answer.into()).unwrap()
@@ -195,9 +206,12 @@ async fn proxies_https() {
         .header("x-forwarded-for", "1.2.3.4")
         .header("x-forwarded-host", "evil.test")
         .header("x-forwarded-proto", "http")
+        .header("x_forwarded_for", "1.2.3.4")
+        .header("x-forwarded-prefix", "//evil.test")
+        .header("x-real-ip", "1.2.3.4")
         .header(COOKIE, "a=1")
         .header(COOKIE, "b=2");
-    let want = "host=app.test\ncookie=a=1; b=2\nforwarded=\nconnection=\nx-hop=\nte=\n\
+    let want = "host=app.test\ncookie=a=1; b=2\nforwarded=\nx-real-ip=\nx_forwarded_for=\nx-forwarded-prefix=\nconnection=\nx-hop=\nte=\n\
                 x-forwarded-for=127.0.0.1\nx-forwarded-host=app.test\nx-forwarded-proto=https\n";
     assert_eq!(ingress.send(request, "").await, (StatusCode::OK, want.into()));
 
@@ -218,6 +232,14 @@ async fn proxies_http1_and_upgrades() {
         .unwrap();
     let response = read_until(&mut client, "x-forwarded-proto=https\n").await;
     assert!(response.starts_with("HTTP/1.1 200 OK\r\n") && response.contains("\nx-hop=\n"), "{response}");
+
+    // Not to HTTP/2, which would hide its requests from the ingress.
+    client
+        .write_all(b"GET /ws HTTP/1.1\r\nHost: app.test\r\nConnection: Upgrade\r\nUpgrade: h2c\r\n\r\n")
+        .await
+        .unwrap();
+    let response = read_until(&mut client, "app.test /ws upgrade=\n").await;
+    assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
 
     // The same connection is upgraded.
     client

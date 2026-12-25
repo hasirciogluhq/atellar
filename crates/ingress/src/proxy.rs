@@ -10,8 +10,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use atellar_origin::{Dialer, Target};
 use bytes::Bytes;
 use http::header::{
-    CONNECTION, CONTENT_LENGTH, COOKIE, FORWARDED, HOST, HeaderName, PROXY_AUTHENTICATE, PROXY_AUTHORIZATION,
-    RETRY_AFTER, SET_COOKIE, TE, TRANSFER_ENCODING, UPGRADE,
+    CONNECTION, CONTENT_LENGTH, COOKIE, HOST, HeaderName, PROXY_AUTHENTICATE, PROXY_AUTHORIZATION, RETRY_AFTER,
+    SET_COOKIE, TE, TRANSFER_ENCODING, UPGRADE,
 };
 use http::uri::{Authority, PathAndQuery, Scheme};
 use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, Uri, Version};
@@ -141,9 +141,12 @@ impl Proxy {
         if options.max_body.is_some_and(|max| request.body().size_hint().lower() > max) {
             return status(StatusCode::PAYLOAD_TOO_LARGE);
         }
-        // HTTP/2 backends cannot upgrade a connection.
+        // HTTP/2 backends cannot upgrade a connection, and nobody upgrades to
+        // HTTP/2: its requests would pass the routes and their limits by.
         let http2 = route.upstream == Some(Upstream::H2c);
-        let upgrade = upgrade_of(request.headers()).filter(|_| !http2).cloned();
+        let upgrade = upgrade_of(request.headers())
+            .filter(|p| !http2 && !p.as_bytes().to_ascii_lowercase().starts_with(b"h2"))
+            .cloned();
         let preferred = route.sticky.as_ref().and_then(|s| s.backend(cookie(request.headers(), &s.cookie)?));
         let too_large = Arc::default();
         let upgraded = upgrade.is_some().then(|| hyper::upgrade::on(&mut request));
@@ -332,7 +335,10 @@ fn outgoing(
         headers.insert(COOKIE, cookies);
     }
     // Only the ingress knows who the client is; its own claims are dropped.
-    headers.remove(FORWARDED);
+    let claims: Vec<HeaderName> = headers.keys().filter(|name| is_claim(name)).cloned().collect();
+    for name in &claims {
+        headers.remove(name);
+    }
     let host = HeaderValue::from_str(authority.as_str())?;
     if http2 {
         headers.remove(HOST);
@@ -359,9 +365,16 @@ fn outgoing(
     Ok(Request::from_parts(head, body))
 }
 
+/// Whether a header says where a request came from, which backends believe a
+/// proxy. Many of them read `_` as `-`.
+fn is_claim(name: &HeaderName) -> bool {
+    let name = name.as_str().replace('_', "-");
+    name == "forwarded" || name == "x-real-ip" || name.starts_with("x-forwarded-")
+}
+
 /// The request target without the path prefix of the route.
 fn strip(route: &Route, target: &PathAndQuery) -> Result<PathAndQuery> {
-    let path = route.strip(target.path());
+    let path = route.strip(target.path()).context("the path of another route")?;
     let slash = if path.starts_with('/') { "" } else { "/" };
     let query = target.query().map(|q| format!("?{q}")).unwrap_or_default();
     Ok(PathAndQuery::try_from(format!("{slash}{path}{query}"))?)

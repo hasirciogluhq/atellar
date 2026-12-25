@@ -8,7 +8,7 @@ use anyhow::Result;
 use atellar_api::v1;
 use atellar_api::v1::__buffa::oneof::resource::Kind;
 use atellar_origin::Target;
-use percent_encoding::percent_decode_str;
+use percent_encoding::{percent_decode, percent_decode_str};
 use rand::seq::SliceRandom;
 use rustls::sign::CertifiedKey;
 use sha2::{Digest, Sha256};
@@ -152,12 +152,16 @@ impl Table {
     }
 
     /// The route of `host` with the longest prefix of the percent-encoded
-    /// `path`.
+    /// `path`. A path with dot segments has none: clients resolve them before
+    /// they send a request, and a backend that does would serve another path
+    /// than the one whose Ingress let the request in.
     pub fn route(&self, host: &str, path: &str) -> Option<&Arc<Route>> {
         let host = normal_host(host);
         let routes = by_host(&self.hosts, &host).filter(|_| !self.passthrough.contains_key(&host))?;
-        let path: std::borrow::Cow<'_, [u8]> = percent_decode_str(path).into();
-        routes.iter().find(|r| r.matches(&path))
+        if has_dot_segments(path) {
+            return None;
+        }
+        routes.iter().find(|r| r.strip(path).is_some())
     }
 
     /// The route of a TLS connection that is passed on, by server name. The
@@ -200,23 +204,22 @@ impl Route {
         }
     }
 
-    /// Prefixes match whole segments: /api matches /api and /api/x, not /apix.
-    fn matches(&self, path: &[u8]) -> bool {
-        path.strip_prefix(self.path.as_bytes())
-            .is_some_and(|rest| rest.is_empty() || rest[0] == b'/' || self.path.ends_with('/'))
-    }
-
-    /// The percent-encoded `path` without the prefix of this route, which it
-    /// matches.
-    pub fn strip<'a>(&self, path: &'a str) -> &'a str {
-        let raw = path.as_bytes();
-        let mut end = 0;
-        for _ in self.path.trim_end_matches('/').bytes() {
-            let encoded = raw[end] == b'%'
-                && raw.get(end + 1..end + 3).is_some_and(|code| code.iter().all(u8::is_ascii_hexdigit));
-            end += if encoded { 3 } else { 1 };
+    /// The percent-encoded `path` without the prefix of this route; `None` when
+    /// it has another one. Prefixes match whole segments: /api matches /api and
+    /// /api/x, not /apix. Repeated slashes count as one, as in many backends:
+    /// //api is no way around the Ingress of /api.
+    pub fn strip<'a>(&self, path: &'a str) -> Option<&'a str> {
+        let mut rest = path.as_bytes();
+        for byte in self.path.trim_end_matches('/').bytes() {
+            rest = strip_byte(rest, byte)?;
+            while byte == b'/'
+                && let Some(more) = strip_byte(rest, b'/')
+            {
+                rest = more;
+            }
         }
-        &path[end..]
+        let whole = rest.is_empty() && !self.path.ends_with('/') || strip_byte(rest, b'/').is_some();
+        whole.then(|| &path[path.len() - rest.len()..])
     }
 
     /// The backends one connection or request tries in order: the preferred
@@ -291,6 +294,21 @@ impl Certificate {
     }
 }
 
+/// The percent-encoded `path` after its first byte, if that is `byte`.
+fn strip_byte(path: &[u8], byte: u8) -> Option<&[u8]> {
+    let encoded = matches!(path, [b'%', a, b, ..] if a.is_ascii_hexdigit() && b.is_ascii_hexdigit());
+    let (first, rest) = path.split_at_checked(if encoded { 3 } else { 1 })?;
+    percent_decode(first).eq([byte]).then_some(rest)
+}
+
+/// Whether a percent-encoded path has a segment `.` or `..`, also as backends
+/// may read it: with encoded or back slashes, or with parameters (`..;a=b`).
+fn has_dot_segments(path: &str) -> bool {
+    let path: Vec<u8> = percent_decode_str(path).collect();
+    let mut segments = path.split(|b| matches!(b, b'/' | b'\\'));
+    segments.any(|s| matches!(s.split(|b| *b == b';').next(), Some(b"." | b"..")))
+}
+
 /// The value of the host, or of the wildcard it matches.
 fn by_host<'a, V>(map: &'a HashMap<String, V>, host: &str) -> Option<&'a V> {
     map.get(host).or_else(|| map.get(&format!("*.{}", host.split_once('.')?.1)))
@@ -337,6 +355,16 @@ mod tests {
             ("example.com", "/%61pi/x", Some("web/api")),
             ("Example.COM.", "/api", Some("web/api")),
             ("other.com", "/static/a.css", Some("web/other")),
+            ("example.com", "/x/../api", None),
+            ("example.com", "/x/%2E%2e/api", None),
+            ("example.com", "/./api", None),
+            ("example.com", "/x/..;/api", None),
+            ("example.com", "/x/..%2fapi", None),
+            ("example.com", "/x/..\\api", None),
+            ("example.com", "/..x/...", Some("web/root")),
+            ("example.com", "//api//v2//x", Some("web/v2")),
+            ("example.com", "/%2fapi", Some("web/api")),
+            ("example.com", "/\u{e9}", Some("web/root")),
             ("other.com", "/", None),
             ("unknown.com", "/", None),
         ] {
@@ -390,9 +418,10 @@ mod tests {
             ("/api/", "/api/x", "/x"),
             ("/api", "/%61pi/%78", "/%78"),
             ("/a%zz", "/a%zz/x", "/x"),
+            ("/api/v1", "//api%2F/v1//x", "//x"),
         ] {
             let table = table([http_route("web/api", "a.com", prefix)]);
-            assert_eq!(table.route("a.com", path).unwrap().strip(path), want, "{prefix} {path}");
+            assert_eq!(table.route("a.com", path).unwrap().strip(path), Some(want), "{prefix} {path}");
         }
     }
 

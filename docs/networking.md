@@ -171,6 +171,9 @@ Service brings the certificate, and options that need to see requests are refuse
 | `--class NAME` | all | see below |
 
 Limits by client address use the address of the connection, so a proxy in front of the ingress
+The Service gets the client's address in `X-Forwarded-For`; what clients claim in this and similar
+headers is dropped. Paths with `.` or `..` segments get 404, so that no route's options are bypassed.
+
 counts as one client.
 
 ### Classes
