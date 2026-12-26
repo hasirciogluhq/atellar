@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.0](https://github.com/hasirciogluhq/atellar/compare/v2.0.1...v2.1.0) (2026-12-26)
+
+
+### Features
+
+* the operator commands install with Homebrew ([a79dfb7](https://github.com/hasirciogluhq/atellar/commit/a79dfb7b7d9d8646fde560c085f66f1b555a84a3))
+
 ## [2.0.1](https://github.com/hasirciogluhq/atellar/compare/v2.0.0...v2.0.1) (2026-12-25)
 
 

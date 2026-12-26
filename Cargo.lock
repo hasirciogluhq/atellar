@@ -160,7 +160,7 @@ dependencies = [
 
 [[package]]
 name = "atellar-agent"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -199,7 +199,7 @@ dependencies = [
 
 [[package]]
 name = "atellar-api"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "buffa",
  "buffa-types",
@@ -211,7 +211,7 @@ dependencies = [
 
 [[package]]
 name = "atellar-auth"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -233,7 +233,7 @@ dependencies = [
 
 [[package]]
 name = "atellar-backbone"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "atellar-api",
@@ -256,7 +256,7 @@ dependencies = [
 
 [[package]]
 name = "atellar-cli"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "atellar-agent",
@@ -292,7 +292,7 @@ dependencies = [
 
 [[package]]
 name = "atellar-client"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "atellar-api",
@@ -302,7 +302,7 @@ dependencies = [
 
 [[package]]
 name = "atellar-cron"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "time",
@@ -310,7 +310,7 @@ dependencies = [
 
 [[package]]
 name = "atellar-datapath"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "atellar-datapath-abi",
@@ -325,14 +325,14 @@ dependencies = [
 
 [[package]]
 name = "atellar-datapath-abi"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "aya",
 ]
 
 [[package]]
 name = "atellar-dns"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -353,7 +353,7 @@ dependencies = [
 
 [[package]]
 name = "atellar-e2e"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -368,7 +368,7 @@ dependencies = [
 
 [[package]]
 name = "atellar-endpoint"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "atellar-datapath-abi",
@@ -381,7 +381,7 @@ dependencies = [
 
 [[package]]
 name = "atellar-events"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "futures",
  "tokio",
@@ -389,7 +389,7 @@ dependencies = [
 
 [[package]]
 name = "atellar-host"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "atellar-host",
@@ -398,7 +398,7 @@ dependencies = [
 
 [[package]]
 name = "atellar-hub"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -433,7 +433,7 @@ dependencies = [
 
 [[package]]
 name = "atellar-ingress"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -471,7 +471,7 @@ dependencies = [
 
 [[package]]
 name = "atellar-ipam"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "ipnet",
  "thiserror",
@@ -479,7 +479,7 @@ dependencies = [
 
 [[package]]
 name = "atellar-manager"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -515,7 +515,7 @@ dependencies = [
 
 [[package]]
 name = "atellar-nft"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "atellar-api",
@@ -529,7 +529,7 @@ dependencies = [
 
 [[package]]
 name = "atellar-operator"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "atellar-api",
@@ -546,7 +546,7 @@ dependencies = [
 
 [[package]]
 name = "atellar-origin"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "atellar-auth",
@@ -567,7 +567,7 @@ dependencies = [
 
 [[package]]
 name = "atellar-pki"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -592,7 +592,7 @@ dependencies = [
 
 [[package]]
 name = "atellar-policy"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "atellar-api",
  "atellar-store",
@@ -602,7 +602,7 @@ dependencies = [
 
 [[package]]
 name = "atellar-runtime"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "atellar-api",
@@ -623,7 +623,7 @@ dependencies = [
 
 [[package]]
 name = "atellar-scheduler"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "atellar-api",
  "atellar-store",
@@ -633,7 +633,7 @@ dependencies = [
 
 [[package]]
 name = "atellar-store"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -654,7 +654,7 @@ dependencies = [
 
 [[package]]
 name = "atellar-stream"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -672,7 +672,7 @@ dependencies = [
 
 [[package]]
 name = "atellar-topology"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "atellar-api",
  "hex",
