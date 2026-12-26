@@ -1,7 +1,7 @@
 # Atellar: multi-cluster container orchestrator in Rust, eBPF and WireGuard
 
 [![Latest release](https://img.shields.io/github/v/release/hasirciogluhq/atellar)](https://github.com/hasirciogluhq/atellar/releases/latest)
-[![Tests](https://github.com/hasirciogluhq/atellar/actions/workflows/test.yml/badge.svg?branch=development&event=push)](https://github.com/hasirciogluhq/atellar/actions/workflows/test.yml)
+[![Tests](https://github.com/hasirciogluhq/atellar/actions/workflows/test.yml/badge.svg?branch=main&event=push)](https://github.com/hasirciogluhq/atellar/actions/workflows/test.yml)
 [![Platforms: Linux amd64 and arm64](https://img.shields.io/badge/linux-amd64%20%7C%20arm64-blue)](docs/getting-started.md#requirements)
 [![License: source available](https://img.shields.io/badge/license-source--available-orange)](LICENSE)
 

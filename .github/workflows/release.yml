@@ -6,7 +6,7 @@ name: Release
 # release stays a draft until everything is in place.
 on:
   push:
-    branches: [development]
+    branches: [main]
 
 permissions: {}
 

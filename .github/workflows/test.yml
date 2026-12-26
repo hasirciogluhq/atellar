@@ -2,7 +2,7 @@ name: Test
 
 on:
   push:
-    branches: [development]
+    branches: [main]
   pull_request:
   # The release workflow tests what it publishes, and publishes the packages built here.
   workflow_call:
