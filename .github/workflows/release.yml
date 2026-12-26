@@ -100,7 +100,7 @@ jobs:
           push-to-registry: true
           create-storage-record: false
 
-  # Last, because it makes the release public.
+  # After everything the release needs, because it makes the release public.
   publish:
     needs: [release-please, image]
     runs-on: ubuntu-24.04
@@ -136,3 +136,34 @@ jobs:
         run: |
           gh release upload "$TAG" dist/* --clobber
           gh release edit "$TAG" --draft=false --latest
+
+  # The formula of the Homebrew tap. The key is a deploy key of the tap with write access.
+  homebrew:
+    needs: [release-please, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ needs.release-please.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release-please.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: hasirciogluhq/homebrew-tap
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          path: tap
+      # At the root, where the tap's other formulas are: Homebrew reads only one directory of a tap.
+      - name: Update the formula
+        run: |
+          curl -fsSL --retry 5 -O "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/SHA256SUMS"
+          scripts/release/formula.sh "$TAG" SHA256SUMS >tap/atellar.rb
+          cd tap
+          git config user.name hasirciogluhq
+          git config user.email 86384408+hasirciogluhq@users.noreply.github.com
+          git add atellar.rb
+          git diff --cached --quiet || git commit -m "atellar $TAG"
+          git push

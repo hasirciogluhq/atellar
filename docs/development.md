@@ -71,5 +71,7 @@ release-please keeps a pull request with the next version and the changelog, mad
 messages (`feat:`, `fix:`, `feat!:`). Merging it runs `.github/workflows/release.yml`: it tags the
 commit, tests it, builds the packages of Linux and macOS on amd64 and arm64
 (`scripts/release/package.sh`), pushes the image `ghcr.io/hasirciogluhq/atellar:<tag>`, and publishes
-the release with checksums, SBOMs, a signature and the install scripts. When a job fails, rerun it: the
-release stays a draft until everything is in place.
+the release with checksums, SBOMs, a signature and the install scripts. Then it writes the formula
+(`scripts/release/formula.sh`) to the Homebrew tap `hasirciogluhq/homebrew-tap`, with the tap's deploy
+key from the secret `HOMEBREW_TAP_DEPLOY_KEY`. When a job fails, rerun it: the release stays a draft
+until everything it needs is in place.
