@@ -50,7 +50,7 @@ async-trait = "0.1"
 axum = "0.8"
 aya = "0.16"
 aya-build = "0.2"
-base64 = "0.22"
+base64 = "0.23"
 buffa = { version = "0.9", features = ["json"] }
 buffa-types = { version = "0.9", features = ["json"] }
 bytes = "1"
