@@ -1,10 +1,20 @@
-# Atellar
+# Atellar: multi-cluster container orchestrator in Rust, eBPF and WireGuard
 
-Atellar runs containers on Linux machines across many clusters and locations, managed from one
-place. A Hub holds the API and the global state, one Manager per cluster schedules and heals, and an
-agent on every node runs the containers through containerd and builds the network itself: eBPF and
-VRFs on the node, a WireGuard backbone between nodes that finds its own paths through private
-networks, public IPs and NAT. One `atellar` binary covers every role and the CLI.
+[![Latest release](https://img.shields.io/github/v/release/hasirciogluhq/atellar)](https://github.com/hasirciogluhq/atellar/releases/latest)
+[![Tests](https://github.com/hasirciogluhq/atellar/actions/workflows/test.yml/badge.svg?branch=development&event=push)](https://github.com/hasirciogluhq/atellar/actions/workflows/test.yml)
+[![Platforms: Linux amd64 and arm64](https://img.shields.io/badge/linux-amd64%20%7C%20arm64-blue)](docs/getting-started.md#requirements)
+[![License: source available](https://img.shields.io/badge/license-source--available-orange)](LICENSE)
+
+Atellar is a self-hosted container orchestration platform: a lightweight alternative to Kubernetes
+for running containers on Linux servers across many clusters, clouds and locations, managed from
+one place. A Hub holds the API and the global state, one Manager per cluster schedules and heals, and
+an agent on every node runs the containers through containerd and builds the network itself: eBPF
+and VRFs on the node, a WireGuard backbone between nodes that finds its own paths through private
+networks, public IPs and NAT. One `atellar` binary, written in Rust down to the eBPF programs,
+covers every role and the CLI.
+
+[Quick start](#quick-start) · [Atellar and Kubernetes](#atellar-and-kubernetes) ·
+[Documentation](#documentation) · [Releases](https://github.com/hasirciogluhq/atellar/releases)
 
 ## What it does
 
@@ -23,6 +33,9 @@ networks, public IPs and NAT. One `atellar` binary covers every role and the CLI
   namespace-aware DNS server on every node.
 - **Ingress**: HTTPS by host and path with automatic ACME (Let's Encrypt) certificates, and TCP
   ports with optional PROXY protocol, served from any ingress node in any cluster.
+- **Public ports**: containers can open TCP and UDP ports and port ranges at the public address of
+  their node, so your own proxy, mail server or game gateway is an ordinary workload.
+- **Your own kinds**: define objects such as `postgres` with a template, or write an operator in Rust.
 - **Resilience**: a Manager restarts without losing its cluster, even on the memory store; traffic
   and containers keep running while the Manager or Hub is down; a silent node gets no traffic
   after 3 seconds and its containers move after 60; a failed rollout returns by itself.
@@ -31,7 +44,23 @@ networks, public IPs and NAT. One `atellar` binary covers every role and the CLI
 - **Integrations**: gRPC, Connect (JSON over HTTP) and gRPC-Web on one port, server-streaming
   watches, idempotent creates, a Rust client and an SDK for operators.
 
+## Atellar and Kubernetes
+
+Atellar shares the ideas (namespaces, Deployments, Services, Ingresses, NetworkPolicies, operators)
+but is its own system: it does not run Kubernetes manifests, Helm charts or `kubectl`.
+
+| | Kubernetes | Atellar |
+|---|---|---|
+| Several clusters | one API per cluster, more tools to join them | one API, namespaces and Services span clusters |
+| Container network | a CNI plugin you choose and install | built in: eBPF, WireGuard and NAT traversal |
+| HTTPS ingress | an ingress controller, often with cert-manager | built in, with Let's Encrypt certificates |
+| Overlapping networks per customer | depends on the CNI plugin | Private namespaces with their own CIDRs |
+| Persistent volumes | yes | no |
+
 ## Quick start
+
+You need Linux machines (amd64 or arm64), PostgreSQL for the Hub, and containerd 1.7 or newer with
+kernel 5.10 or newer on the nodes. The CLI also runs on macOS.
 
 ```bash
 # Every machine
@@ -62,6 +91,9 @@ atellar deployments create web -n demo --image docker.io/library/nginx:1.27 --re
 atellar services create web -n demo --selector app=web --port 80
 atellar containers list -n demo
 
+# Publish it over HTTPS (needs a node labeled atellar.io/ingress=true and DNS pointing at it)
+atellar ingresses create web -n demo --host www.example.com --service web --service-port 80
+
 # Remove Atellar from a machine
 curl -fsSL https://github.com/hasirciogluhq/atellar/releases/latest/download/uninstall.sh | sudo bash -s -- --yes
 ```
@@ -70,18 +102,19 @@ The full walkthrough is in [docs/getting-started.md](docs/getting-started.md).
 
 ## Documentation
 
-- [Getting started](docs/getting-started.md)
-- [Architecture](docs/architecture.md)
-- [Networking](docs/networking.md)
-- [Operations](docs/operations.md)
-- [CLI](docs/cli.md)
-- [API](docs/api.md)
-- [Development](docs/development.md)
+- [Getting started](docs/getting-started.md): requirements, installation, a first workload
+- [Architecture](docs/architecture.md): components, state, security, workloads
+- [Networking](docs/networking.md): namespaces, WireGuard paths, eBPF datapath, Services, DNS, Ingress, policies
+- [Operations](docs/operations.md): configuration, failures, upgrades, users and access
+- [CLI](docs/cli.md): the `atellar` commands
+- [Your own kinds and operators](docs/operators.md): custom objects, templates, operators in Rust
+- [API](docs/api.md): gRPC and Connect API for integrations
+- [Development](docs/development.md): building, tests, releases
 
 ## Status
 
-Atellar is early software. Not built yet: the WebUI, Prometheus metrics of roles
-other than the ingress, user namespaces for containers and WireGuard key rotation. There are no persistent volumes.
+Atellar is early software. Not built yet: the WebUI, Prometheus metrics of roles other than the
+ingress, user namespaces for containers and WireGuard key rotation. There are no persistent volumes.
 
 ## License
 
