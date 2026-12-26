@@ -71,7 +71,8 @@ curl -fsSL https://github.com/hasirciogluhq/atellar/releases/latest/download/ins
 sudo atellar hub install --database-url "postgres://atellar:secret@localhost:5432/atellar" \
   --admin-token <ADMIN_TOKEN> --secret-key <SECRET_KEY>
 
-# Operator machine
+# Operator machine (macOS or Linux; the CLI is also in Homebrew)
+brew install hasirciogluhq/tap/atellar
 atellar login --hub 10.0.0.10:7440 --token <ADMIN_TOKEN> --ca-cert-hash <CA_HASH>
 atellar clusters create prod
 atellar join-tokens create --kind manager --cluster prod

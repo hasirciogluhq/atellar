@@ -28,6 +28,9 @@ curl -fsSL https://github.com/hasirciogluhq/atellar/releases/latest/download/ins
 
 This installs `/usr/local/bin/atellar` and starts nothing.
 
+On the operator machine, Homebrew works too: `brew install hasirciogluhq/tap/atellar`. The other machines
+need `install.sh`, because the services run `/usr/local/bin/atellar`.
+
 ## 2. Hub
 
 ```bash
